@@ -986,6 +986,8 @@ fn walk_the_west_route_to_the_switch_band(mut w: &mut Walker) {
         };
         match loop_pts {
             Some(pts) => {
+                // The scoops' refused drops (see the dry-gun scoop below): walked once, then skipped.
+                let mut scoop_skip: Vec<[f32; 3]> = Vec::new();
                 for (k, p) in pts.iter().enumerate() {
                     let _ = w.walk_to(Wp::new(p[0], p[1], p[2]).r(1.3),
                         &format!("the south loop to the west corridor node {k}"));
@@ -1028,8 +1030,29 @@ fn walk_the_west_route_to_the_switch_band(mut w: &mut Walker) {
                     // here — no scan-noise re-rolls (the d1 chain's own note). Real pickups
                     // through the game's own take path.
                     {
-                        let dry = { let sim = w.scene.sim.as_ref().unwrap();
+                        let mut dry = { let sim = w.scene.sim.as_ref().unwrap();
                             sim.gun.clip + sim.gun.spare < 10 };
+                        // The dry test reads the gun IN HAND. Measured: Bond carried the 0x2
+                        // pistol (clip 6, spare 0) through the whole loop while the 0x14 rifle's
+                        // pool filled 38 -> 90 from these scoops (the cap; then every 0x14 take
+                        // refused) [L the scoop dump]. A player with a full rifle draws it first:
+                        // the real weapon cycle (bounded 8 draws) until a gun with 10+ rounds is in
+                        // hand, and scoops only if still dry.
+                        if dry && {
+                            let sim = w.scene.sim.as_ref().unwrap();
+                            (0..sim.drones.inventory.owned.len().min(0x48)).any(|i| i != sim.gun.weapon as usize
+                                && sim.drones.inventory.owned[i] && (2..=0x47).contains(&i)
+                                && sim.drones.inventory.carried.get(sim.weapons.ammo_type(i)).copied().unwrap_or(0) >= 10) } {
+                            for c in 0..8 {
+                                let deep = { let sim = w.scene.sim.as_ref().unwrap();
+                                    (2..=0x47).contains(&sim.gun.weapon) && sim.gun.clip + sim.gun.spare >= 10 };
+                                if deep { break; }
+                                eprintln!("[walk] the loop's dry-gun draw (node {k}): cycling ({c})");
+                                w.tick(nf_game::player::Input { weapon_cycle: 1, ..Default::default() }, false);
+                                for _ in 0..60 { w.tick(nf_game::player::Input::default(), false); } // the holster/draw cycle
+                            }
+                            dry = { let sim = w.scene.sim.as_ref().unwrap(); sim.gun.clip + sim.gun.spare < 10 };
+                        }
                         // the PEACE gate (v14's lesson): the scoop walks run the walk's own
                         // fight machinery, and a dry gun mid-scoop fires the fights' resupply
                         // — v14's node-2 scoop was dragged into #1's convergence zone (45.0 in
@@ -1051,10 +1074,21 @@ fn walk_the_west_route_to_the_switch_band(mut w: &mut Walker) {
                                 let t = w.scene.sim.as_ref().unwrap().drones.pickups.iter().filter(|p| !p.gone && !p.hidden)
                                     .map(|p| [p.m[3][0], p.m[3][1], p.m[3][2]])
                                     .filter(|q| walker::dxz(*q, bp) < 4.0 && (q[1] - bp[1]).abs() < 1.5)
+                                    .filter(|q| !scoop_skip.iter().any(|s| walker::dxz(*s, *q) < 0.05))
                                     .min_by(|a, b| walker::dxz(*a, bp).total_cmp(&walker::dxz(*b, bp)));
                                 let Some(t) = t else { break };
                                 w.try_walk_to(Wp::new(t[0], t[1], t[2]).r(0.4),
                                     &format!("the loop's dry-gun scoop {j} (node {k})"));
+                                // A drop still lying after its walk is one the take refuses or Bond
+                                // cannot reach. Measured: the node-13 0x14 drop (27.11, 0.03, -1.12)
+                                // sat inside the touch radius (1.075 < 1.415, ray clear) while every
+                                // take returned None [L NF_PICKUPLOG]: an owned kind-0 drop is ammo
+                                // only and Player_EquipAmmo refuses a pool at its cap [M Pickup_Handler
+                                // 0x18e650 case 0; Player_EquipAmmo 0x1a8d18]. The scoop re-picked it
+                                // and stood 10 x 6000 ticks across nodes 13/14. A player walks on.
+                                let still = w.scene.sim.as_ref().unwrap().drones.pickups.iter()
+                                    .any(|p| !p.gone && !p.hidden && walker::dxz([p.m[3][0], p.m[3][1], p.m[3][2]], t) < 0.05);
+                                if still { scoop_skip.push(t); }
                             }
                             let _ = w.walk_to(Wp::new(p[0], p[1], p[2]).r(1.3), &format!("back to node {k}"));
                         }
