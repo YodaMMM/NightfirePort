@@ -179,7 +179,12 @@ fn ss_lift_doors_sweep_open_at_create() {
 /// [M pickup.rs take()]. Sister: the armour reads 0 before the touch.
 #[test]
 fn armour_pickup_taken_by_walking_over_it() {
-    let mut w = load();
+    // Stream batch B2 (1129): with no stop guard #8 parks in GoToGoal 0x63 in the west door
+    // ((-19.08, 5.14), the door held at pos01 0.50) and the leg east of it wedges (6000-tick cap;
+    // a 900-tick stand at the door does not clear him). Lever 1/40 [L the lever sweep on the
+    // B2 tree: 1/30, 1/40, 1/120 green; 1/20, 1/60, 1/90, 1/150, 1/180, 1/240, 300/60, 300/200,
+    // 500/100, 550/150 wedge]. With it #8 is not at the door when Bond arrives.
+    let mut w = walker::with_pause(1, 40, load);
     assert!(w.scene.sim.as_ref().unwrap().drones.health.armour == 0.0,
         "Bond spawns without armour");
     // #730 sits on the office floor at (−13.46, 0.90, 7.61) [D]; out of the cab, then the AI

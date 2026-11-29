@@ -2819,7 +2819,10 @@ fn walk_the_whole_mission_on_real_input_real_damage() {
     // Stream batch 1126: lever 1000/30 [L the lever sweep on the joined tree; the previous lever died].
     // Sight scope fix 1126: lever 1/45 [L the lever sweep on the joined tree; the previous lever died].
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1000/60 [L the lever sweep on the stream tree; the previous lever died].
-    walker::with_pause(1000, 60, || walker::with_real_damage_glass_fights(walk_the_whole_mission_on_real_input))
+    // Stream batch B2 (1129, guard senses/allies/combat/nav and kerb rounding joined): lever 1/45 [L the lever sweep
+    // on the B2 tree: 1/30, 1/45, 1/60, 100/30, 1000/30, 1000/120, 1500/45, 2000/30 complete; 1000/60 (the previous lever) dies
+    // t30006 in the cabin fight, 500/30, 500/60, 1000/90, 3000/60 die there too].
+    walker::with_pause(1, 45, || walker::with_real_damage_glass_fights(walk_the_whole_mission_on_real_input))
 }
 
 /// Agent-difficulty sister of `..._real_damage` (real-health-agent-difficulty-08-09-0a-0b): the
