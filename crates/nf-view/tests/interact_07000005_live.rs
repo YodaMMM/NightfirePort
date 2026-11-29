@@ -412,7 +412,8 @@ fn the_ledge_plate_plays_the_sound_trigger() {
     // above], the crawl is the game's route).
     let mut raised = None;
     for t in 0..1200u32 {
-        w.tick(Input { forward: 1.0, ..Default::default() }, false);
+        // The shimmy rides the strafe action [M Player_Creep 0x1969d0:126].
+        w.tick(Input { strafe: 1.0, ..Default::default() }, false);
         let sim = w.scene.sim.as_ref().unwrap();
         if sim.drones.channels.on(139) { raised = Some(t); break; }
         if sim.bond.substate != nf_game::player::SS_CREEP && t > 10 { break; }

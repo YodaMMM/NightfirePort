@@ -3301,7 +3301,7 @@ impl Sim {
                 }
                 caps
             };
-            let ctx = nf_game::player::LadderCtx { ladders: &self.ladders, wires: &self.wires, wire_anims: Some(&self.wire_anims), water, sink, creepwalls: &self.creepwalls, straddle: &straddle_cells, bot_capsules: &bot_capsules, ground_bots };
+            let ctx = nf_game::player::LadderCtx { ladders: &self.ladders, wires: &self.wires, wire_anims: Some(&self.wire_anims), water, sink, creepwalls: &self.creepwalls, straddle: &straddle_cells, bot_capsules: &bot_capsules, ground_bots, frame: self.drones.frame };
             // The third-icon context [M ThirdIcon_Update 0x196e80 + Player_CollisionHandler 0x1949a8:22]:
             // the tick starts with +0x95F = 0xFF (none), then every ENABLED icon (its param-1 channel on,
             // or param 1 == 0 = always [M ThirdIcon_Create 0x197070:27-32]) whose straddle-cel set holds
@@ -15310,6 +15310,7 @@ impl Sim {
                 straddle: &[], // MP remotes carry no per-body cel link yet — no scoping.
                 bot_capsules: &[], // the remotes are bodies, not bots — no actor-actor push.
                 ground_bots: 0,
+                frame: self.drones.frame,
             };
             b.tick_ctx(&self.world, &ctx, &input);
             // mp-remote-fx: the body's jump launch / head bump sounds play at the flush; the

@@ -450,13 +450,14 @@ pub fn walk_to_the_slab_east_end(w: &mut Walker) {
         assert!(sim.bond.substate == nf_game::player::SS_CREEP,
             "the E press at the prompt must enter the crawl substate 7 [M Player_Activate 0x1a5170 ctx 6 → Player_CollCreepWall 0x196758], bond {:?} sub {:#x}", sim.bond.pos, sim.bond.substate);
     }
-    // Crawl NORTH across the waist: forward pushes toward the wall's A end — the axis direction
+    // Crawl NORTH across the waist: a positive strafe pushes toward the wall's A end — the axis direction
     // (sin(yaw+π/2), cos(yaw+π/2)) with yaw 1.57 points −z [M Player_Creep 0x1969d0: the input
     // direction decides the end; the port's 0.02/tick documented shape].
     let crawl_tick = w.total_ticks;
     let mut exited = false;
     for t in 0..1500u32 {
-        let input = Input { forward: 1.0, ..Default::default() };
+        // The shimmy rides the strafe action [M Player_Creep 0x1969d0:126 `Input_Actionf(slot, 1, 1)`].
+        let input = Input { strafe: 1.0, ..Default::default() };
         w.tick(input, false);
         let sim = w.scene.sim.as_ref().unwrap();
         if sim.bond.substate != nf_game::player::SS_CREEP && w.total_ticks - crawl_tick > 10 {
@@ -1060,13 +1061,13 @@ fn walk_the_cable_route_to_the_stairs_top(w: &mut Walker, difficulty: u32) {
             [M Player_Activate 0x1a5170 → Player_CollCreepWall 0x196758], bond {:?} sub {:#x}",
             sim.bond.pos, sim.bond.substate);
     }
-    // Forward crawls SOUTH to the wall's A end [M Player_Creep 0x1969d0: the input direction
+    // A positive strafe crawls SOUTH to the wall's A end [M Player_Creep 0x1969d0: the input direction
     // decides the end; the crawl rides the #35 band z −26.3..−37.0 [D placements]]. The
     // probe's shape: 0.02/tick, entered at z −26.29, exited at z −36.07 [L probe_crawl05].
     let crawl_tick = w.total_ticks;
     let mut exited = false;
     for t in 0..2400u32 {
-        w.tick(Input { forward: 1.0, ..Default::default() }, false);
+        w.tick(Input { strafe: 1.0, ..Default::default() }, false);
         let sim = w.scene.sim.as_ref().unwrap();
         if sim.bond.substate != nf_game::player::SS_CREEP && w.total_ticks - crawl_tick > 10 {
             exited = true;
