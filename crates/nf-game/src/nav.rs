@@ -414,7 +414,15 @@ impl Network {
     /// node's bound door is locked" (the drones lend it per tick from `Doors::is_locked`).
     /// (`AINetwork_EmitPath` 0x158cf8:233 and `AINetwork_Emitter_GetNodeAtDistance` 0x159268:177
     /// carry the same gate; not wired here.)
-    pub fn astar(&self, world: &CollisionWorld, path: usize, start: V3, dest: V3, goal: &TargetNodes, used: &[u16], locked: &dyn Fn(usize, u16) -> bool) -> Result<(u8, Vec<u16>, Vec<u16>), u8> {
+    /// `start_cel`: the start CelPos's cel (route+0x30 = the drone's obj+0x20, written by
+    /// `AINetwork_CalcRoute` 0x156ba8). The start search is `AINetwork_NodeSearchCel` 0x156e18 on
+    /// that CelPos: it walks only that cel's +0x24 node list (null cel: no node at all), and the
+    /// A*'s retry over the cel's +0x28 list hands it the same search block, so it re-walks the same
+    /// cel [M disasm 0x1572f0-0x1573b8: a0 = sp+0x60 both times, no store to the block between].
+    /// No start node in the drone's own cel answers 5 [M 0x1573ac-0x1573b8], which the chase takes
+    /// to `DSTATE_DroneStuck` 0x7f. `None` keeps the one-cel search (flat worlds, an unlinked drone).
+    #[allow(clippy::too_many_arguments)]
+    pub fn astar(&self, world: &CollisionWorld, path: usize, start: V3, start_cel: Option<usize>, dest: V3, goal: &TargetNodes, used: &[u16], locked: &dyn Fn(usize, u16) -> bool) -> Result<(u8, Vec<u16>, Vec<u16>), u8> {
         let p = &self.paths[path];
         let (goal_node, result) = match (goal.found, goal.fallback) { (Some(g), _) => (g, 0), (None, Some(g)) => (g, 1), _ => return Err(4) };
         const OPEN: u32 = 0x4000_0000;
@@ -427,6 +435,7 @@ impl Network {
         // [M AINetwork_NodeSearchCel 0x156e18:147-176, the mode-1 arm its A* caller drives].
         let mut started = false;
         for i in self.candidates(path, start, 625.0) {
+            if start_cel.is_some() && p.nodes[i].cel != start_cel { continue; }
             match self.move_test(world, start, p.nodes[i].pos, false, false).0 {
                 1 => {
                     g[i] = dist2d(start, p.nodes[i].pos);
@@ -691,7 +700,15 @@ pub mod follow {
     pub const DIRECT: u8 = 2;
     pub const ARRIVED: u8 = 3;
     pub const NO_PATH: u8 = 7;
-    pub const BLOCKED: u8 = 0xc;
+    /// The blocked follow: `AINetwork_FollowRoute` 0x15b110 returns 0xc when the route's byte +2 is
+    /// set, else 9 [M disasm 0x15b1a8-0x15b1cc]. No instruction in ACTION.ELF stores to that byte
+    /// (no `sb`/`sh` at +2 of a route, none at drone +0x862 / +0x972, the combat and mission routes;
+    /// the only `sh` at +0x860 / +0x970 write the flag half-word +0) [M disasm scan], and it reads 0
+    /// on every drone of the ten EE snapshots in work/ (07000001/02/05) [L], so the game's blocked
+    /// code is 9. That matters at the callers: `NDrone2_MoveToObject` 0x151618 and
+    /// `NDrone2_MoveToGoalPosition` 0x1517d8 keep only 0xc and turn 9 into 0 (moving), so a
+    /// blocked chaser or goal-runner keeps its move anim instead of stopping to aim.
+    pub const BLOCKED: u8 = 9;
 }
 
 impl Route {
@@ -770,6 +787,13 @@ impl Route {
     /// call it on `CalcRoute == 1` [M 0x15afa8-0x15afb4, 0x15afe0:33-35] — see
     /// [`Route::alter_dest_nearest`].
     pub fn to_position(net: &Network, world: &CollisionWorld, path: Option<usize>, start: V3, dest: V3, goal: &TargetNodes, used: &[u16], locked: &dyn Fn(usize, u16) -> bool) -> Result<(u8, Route), u8> {
+        Self::to_position_cel(net, world, path, start, None, dest, goal, used, locked)
+    }
+
+    /// [`Route::to_position`] with the start CelPos's cel (the drone's obj+0x20), which the A*'s
+    /// start-node search is confined to (see [`Network::astar`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn to_position_cel(net: &Network, world: &CollisionWorld, path: Option<usize>, start: V3, start_cel: Option<usize>, dest: V3, goal: &TargetNodes, used: &[u16], locked: &dyn Fn(usize, u16) -> bool) -> Result<(u8, Route), u8> {
         if net.move_test(world, start, dest, true, false).0 == 1 {
             let mut r = Route::new(path.unwrap_or(0), RouteMode::OneWay, Vec::new(), Vec::new(), start, dest);
             r.creep = Creep::new(start, dest, None);
@@ -777,7 +801,7 @@ impl Route {
             return Ok((follow::DIRECT, r));
         }
         let Some(pi) = path.filter(|&p| !net.paths[p].nodes.is_empty()) else { return Err(8) };
-        let (res, mut nodes, mut links) = net.astar(world, pi, start, dest, goal, used, locked)?;
+        let (res, mut nodes, mut links) = net.astar(world, pi, start, start_cel, dest, goal, used, locked)?;
         // OptimiseRoute 0x156760 (its two `NDrone2_MoveTestToNode` 0x155620 probes): trim the
         // first / last node when the next one is reachable directly.
         let p = &net.paths[pi];
@@ -885,6 +909,12 @@ impl Route {
 
     /// `DroneMove_DistanceToNextRouteNode` and `DroneMove_NextRouteAngle`: the next node's 2D distance and the turn
     /// there (between feet → node and node → the one after, or the dest); `None` past the last node.
+    /// Deviation (guard-nav-1129): the game reads the 2D distance to the MOVE TARGET (Drone+0x660,
+    /// last written by `NDrone2_FollowRoute` 0x155be0 as Dist2D(feet, +0x670) [M disasm
+    /// 0x155c84-0x155ca4]) and acos(Normalise(obj pos − move target) · Normalise(creep end − creep
+    /// start)) [M 0x154568 disasm]. Swapping the game's pair in made a 07000001 stairwell guard step
+    /// off the floor (walkreal_07000001 stairwell test): the step's own root motion has no ledge
+    /// test in the port, so the swap waits on that.
     pub fn next_node_turn(&self, net: &Network, feet: V3) -> Option<(f32, f32)> {
         let next = (self.index + 1).max(0) as usize;
         let n = self.node_pos(net, *[next].iter().find(|&&k| k < self.nodes.len())?);
@@ -1159,15 +1189,45 @@ mod tests {
         let n = net(&[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 10.0], [0.0, 0.0, 10.0], [-20.0, 0.0, 30.0]], &[(0, 1), (1, 2), (2, 3), (3, 0), (0, 4), (4, 2)], 2);
         let w = CollisionWorld::empty();
         let goal = TargetNodes { found: Some(2), fallback: None };
-        let (res, nodes, links) = n.astar(&w, 0, [0.0, 0.0, -1.0], [10.0, 0.0, 11.0], &goal, &[0; 6], &|_, _| false).unwrap();
+        let (res, nodes, links) = n.astar(&w, 0, [0.0, 0.0, -1.0], None, [10.0, 0.0, 11.0], &goal, &[0; 6], &|_, _| false).unwrap();
         assert_eq!(res, 0);
         assert_eq!((nodes[0], nodes[2], nodes.len()), (0, 2, 3));
         assert_eq!(links.len(), 2);
         // Busy links 0→1 and 0→3 (used 9 times each) push the route onto the detour.
-        let (_, nodes, _) = n.astar(&w, 0, [0.0, 0.0, -1.0], [10.0, 0.0, 11.0], &goal, &[9, 0, 0, 9, 0, 0], &|_, _| false).unwrap();
+        let (_, nodes, _) = n.astar(&w, 0, [0.0, 0.0, -1.0], None, [10.0, 0.0, 11.0], &goal, &[9, 0, 0, 9, 0, 0], &|_, _| false).unwrap();
         assert_eq!(nodes, vec![0, 4, 2]);
         // No goal → 4.
-        assert_eq!(n.astar(&w, 0, [0.0; 3], [1.0; 3], &TargetNodes::default(), &[0; 6], &|_, _| false).unwrap_err(), 4);
+        assert_eq!(n.astar(&w, 0, [0.0; 3], None, [1.0; 3], &TargetNodes::default(), &[0; 6], &|_, _| false).unwrap_err(), 4);
+    }
+
+    /// The A*'s start search walks the start CelPos's own cel only [M 0x1571b0 disasm
+    /// 0x1572f0-0x1573b8 -> `AINetwork_NodeSearchCel` 0x156e18 on cel+0x24]: a start node filed
+    /// under another cel is never taken, and with none in the drone's cel the answer is 5 (the
+    /// chase's DroneStuck). The old search took the nearest node of any cel.
+    #[test]
+    fn astar_starts_only_from_a_node_in_the_drones_own_cel() {
+        let mut n = net(&[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 10.0]], &[(0, 1), (1, 2)], 2);
+        n.paths[0].nodes[0].cel = Some(1);
+        n.paths[0].nodes[1].cel = Some(2);
+        n.paths[0].nodes[2].cel = Some(2);
+        let w = CollisionWorld::empty();
+        let goal = TargetNodes { found: Some(2), fallback: None };
+        let start = [1.0, 0.0, 0.0];
+        // In cel 1 the nearest node (0) starts the route.
+        let (_, nodes, _) = n.astar(&w, 0, start, Some(1), [10.0, 0.0, 11.0], &goal, &[0; 2], &|_, _| false).unwrap();
+        assert_eq!(nodes, vec![0, 1, 2]);
+        // In cel 2 node 0 is skipped: the start is node 1, 9 away.
+        let (_, nodes, _) = n.astar(&w, 0, start, Some(2), [10.0, 0.0, 11.0], &goal, &[0; 2], &|_, _| false).unwrap();
+        assert_eq!(nodes, vec![1, 2]);
+        // A cel with no node of the path: 5 [M 0x1573ac-0x1573b8].
+        assert_eq!(n.astar(&w, 0, start, Some(3), [10.0, 0.0, 11.0], &goal, &[0; 2], &|_, _| false).unwrap_err(), 5);
+        // The route build hands the drone's cel to the A* (a wall forces the A*: no direct line).
+        let mut nw = n.clone();
+        nw.bounds = true;
+        nw.walls.push(Wall { a: [5.0, 0.0, -50.0], b: [5.0, 0.0, 50.0], ha: 2.0, hb: 2.0, flags: 0, cels: [None; 2] });
+        assert_eq!(Route::to_position_cel(&nw, &w, Some(0), start, Some(3), [10.0, 0.0, 11.0], &goal, &[0; 2], &|_, _| false).err(), Some(5));
+        // A clear direct line needs no start node.
+        assert!(Route::to_position_cel(&n, &w, Some(0), start, Some(3), [10.0, 0.0, 11.0], &goal, &[0; 2], &|_, _| false).is_ok());
     }
 
     /// `AINetwork_SetLinksFlagInCircle` 0x15b548 + `AINetwork_ClearLinkFlags` 0x15b498: the flag
@@ -1211,7 +1271,7 @@ mod tests {
         let mut flags: LinkFlags = vec![vec![0; 6]];
         n.set_links_flag_in_circle(&mut flags, [5.0, 0.0, 0.0], 4.0, 0x100, 0);
         assert_eq!(flags[0][0], 0x100, "the short way is the flagged way");
-        let (res, nodes, _) = n.astar(&w, 0, [0.0, 0.0, -1.0], [10.0, 0.0, 9.5], &goal, &[0; 6], &|_, _| false).unwrap();
+        let (res, nodes, _) = n.astar(&w, 0, [0.0, 0.0, -1.0], None, [10.0, 0.0, 9.5], &goal, &[0; 6], &|_, _| false).unwrap();
         assert_eq!((res, nodes), (0, vec![0, 1, 2]), "through the 0x100 link, like the game");
     }
 
@@ -1264,6 +1324,29 @@ mod tests {
         assert!(!n.bounds_node_test(0.1, feet, r.creep.point(2)), "the bare 0.1 test on prev fails — only the 1.0 escape steps back");
         let (code, _) = r.follow(&n, feet, &|_| false, false);
         assert_eq!((code, r.creep.step), (follow::MOVING, 2), "within 1.0 of prev the game steps back without the post read [M 0x15a148]");
+    }
+
+    /// The blocked follow's code is 9, not 0xc: `AINetwork_FollowRoute` 0x15b110 picks 0xc only on
+    /// the route's byte +2, which nothing in the game writes [M disasm scan] and which reads 0 on
+    /// every snapshot drone [L work/ee_*.bin, sp_*.bin]. A route blocked at its first creep step
+    /// with no node to step back to (`LinkCreep_Decrement` 0x15a148, route+0x80 < 0) returns 9,
+    /// which `NDrone2_MoveToObject` 0x151618 / `NDrone2_MoveToGoalPosition` 0x1517d8 map to 0
+    /// (keep moving). The old 0xc made a blocked chaser stop and aim.
+    #[test]
+    fn a_blocked_follow_answers_9() {
+        let mut n = net(&[[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]], &[(0, 1)], 4);
+        n.bounds = true;
+        // A post 0.03 off the line at 1.6: the feet(0)->target(1.6) 0.2 post test fails, there is
+        // no previous step (step 0) and no node behind (index 0).
+        n.walls.push(Wall { a: [1.55, 0.0, 0.03], b: [1.55, 0.0, 2.0], ha: 2.0, hb: 2.0, flags: 0, cels: [None; 2] });
+        let mut r = Route::new(0, RouteMode::OneWay, vec![0, 1], vec![0], [0.0; 3], [4.0, 0.0, 0.0]);
+        r.calc(&n, 0);
+        r.creep.step = 0;
+        r.target = [1.6, 0.0, 0.0];
+        let feet = [0.0, 0.0, 0.0];
+        assert!(!n.bounds_node_test(0.2, feet, r.target), "blocked toward the target");
+        let (code, _) = r.follow(&n, feet, &|_| false, false);
+        assert_eq!(code, 9, "the game's blocked code with route+2 = 0 [M 0x15b110]");
     }
 
     /// `LinkCreep_Handler` 0x15a2c8:67-69: while the drone's `+0xBA8` door binding stands the
