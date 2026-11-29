@@ -725,6 +725,15 @@ fn walk_the_full_route_and_complete_every_objective_at(difficulty: u32) {
     // A hostage killer who spots Bond executes his servant 8 s later [M 0x175ef0:88-90 → 0x15b830 →
     // 0x15c940; L audits/live-1129-hostage/near.txt]: the player shoots him first.
     w.answer_hostage_killers = true;
+    // 00 Agent only (the d1/d2 walks keep the shared defaults they are tuned on): the answer
+    // fight on lane killer #11 stops its run-in at the servant room's doorway (a clean line
+    // within 7 u, not 5: the 5-u seat stood Bond 2.6 u from shotgun #9, whose one volley took
+    // 81 of armour + health), and the walk back retraces the run-in's own fine trail (the 2-u
+    // breadcrumb cut the doorway corner and wedged the lane-2 leg at (12.8, -26.6)).
+    if difficulty >= 3 {
+        w.killer_back_fine = true;
+        w.killer_stop_within = 7.0;
+    }
     assert_eq!(w.scene.sim.as_ref().unwrap().drones.difficulty, difficulty,
         "the sim runs the picked difficulty [M GameState+0x28 0x2a3790 → Drones::difficulty]");
     // The type-2 guards carry 12 health, captains 24 [L ee_02b.bin]: Bond aims for the head
@@ -2687,8 +2696,14 @@ fn walk_the_full_route_and_complete_every_objective_real_damage_agent() {
 ///   si-1 servant nav's A* from THERE wedges on the auto-closing (32.2,-19.2) door (5
 ///   E-presses, head_bump, STUCK) — a seat no earlier d3 run reached; the walk back out to
 ///   the mouth (the d2 stream's proven seat) precedes the nav [L run v2.2 -> v2.3 green].
+/// GREEN again after the hostage clock (walk-03-00agent-1129): killer #11 sees Bond on the
+/// lane-2 leg and is answered from the servant room's doorway (stop within 7 u, shot at 6.9 u),
+/// the walk back retraces the run-in's fine trail, and the walk completes: 128220 ticks, end
+/// health 88.8 (34 hits for 11.2, 7 return-fire fights) [L this branch's run]. Measured stop
+/// ranges: 5.0 (the old seat) died t24039 after #9's 2.6-u volley; 5.5 died t21065; 6.0 died
+/// t24689; 6.5 lost servant 0; 6.75 died t20895; 7.25 lost servant 0; 7.5 and 8.0 lost
+/// servant 0 (8.0 missed #11 across 2400 ticks). Both settings are d>=3-gated.
 #[test]
-#[ignore = "hostage clock (level-audit-hostages-1129): killer #11 dies to the answer fight in the servant room, but the breadcrumb walk-back leaves Bond at (12.8, -26.6) and the lane-2 leg wedges (6000-tick cap). Next lever: the lane-2 walk-back (the planned-node and arrived-leg retraces fixed this walk but broke the d1 and real-damage walks)"]
 // Stream batch 1121: Bond died at the lane mouth (t10165, 38.2 health after the mouth
 // stands). GREEN with the spawn lawn armour taken first, the window sniper #6 answered from
 // the #7 spot, the trio sweep's picks raised, the lane south leg walked from the lane node

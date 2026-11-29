@@ -303,6 +303,21 @@ pub struct Walker {
     /// HostageKillerAttack 0x15c940), so a player who is seen by one turns and shoots him before
     /// walking on. Default false everywhere else.
     pub answer_hostage_killers: bool,
+    /// Opt-in (the 03 00 Agent walk only): `answer_spotted_killer`'s walk back retraces the
+    /// close-in's own fine trail (0.5-u samples, from the one nearest Bond after the fight back
+    /// to the leg's start) instead of the 2-u breadcrumb, whose samples cut the 03 servant
+    /// room's doorway corner and wedged the lane-2 leg at (12.8, -26.6). Default false: the d1
+    /// and d2 walks keep the breadcrumb retrace they are tuned on.
+    pub killer_back_fine: bool,
+    /// `answer_spotted_killer`'s close-in range: a killer farther than this is run at first.
+    /// 6.0 everywhere (the default); the 03 00 Agent walk opts in to its own value.
+    pub killer_close_in_over: f32,
+    /// `answer_spotted_killer`'s run-in stop: the run-in ends the tick a clean line to the
+    /// killer opens within this many units. 5.0 everywhere (the default); the 03 00 Agent walk
+    /// opts in to its own value.
+    pub killer_stop_within: f32,
+    /// `killer_back_fine`'s recorder: Some while a close-in runs.
+    fine_trail: Option<Vec<V3>>,
     /// The nav-leg corner escape, OPT-IN (the 01 walk sets it). A lenient nav leg that wedges
     /// (its target sits behind a wall corner the direct steer presses into: the 01 hall's
     /// south wall + the east-door jamb at (5.45, 11.60), where the route's first node lay
@@ -521,6 +536,10 @@ impl Walker {
             killer_cool_until: 0,
             body_block_response: false,
             answer_hostage_killers: false,
+            killer_back_fine: false,
+            fine_trail: None,
+            killer_close_in_over: 6.0,
+            killer_stop_within: 5.0,
             bridge_wedged_nav: false,
             rise_watch: Vec::new(),
             rises: Vec::new(),
@@ -873,6 +892,9 @@ impl Walker {
         if self.trail.last().map_or(true, |t| dxz(*t, sim.bond.pos) > 2.0) {
             self.trail.push(sim.bond.pos);
             if self.trail.len() > 512 { self.trail.remove(0); }
+        }
+        if let Some(ft) = self.fine_trail.as_mut() {
+            if ft.last().map_or(true, |t| dxz(*t, sim.bond.pos) > 0.5) { ft.push(sim.bond.pos); }
         }
         // fix-08-collision2's divergence trace (env-gated, additive): Bond's position every 60
         // ticks so two trees' walks can be diffed line by line.
@@ -1726,7 +1748,8 @@ impl Walker {
         let (kpos, kd) = { let sim = self.scene.sim.as_ref().unwrap(); let k = &sim.drones.list[ki]; (k.pos, dxz(k.pos, sim.bond.pos)) };
         let from = self.scene.sim.as_ref().unwrap().bond.pos;
         let trail_end = self.trail.last().copied();
-        let closed_in = kd > 6.0;
+        let closed_in = kd > self.killer_close_in_over;
+        if closed_in && self.killer_back_fine { self.fine_trail = Some(vec![from]); }
         if closed_in {
             let bb = self.body_block_response;
             self.body_block_response = false;
@@ -1735,7 +1758,7 @@ impl Walker {
             // (within 5 u: the 03 lane run's 7.6-u stop through the servant room's doorway took no
             // damage for 1800 ticks)
             let sight = self.leg_abort_on_sight.replace(ki);
-            let within = std::mem::replace(&mut self.leg_abort_sight_within, 5.0);
+            let within = std::mem::replace(&mut self.leg_abort_sight_within, self.killer_stop_within);
             // No return fire on the run-in: the 03 real-damage lane run spent the killer's whole
             // clock in return-fire fights through the servant room's window.
             let held = self.dmg.cooldown.clone();
@@ -1756,8 +1779,17 @@ impl Walker {
         if closed_in {
             // Retrace the run-in (the breadcrumb since it began, reversed): the straight nav back
             // from the 03 servant room wedged on the window wall it had seen him through.
-            let start = trail_end.and_then(|e| self.trail.iter().rposition(|t| *t == e)).map_or(0, |i| i + 1);
-            let back: Vec<V3> = self.trail[start..].iter().rev().copied().collect();
+            let fine = self.fine_trail.take().unwrap_or_default();
+            let back: Vec<V3> = if self.killer_back_fine && fine.len() > 1 {
+                // The close-in's own path, from the sample nearest Bond now back to the start.
+                let bp = self.scene.sim.as_ref().unwrap().bond.pos;
+                let near = (1..fine.len()).min_by(|&a, &b| dxz(fine[a], bp).total_cmp(&dxz(fine[b], bp))).unwrap();
+                eprintln!("[walk] {label}: walking back over {} close-in samples from {:?}", near, fine[near]);
+                fine[1..=near].iter().rev().copied().collect()
+            } else {
+                let start = trail_end.and_then(|e| self.trail.iter().rposition(|t| *t == e)).map_or(0, |i| i + 1);
+                self.trail[start..].iter().rev().copied().collect()
+            };
             let bb = self.body_block_response;
             self.body_block_response = false;
             let was_lenient = self.lenient;

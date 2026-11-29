@@ -293,79 +293,83 @@ fn the_floor_spawner_releases_its_drones_on_the_floor_plate() {
 }
 
 /// KIND: the drone garrison (0x0f ×38 [D]; the shootable NPCs). One of spawner #233's spawned
-/// drones takes the player's own fire while the rider rides the line. PARKED (the exact
-/// blocker, measured 2026-10-29): the garrison DOES release on the ride line (the spawner
-/// test — the 2-D min-dist port gap is fixed), but from the ride line NO fire ray reaches
-/// the group-2 spots: 0 of 2400 ticks had a clear eye→drone segment_bullet ray (the probe's
-/// rays were blocked at every measured pose too) — the spots sit behind the shaft's core
-/// structure at x ≈ −4.3 [D census], and the car never levels a doorway with them. Whether
-/// the real game's rider can hit these spots mid-ride is unverified [S] — live check in the
-/// report; un-ignore needs that measurement (a floor/pose where the game's own fire lands).
+/// drones takes the player's own fire while the rider rides the line. The ride is the real
+/// one (walkreal_0700004a's: the boarding steps, the landing cut-scene watched, no re-seat, no
+/// health pin, no movement after the board). The group-2 pair stands at x ≈ −4.1/−4.3,
+/// y −51/−47 [D census] behind the shaft core, and the old harness held the trigger only on
+/// ticks whose eye→FEET segment was clear (0/2400). The walker's `exposed_aim` reads the game's
+/// own hit rule, box entry before the world's first contact [M Collide_Update 0x1ea398:216-229,
+/// Collide_Jointy 0x1ec180]. By that rule drone #7's boxes are open to the cab for ~20 ticks
+/// right after the landing scene's hand-back (t ≈ 2103-2122, Bond at y ≈ −54.3..−54.8), and
+/// one round from the carried 0x10 kills him (10 → −5) [L this test's run].
 #[test]
-#[ignore = "no clear fire ray from the ride line to the group-2 spots: 0/2400 clear eye→drone segment_bullet ticks (the shaft core blocks; [D census] spots x ≈ −4.3 behind the core); game-side reachability unverified [S] — live check listed in the report. The release itself is pinned by the spawner test (green)"]
 fn a_spawned_drone_takes_the_riders_fire_across_the_shaft() {
     let Some(iso) = iso() else { eprintln!("NF_ISO not set"); return };
-    let mut r = Ride::new(&iso);
-    // Ride until the −40 plate's spawner has released its drones.
-    let mut waited = 0u32;
-    let (di, hp0) = loop {
-        {
-            let sim = r.w.scene.sim.as_ref().unwrap();
-            let sp = sim.drones.spawners.iter().find(|s| s.placement == 233).unwrap();
-            if let Some(&d0) = sp.spawned.first() {
-                break (d0, sim.drones.list[d0].health);
-            }
-        }
-        r.step(Input::default());
-        waited += 1;
-        assert!(waited < 3000, "the −40 plate's spawner never released its drones");
-    };
-    // On the ride line; fire across the shaft while the car carries him (re-seat keeps the
-    // key line; the aim tracks the LIVE drone each tick — the shoot-point pattern: turn/look
-    // onto the target, trigger held). The shaft's own geometry blocks most sightlines from the
-    // car (the probe's rays), so the trigger is held only on ticks whose eye→drone ray is
-    // clear — the same ray the game's fire path walks [M Bullet_init 0x12c5a0]; the aim still
-    // tracks every tick.
-    let mut hit = false;
-    let mut clear_ticks = 0u32;
-    for tick in 0..2400u32 {
-        {
-            let sim = r.w.scene.sim.as_ref().unwrap();
-            if sim.drones.list[di].corpse || sim.drones.list[di].health < hp0 { hit = true; }
-        }
-        if hit { break; }
-        if tick % 30 == 0 {
-            let sim = r.w.scene.sim.as_mut().unwrap();
-            sim.bond.pos = [3.0, key_y(r.y0, r.t) + 1.2, -3.4];
-            sim.drones.health.health = 100.0;
-        }
-        let (bp, eye, crouch, dyaw, dpitch, at_now, clear) = {
-            let sim = r.w.scene.sim.as_ref().unwrap();
-            let e = [sim.bond.pos[0], sim.bond.pos[1] + sim.bond.eye - sim.bond.crouch_drop, sim.bond.pos[2]];
-            let at = sim.drones.list[di].pos;
-            let clear = sim.world.segment_bullet(e, at).is_none();
-            (sim.bond.pos, sim.bond.eye, sim.bond.crouch_drop, sim.bond.yaw, sim.bond.pitch, at, clear)
+    let mut w = Walker::new(nf_view::load(&iso, "0700004a.bin", false).expect("load 0700004a"));
+    // The landing cut-scene is watched (walkreal_0700004a: the skip fast-forwards the matrix).
+    w.skip_cutscenes = false;
+    // The boarding steps (walkreal_0700004a's): the platform's north edge and back.
+    for k in 0..84 {
+        let sim = w.scene.sim.as_ref().unwrap();
+        let p = sim.bond.pos;
+        let target = if k < 42 { [3.2, 0.0, -2.2] } else { [3.2, 0.0, -3.8] };
+        let err = walker::wrap_pi((target[0] - p[0]).atan2(target[2] - p[2]) - sim.bond.yaw);
+        w.tick(Input { turn: err.clamp(-0.08, 0.08), forward: 1.0, ..Default::default() }, false);
+    }
+    // Ride; aim at the live #233 drone (its exposed part when one is open, else the chest) and
+    // tap the trigger only when a part is open and the view is on it.
+    let mut released = false;
+    let mut hit: Option<(u32, usize, f32, f32)> = None;
+    let mut prev: Vec<f32> = w.scene.sim.as_ref().unwrap().drones.list.iter().map(|d| d.health).collect();
+    let mut open_ticks = 0u32;
+    let mut group: Vec<usize> = vec![];
+    for t in 0..4000u32 {
+        let live: Vec<usize> = {
+            let sim = w.scene.sim.as_ref().unwrap();
+            sim.drones.spawners.iter().filter(|s| s.placement == 233).flat_map(|s| s.spawned.clone())
+                .filter(|&d| sim.drones.list[d].health > 0.0 && !sim.drones.list[d].corpse).collect()
         };
-        let dx = at_now[0] - bp[0];
-        let dz = at_now[2] - bp[2];
-        let dy = at_now[1] - (bp[1] + eye - crouch);
-        let desired = dx.atan2(dz);
-        let err = ((desired - dyaw + std::f32::consts::PI).rem_euclid(2.0 * std::f32::consts::PI)
-            - std::f32::consts::PI) as f32;
-        let dxz = (dx * dx + dz * dz).sqrt().max(0.5);
-        let want_pitch = (dy / dxz).atan() / std::f32::consts::FRAC_PI_2;
-        let perr = want_pitch - dpitch;
-        let input = Input { turn: err.clamp(-0.08, 0.08), look: perr.clamp(-0.08, 0.08), ..Default::default() };
-        if clear { clear_ticks += 1; r.w.tick_fire(input); } else { r.w.tick(input, false); }
-        r.t += 1;
-        if r.t > 4400 { break; }
+        if !live.is_empty() { released = true; }
+        let pick = live.iter().map(|&d| (d, w.exposed_aim(d))).find(|(_, a)| a.is_some())
+            .or_else(|| live.first().map(|&d| (d, None)));
+        match pick {
+            Some((di, ex)) => {
+                let (input, on) = {
+                    let sim = w.scene.sim.as_ref().unwrap();
+                    let d = &sim.drones.list[di];
+                    let at = ex.unwrap_or([d.pos[0], d.pos[1] + 0.9, d.pos[2]]);
+                    let bp = sim.bond.pos;
+                    let eye = [bp[0], bp[1] + sim.bond.eye - sim.bond.crouch_drop, bp[2]];
+                    let (dx, dy, dz) = (at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]);
+                    let err = walker::wrap_pi(dx.atan2(dz) - sim.bond.yaw);
+                    let want_pitch = (dy / (dx * dx + dz * dz).sqrt().max(0.5)).atan() / std::f32::consts::FRAC_PI_2;
+                    let perr = want_pitch - sim.bond.pitch;
+                    (Input { turn: err.clamp(-0.08, 0.08), look: perr.clamp(-0.08, 0.08), ..Default::default() },
+                     err.abs() < 0.03 && perr.abs() < 0.04)
+                };
+                if ex.is_some() { open_ticks += 1; }
+                // Pulse the trigger (the semi-auto refires per press).
+                if ex.is_some() && on && t % 2 == 0 { w.tick_fire(input); } else { w.tick(input, false); }
+            }
+            None => w.tick(Input::default(), false),
+        }
+        let sim = w.scene.sim.as_ref().unwrap();
+        // Every drone the spawner ever released (a killed one leaves `spawned` on the death tick).
+        for s in sim.drones.spawners.iter().filter(|s| s.placement == 233) {
+            for &d in &s.spawned { if !group.contains(&d) { group.push(d); } }
+        }
+        for &di in &group {
+            let hp = sim.drones.list[di].health;
+            if di < prev.len() && hp < prev[di] && hit.is_none() { hit = Some((t, di, prev[di], hp)); }
+        }
+        prev = sim.drones.list.iter().map(|d| d.health).collect();
+        if hit.is_some() || sim.drones.level_exit.is_some() { break; }
     }
-    {
-        let sim = r.w.scene.sim.as_ref().unwrap();
-        assert!(hit || sim.drones.list[di].corpse || sim.drones.list[di].health < hp0,
-            "the spawned drone took the rider's fire across the shaft (health {} from {hp0}, {clear_ticks} clear-ray ticks)",
-            sim.drones.list[di].health);
-    }
+    assert!(released, "the −40 plate's spawner #233 released its drones on the ride");
+    let (t, di, hp0, hp1) = hit.unwrap_or_else(|| panic!(
+        "the spawned drone took the rider's fire across the shaft ({open_ticks} ticks with an open part)"));
+    eprintln!("[4a-garrison] t{t} drone {di} {hp0} -> {hp1} ({open_ticks} open ticks)");
+    assert!(hp1 < hp0, "the round reached the #233 drone");
     // Sister: the same ride without firing — the drone keeps its spawn health. The port's
     // spawn health is the stats-default 10.0 [M 0x1c7e58: the drone_stats word +8 for these
     // guards is 0 at run time — the 07000005 snapshot [L] → the port's 10.0 default]; the old
