@@ -1177,6 +1177,10 @@ pub struct Drone {
     /// CivilianScared sets outlive the state.
     pub deaf: bool,
     pub flee_return: u8,
+    /// `+0x5A0` as `DroneMove_FindSafetyFromScaryPosition` 0x152250:174 leaves it: a copy of
+    /// `SMI+0x10` (+0x118), which `DroneFunc_ConsiderExplosive` 0x1431c0 stamped with the caller's
+    /// resume just before. `RecoverFromScaryObject` 0x173658 reads it: 0x89 → RunToAlarm.
+    pub scare_resume: u8,
     pub flee_deadline: Option<u32>,
     /// The msg-0x21 payload `DroneFunc_HandleExplosives` (0x1435f0:51 SendMsgSelf) delivers: (position, run
     /// distance, return state, deadline frame). The port's states read it in their msg::EXPLOSIVE arms.
@@ -2468,7 +2472,7 @@ impl Drone {
             facial_state: 0, facial_timer: 0, facial_reappend: false, facial_idle: None, facial_blink: None, last_tick: 0,
             alert_block: alert_props.map_or(0.0, |w| nf_formats::drone::ALERTNESS_LEVELS[d.props.get(0x20, &w) as usize & 3]),
             // fix-cover-remainder: the scary-object flee family.
-            scared: false, deaf: false, flee_return: 0, flee_deadline: None, explosive_msg: None,
+            scared: false, deaf: false, flee_return: 0, scare_resume: 0, flee_deadline: None, explosive_msg: None,
             // fix-anim-events: the EventFunc outboxes, and `+0x3E` (the anim datum's weapon byte
             // 0x1C / 0x1D, DefaultInit 0x14b300:801-811; the port keys it on the drone's weapon id —
             // the datum byte's id space).
@@ -4298,6 +4302,11 @@ impl Drone {
             if s == SMOKED_OUT_LOOP { self.timer_c = Some(frame + 5); }
             return true;
         }
+        // The Surrender pair has no case 0x17 [M 0x1626a0 / 0x162950 switches] and DSTATE_Global
+        // drops it [M 0x15b830]: a guard with his hands up does not cough. HANDLED here — the
+        // msg-8 resume 0x44 below would otherwise stamp +0x118 = Death_Anim, and the cough's
+        // recover follow-on would kill him.
+        if matches!(s, SURRENDER_ANIM | SURRENDERED) { return true; }
         let Some((resume, _allow)) = self.impact_args_for(s) else { return false };
         let u10 = if resume != 0 { resume } else { self.state };
         if u10 != 0 && !(0x53..=0x55).contains(&u10) { self.impact_resume = u10; }
@@ -4332,19 +4341,34 @@ impl Drone {
     fn on_impact(&mut self, d: &Data, rng: &mut Rng, frame: u32, s: u8, punch: bool) -> bool {
         // The stun families: a bullet (msg 8/9) → Death_Anim 0x44 [M 0x172bb0/0x1631c0/0x163350 case 8/9
         // → `Drone_SM_SetState(0x44)`; the taser family 0x162b98/0x162eb0/0x1630b8 case 8/9 the same;
-        // the dart family 0x163430/0x163570/0x163700 case 8/9 the same, tranq-gun]. msg 6 (punch): no
-        // case in the stun-grenade family or the TASER/Recover/dart-IMPACT/RECOVER states (dropped);
-        // DSTATE_Stunned 0x162eb0 case 6 → PainTalk + SetState(0x42 KnockedOut_Anim) and
-        // DSTATE_StunDartLoop 0x163570 case 6 → the same (tranq-gun: punching a sleeper puts him out
-        // for good).
+        // the dart family 0x163430/0x163570/0x163700 case 8/9 the same, tranq-gun]. msg 6 (punch):
+        // the DOWN states carry case 6 → PainTalk + SetState(0x42 KnockedOut_Anim) with no damage —
+        // DSTATE_Stunned 0x162eb0, DSTATE_StunGrenadeLoop 0x1631c0 and DSTATE_StunDartLoop 0x163570
+        // [M each case 6]; the Surrender pair 0x1626a0 / 0x162950 the same [M case 6]. The falls and
+        // get-ups (Taser 0x4a, Stunned_Recover 0x4c, StunGrenadeImpact 0x4d / Recover 0x4f,
+        // StunDartImpact 0x50 / Recover 0x52) have no case 6, and the unhandled punch reaches
+        // DSTATE_Global 0x15b830, which handles only 0/1/10/0x1d — dropped [M]. (The old arm
+        // returned false here, so the port's GLOBAL punch arm damaged the downed guard instead.)
         if matches!(s, state::STUN_GRENADE_IMPACT | state::STUN_GRENADE_LOOP | state::STUN_GRENADE_RECOVER
                 | state::TASER | state::STUNNED | state::STUNNED_RECOVER
                 | state::STUN_DART_IMPACT | state::STUN_DART_LOOP | state::STUN_DART_RECOVER) {
             if punch {
-                if s == state::STUNNED || s == state::STUN_DART_LOOP { self.pain_talk(d, rng, frame); self.set_state(state::KNOCKED_OUT_ANIM); }
-                return false;
+                if matches!(s, state::STUNNED | state::STUN_GRENADE_LOOP | state::STUN_DART_LOOP) {
+                    self.pain_talk(d, rng, frame);
+                    self.set_state(state::KNOCKED_OUT_ANIM);
+                }
+                return true;
             }
             self.set_state(state::DEATH_ANIM);
+            return true;
+        }
+        if punch && matches!(s, state::SURRENDER_ANIM | state::SURRENDERED) {
+            // `NDrone2_DSTATE_Surrender_Anim` 0x1626a0 / `Surrendered` 0x162950 case 6: PainTalk,
+            // then SetState(0x42) — a punched surrendering guard is knocked out, no PunchImpact
+            // damage, no Death_Anim [M both case 6]. (The old route took the msg-8 resume 0x44 and
+            // played the death fall with the death line.)
+            self.pain_talk(d, rng, frame);
+            self.set_state(state::KNOCKED_OUT_ANIM);
             return true;
         }
         if s == state::KNOCKED_OUT_ANIM || s == state::KNOCKED_OUT {
@@ -6347,6 +6371,9 @@ impl Drone {
         self.explosive_pos = pos;
         self.explosive_run_dist = run_dist;
         self.flee_return = if ret != 0 { ret } else { resume }; // +0x354 == 0 → the caller state [M 0x1431c0:191-193]
+        // `+0x118 = resume` [M 0x1431c0:184-189], copied to +0x5A0 by the RunAway ENTER's FindSafety
+        // [M 0x152250:174] — the port folds the two writes into the snapshot here.
+        self.scare_resume = resume;
         self.flee_deadline = Some(deadline); // +0x324
         self.scared = true; // +0x2B [M 0x1431c0:194]
         self.set_state(state::RUN_AWAY_FROM_OBJECT);
@@ -6419,11 +6446,19 @@ impl Drone {
             // [M 0x168aa8:53-67], arrived → the return state +0x5A2 [M 0x168aa8:48-52].
             (RUN_AWAY_FROM_OBJECT, msg::UPDATE) => {
                 if self.flee_deadline.is_some_and(|t| frame > t) { self.set_state(RECOVER_FROM_SCARY_OBJECT); return Some(true); }
+                // The result switch [M 0x168aa8 case 3]: 0/1/2 run (0x1E); 9/0xC the crouch chain
+                // 0x11 → 0x19 → 0x21 by `CanDoAnimState`; 10 nothing; EVERY other result — the
+                // arrival 3 and the route failures 4/5/6/8 alike — clears +0x2B and enters the
+                // return state +0x5A2. (The old `_` arm ran on the spot until the deadline when
+                // no route away existed; the game hides at once.)
                 match self.move_to_goal(d) {
-                    0 => self.call_anim(d, 0x1e, 0, 0),
-                    3 => { let st = self.flee_return; self.set_state(if st == 0 { ATTACK } else { st }); }
-                    0x9 | 0xc => self.call_anim(d, 0x11, 0, 0),
-                    _ => self.call_anim(d, 0x1e, 0, 0),
+                    0..=2 => self.call_anim(d, 0x1e, 0, 0),
+                    0x9 | 0xc => {
+                        let a = if self.can_do(d, 0x11) { 0x11 } else if self.can_do(d, 0x19) { 0x19 } else { 0x21 };
+                        self.call_anim(d, a, 0, 0);
+                    }
+                    10 => {}
+                    _ => { self.scared = false; let st = self.flee_return; self.set_state(if st == 0 { ATTACK } else { st }); }
                 }
                 true
             }
@@ -6446,8 +6481,8 @@ impl Drone {
             // ENTER [M 0x173658 case 1]: the mission-lead MODE byte 0x0C re-anchors the mission route
             // (`NDrone2_ReFindMissionPath` 0x153a30) and returns to ALLY_LEAD_WAIT 0x20 — GO_TO_GOAL
             // 0x63 when the re-anchor fails; the other modes clear the scare latch (+0x2B) and resume
-            // ATTACK 0x56 (or the challenge 0x89 when the alert snapshot +0x5A0 holds it — the port has
-            // no RunToAlarm 0x89, so always Attack). No anim is played here. The old unconditional
+            // ATTACK 0x56 (or RunToAlarm 0x89 when the snapshot +0x5A0 holds it — `scare_resume`).
+            // No anim is played here. The old unconditional
             // ATTACK sent the escorted contact through the civilian scared chain into CIVILIAN_HIDING
             // — the escort_follow red (level-13-guards-7; the -6 corpse fix shifted the shared-RNG
             // stream so the guard-15 fight's grenade now reaches the escort's explosive scan).
@@ -6457,7 +6492,10 @@ impl Drone {
                     self.set_state(if re { ALLY_LEAD_WAIT } else { GO_TO_GOAL });
                 } else {
                     self.scared = false;
-                    self.set_state(ATTACK);
+                    // `+0x5A0 != 0x89 → Attack, else RunToAlarm 0x89` [M 0x173658:31-38]: the flee
+                    // opened by CivilianChallenge's 0x21 arm (ConsiderExplosive(…, 0x89) [M
+                    // 0x162558:54]) ends in the alarm run, not the fight.
+                    self.set_state(if self.scare_resume == crate::kiko::RUN_TO_ALARM { crate::kiko::RUN_TO_ALARM } else { ATTACK });
                 }
                 true
             }
@@ -26453,7 +26491,7 @@ mod tests {
             elevator_scan: false,
             elevator_latch: false,
             // fix-cover-remainder: the scary-object flee family.
-            scared: false, deaf: false, flee_return: 0, flee_deadline: None, explosive_msg: None,
+            scared: false, deaf: false, flee_return: 0, scare_resume: 0, flee_deadline: None, explosive_msg: None,
             scripted_move: false,
             blocked_reach: 0.0,
             pane_pressed: 0.0,
@@ -27850,6 +27888,129 @@ mod abseil_tests {
         dr2.send(&d16, &mut rng, 100, msg::SOUND);
         assert_eq!(dr2.state, crate::kiko::KIKO_MISSION, "the 0x07000016 gate ignores the family [M 0x15df28:60-62]");
         assert!(!dr2.log.iter().any(|&(f, _)| f == 100), "no transition on the gate level [M 0x15df28:60-62]; log {:?}", dr2.log);
+    }
+
+    // ---- guard-react-1129: the reaction states' own message arms -----------------------------
+
+    fn punch_hit() -> Hit { Hit { part: 0, ray: [0.0, 0.0, 1.0], point: [10.0, 0.5, 10.0], damage: 2.0, weapon: 1 } }
+
+    /// `NDrone2_DSTATE_Surrender_Anim` 0x1626a0 / `Surrendered` 0x162950 case 6: PainTalk, then
+    /// SetState(0x42) — the punched surrendering guard is knocked out with no PunchImpact damage
+    /// and never takes the Death_Anim route [M both case 6].
+    #[test]
+    fn a_punched_surrendered_guard_is_knocked_out_not_killed() {
+        empty_data!(0x0700_0005, keep, d);
+        for s in [state::SURRENDER_ANIM, state::SURRENDERED] {
+            let mut dr = drone_at([10.0, 0.0, 10.0]);
+            dr.team = 1;
+            dr.health = 10.0;
+            dr.hit = Some(punch_hit());
+            dr.state = s;
+            dr.send(&d, &mut Rng::new(7), 100, msg::PUNCH);
+            assert_eq!(dr.state, state::KNOCKED_OUT_ANIM, "state {s:#x}: case 6 → 0x42 [M]; log {:?}", dr.log);
+            assert!(dr.knocked_out, "state {s:#x}: the KO flag (+0x4F8 0x1000000) [M 0x172a30]");
+            assert_eq!(dr.hits_taken, 0, "state {s:#x}: no DoHitEffects on this arm [M case 6]");
+            assert!(!dr.log.iter().any(|&(_, n)| n == state::DEATH_ANIM), "state {s:#x}: no Death_Anim; log {:?}", dr.log);
+        }
+    }
+
+    /// The stun family's msg 6: the DOWN states (Stunned 0x162eb0, StunGrenadeLoop 0x1631c0,
+    /// StunDartLoop 0x163570) knock the guard out [M each case 6]; the falls and get-ups have no
+    /// case 6 and DSTATE_Global drops it [M 0x15b830] — no damage, no state change.
+    #[test]
+    fn punches_on_stunned_guards_follow_the_states_own_arms() {
+        empty_data!(0x0700_0005, keep, d);
+        for s in [state::STUNNED, state::STUN_GRENADE_LOOP, state::STUN_DART_LOOP] {
+            let mut dr = drone_at([10.0, 0.0, 10.0]);
+            dr.team = 1;
+            dr.health = 10.0;
+            dr.hit = Some(punch_hit());
+            dr.state = s;
+            dr.send(&d, &mut Rng::new(7), 100, msg::PUNCH);
+            assert_eq!(dr.state, state::KNOCKED_OUT_ANIM, "state {s:#x}: case 6 → PainTalk + 0x42 [M]");
+            assert_eq!(dr.hits_taken, 0, "state {s:#x}: the KO arm deals no punch damage [M case 6]");
+        }
+        for s in [state::TASER, state::STUNNED_RECOVER, state::STUN_GRENADE_IMPACT, state::STUN_GRENADE_RECOVER,
+                state::STUN_DART_IMPACT, state::STUN_DART_RECOVER] {
+            let mut dr = drone_at([10.0, 0.0, 10.0]);
+            dr.team = 1;
+            dr.health = 10.0;
+            dr.hit = Some(punch_hit());
+            dr.state = s;
+            dr.send(&d, &mut Rng::new(7), 100, msg::PUNCH);
+            assert_eq!(dr.state, s, "state {s:#x}: no case 6 → Global drops the punch [M 0x15b830]");
+            assert_eq!(dr.hits_taken, 0, "state {s:#x}: the dropped punch never reaches DoHitEffects");
+            assert_eq!(dr.health, 10.0, "state {s:#x}: health untouched");
+        }
+    }
+
+    /// The Surrender pair has no case 0x17 and DSTATE_Global drops it [M 0x1626a0 / 0x162950 /
+    /// 0x15b830]: a guard with his hands up stays put in a smoke cloud.
+    #[test]
+    fn a_surrendered_guard_does_not_cough_in_smoke() {
+        empty_data!(0x0700_0005, keep, d);
+        for s in [state::SURRENDER_ANIM, state::SURRENDERED] {
+            let mut dr = drone_at([10.0, 0.0, 10.0]);
+            dr.team = 1;
+            dr.health = 10.0;
+            dr.state = s;
+            dr.send(&d, &mut Rng::new(7), 100, msg::SMOKE);
+            assert_eq!(dr.state, s, "state {s:#x}: smoke dropped; log {:?}", dr.log);
+            assert_ne!(dr.impact_resume, state::DEATH_ANIM, "state {s:#x}: no Death_Anim resume stamped");
+        }
+    }
+
+    /// `NDrone2_DSTATE_RunAwayFromObject` 0x168aa8 case 3: a MoveToGoalPosition result outside
+    /// {0, 1, 2, 9, 0xC, 10} — the route failures as much as the arrival — enters the return state
+    /// +0x5A2 at once [M 0x168aa8 case 3, the `default` arm]. With no route away (an empty network)
+    /// the guard goes to his hide state instead of running on the spot until the deadline.
+    #[test]
+    fn a_fleeing_guard_with_no_route_away_hides_at_once() {
+        empty_data!(0x0700_0005, keep, d);
+        let mut dr = drone_at([10.0, 0.0, 10.0]);
+        dr.team = 1;
+        dr.health = 10.0;
+        dr.state = state::RUN_AWAY_FROM_OBJECT;
+        dr.scared = true;
+        dr.flee_return = state::HIDE_FROM_SCARY_OBJECT;
+        dr.flee_deadline = Some(1000);
+        dr.goal = Some([30.0, 0.0, 10.0]);
+        dr.croute = None;
+        dr.send(&d, &mut Rng::new(7), 100, msg::UPDATE);
+        assert_eq!(dr.state, state::HIDE_FROM_SCARY_OBJECT, "no route → +0x5A2 at once [M 0x168aa8 case 3]; log {:?}", dr.log);
+    }
+
+    /// `NDrone2_DSTATE_RecoverFromScaryObject` 0x173658: `+0x5A0 == 0x89` → RunToAlarm, else Attack
+    /// [M 0x173658:31-38]. +0x5A0 is the `SMI+0x10` copy FindSafety makes [M 0x152250:174] of the
+    /// resume ConsiderExplosive stamped [M 0x1431c0:184-189] — 0x89 from CivilianChallenge's 0x21
+    /// arm [M 0x162558:54]. The real delivery: msg 0x21 in CivilianChallenge, then the deadline.
+    #[test]
+    fn a_challenging_guard_who_fled_a_grenade_runs_for_the_alarm() {
+        empty_data!(0x0700_0009, keep, d0);
+        // Prop 0x3A (the explosive-fear gate [M 0x1431c0:22-30]) on word 0 bit 0.
+        let mut descs = vec![[0u8, 0u8]; 0x60];
+        descs[0x3a] = [0, 1];
+        let props = nf_formats::drone::PropertyTables { descs, masks: vec![0, 1], types: Vec::new() };
+        let d = Data { props: &props, ..d0 };
+        let run = |s: u8| {
+            let mut dr = drone_at([10.0, 0.0, 10.0]);
+            dr.team = 1;
+            dr.health = 10.0;
+            dr.props = [1, 0, 0];
+            dr.state = s;
+            dr.explosive_msg = Some(([12.0, 0.0, 10.0], 10.0, 0, 200));
+            dr.send(&d, &mut Rng::new(7), 100, msg::EXPLOSIVE);
+            assert!(dr.log.iter().any(|&(_, n)| n == state::RUN_AWAY_FROM_OBJECT), "state {s:#x}: the flee opened; log {:?}", dr.log);
+            dr.send(&d, &mut Rng::new(7), 300, msg::UPDATE); // past the deadline → Recover 0x88
+            dr
+        };
+        let dr = run(state::CIVILIAN_CHALLENGE);
+        assert!(dr.log.iter().any(|&(_, n)| n == crate::kiko::RUN_TO_ALARM), "the challenger runs for the alarm [M 0x173658]; log {:?}", dr.log);
+        assert!(!dr.log.iter().any(|&(_, n)| n == state::ATTACK), "not the fight; log {:?}", dr.log);
+        // Sister: a guard whose flee opened from Idle (resume 0x56 [M 0x15bf18:134]) recovers into Attack.
+        let dr = run(state::IDLE);
+        assert!(dr.log.iter().any(|&(_, n)| n == state::ATTACK), "the Idle flee recovers into Attack; log {:?}", dr.log);
+        assert!(!dr.log.iter().any(|&(_, n)| n == crate::kiko::RUN_TO_ALARM), "no alarm run; log {:?}", dr.log);
     }
 }
 
