@@ -17331,14 +17331,31 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             // 0x12ce80:163-179] where this tick's move left it (`obj+0x30 += dir·step` ran before the
             // collide [M 0x12e7b0:470-475]), and `Bullet_Delete` 0x12e660:50-55 plays 0x28D there and
             // hands that position to `Player_SetGrapplePoint` — the claw_latch the Sim applies.
+            // The bolt's world stop is the CLAW's own contact rule (`segment_claw_scoped`): the
+            // handler skips the surface-byte pass for the bases 0x50/0x51 [M 0x12ce80:145-160], so a
+            // pass-surface grating every other round flies through stops the claw. On any stop the
+            // bolt has already made this tick's move [M 0x12e7b0:470-475 before the collide]: the
+            // live 07000014 trench shot's BL+0x140 (the bolt's rope end) read 0.633, 1.009, 1.676,
+            // 2.342 and held 2.342 [L PCSX2 2026-11-29, live-1129-qclaw run.txt] — the 2.342 tick's
+            // segment [1.676, 2.676] met the grating.
             if crate::gadget::is_claw_bolt(d.weapons, b.weapon) {
+                let claw_tw = d.world.segment_claw_scoped(d.world.find_cel(b.pos), b.pos, end, flight_glass);
+                let moved = [b.pos[0] + b.dir[0] * step, b.pos[1] + b.dir[1] * step, b.pos[2] + b.dir[2] * step];
                 if let Some((_, u)) = crate::gadget::claw_hook_contact(&self.grapple_points, b.pos, end) {
                     let frac = u / l;
-                    if tw.is_none_or(|w| frac <= w) && best.is_none_or(|(_, _, dt)| frac <= dt) {
+                    if claw_tw.is_none_or(|w| frac <= w) && best.is_none_or(|(_, _, dt)| frac <= dt) {
                         b.dead = true;
-                        self.claw_latch = Some([b.pos[0] + b.dir[0] * step, b.pos[1] + b.dir[1] * step, b.pos[2] + b.dir[2] * step]);
+                        b.pos = moved;
+                        self.claw_latch = Some(moved);
                         continue;
                     }
+                }
+                if claw_tw.is_some() {
+                    // A wall, floor, ceiling or grating first: state 2 on a non-hook contact, no
+                    // latch [M Bullet_Delete 0x12e660:42-49 — the contact's class is not 'Q'].
+                    b.dead = true;
+                    b.pos = moved;
+                    continue;
                 }
             }
             if !net_world {
@@ -18615,13 +18632,14 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         let mut best = if qclaw { rec_f32(0x1c).unwrap_or(t.Autoaim_Range) } else { t.Autoaim_Range };
         // weapon-handling [M Player_AutoAim 0x1a7c98:63-78]: the Q-Claw scans ONLY the class-'Q' objects
         // (the grapple points, `Grapple_Create` 0x198298), never the drones; the object position
-        // (`obj+0x30` for a class other than 2/3 [M :113-120]); the port's point is the placement plus its
-        // object's sphere centre [S, the centre offset, not obj+0x30]. Grapple points carry an index past
+        // (`obj+0x30` for a class other than 2/3 [M :113-120]) — the placement translation, not the
+        // world-sphere centre (qclaw-bolt; the old [S] read the centre). Grapple points carry an index past
         // `GRAPPLE_AIM` in `aim_target`.
         const GRAPPLE_AIM: usize = 1 << 20;
         let mut cands: Vec<(usize, V3)> = Vec::new();
         if qclaw {
-            for (gi, g) in self.grapple_points.iter().enumerate() { cands.push((GRAPPLE_AIM + gi, g.pos)); }
+            // obj+0x30, the placement translation [M 0x1a7c98:113-120; L the live 14 bolt — GrapplePoint::origin].
+            for (gi, g) in self.grapple_points.iter().enumerate() { cands.push((GRAPPLE_AIM + gi, g.origin)); }
         } else {
             for (i, dr) in self.list.iter().enumerate() {
                 // `Check_AutoAim` (0x1a73f8): skip drawn==0 (`obj+0xFC`), dead (`+0xAC <= 0`), voice set 0xB

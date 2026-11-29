@@ -200,7 +200,8 @@ fn census(archive: &str) -> Tally {
             }
             if sim.bond.icon_ctx != 2 { tried.push(format!("({:.1},{:.1},{:.1}) ctx {} (icon on-channel {on_ch:#x} {})", c[0], c[1], c[2], sim.bond.icon_ctx, sim.drones.channels.on(on_ch as u32))); continue; }
             if sim.bond.grapple.is_some() { t.broken.push(format!("{name}: grapple on before the fire (sister)")); break; }
-            let fire = |sim: &mut Sim| for _ in 0..30 {
+            // qclaw-bolt: the +0x44 = 20 release frame and the bolt's 0.6667-a-tick flight before the latch.
+            let fire = |sim: &mut Sim| for _ in 0..150 {
                 aim(sim, gp);
                 sim.step_bond(Default::default(), true, false, false);
                 if sim.bond.grapple.is_some() { break; }

@@ -65,3 +65,55 @@ stick and only reads BL+0x8A8.
     - `walk_the_infiltration_to_the_delta_exit_real_damage`: death at tick 33857 to drone #25's 39.3
       hit at (-49.8, 40.3).
   - All three passed on s/audit-gadgets-1129, which has no bolt.
+
+## Pass 2: the live trench shot (2026-11-29)
+
+The live check fired the claw from the 07000014 trench stance at #626 (crouched, pitch 0.9229). Results:
+- The bolt rose 21 frames after the press.
+- BL+0x140 read y 0.633, 1.009, 1.676, 2.342 frame by frame, then held 2.342.
+- BL+0x160 dropped two frames later.
+- There was no latch.
+
+What this branch now ports from it:
+- **The claw's own world stop** (`CollisionWorld::segment_claw_scoped`). `Bullet_CollisionHandler`
+  0x12ce80:145-160 skips the surface-byte pass for the bases 0x50/0x51. The surface byte's
+  0x40/0x80 never reach HITDATA+0x51 [M Collide_Intersect 0x1ebaa8:304-310]. So the claw stops on
+  the pass-surface triangles every other round flies through. It still passes the node-flag
+  pass (+0x51 bit 1) and glass.
+- **The auto-aim target** is the hook's obj+0x30 (the placement translation), not its sphere
+  centre [M Player_AutoAim 0x1a7c98:113-120]. The live bolt flew along spawn → #626's
+  translation: dir (0.0138, 0.9993, -0.0141) against (0.0134, 0.9998, -0.0138) computed.
+- **The hook's world-sphere centre** goes through the placement's View_RotTransMatrix
+  [M Control_BuildWorldSph 0x133070; Grapple_Create 0x198298].
+- **Pinned numbers:**
+  - The bolt spawns on the fire script's frame +0x44 = 20 [L record 0x50]. The live 21 includes
+    the pad read.
+  - The first step is 0.376 = (FRand + 0.5)·0.6667 with FRand 0.064, then 0.6667 a frame.
+  - The stop is the third move's end.
+- **Test fixes:** several tests pressed the fire during the claw's raise. A press spent on a
+  refused tick never re-fires while held [M 0x1a5460:601-629], so the old instant latch had hidden
+  that. The tests now wait for the raise. Their latch windows cover the 20-frame release plus
+  the flight.
+
+### Still red, and why
+- **07000014: no shaft entry by the claw from the trench (8 walk tests).** The port's claw now
+  misses #626 from every try, as the live shot did.
+  - The thing the live bolt met at y 2.34 is most likely the route lid SP #274
+    "Vent_StoreRoom_Graphic" (kind 0xD9, script 0x06000A3B, at (45.29, 2.37, 42.16)). Its key-1
+    prop 0x02000750 is a lid that the script replays open on the use key. No dynamic collision for
+    it exists in the port near the shaft, so the port stops on the lane's 0x40 surface instead.
+  - The level's own way into the shaft is not found yet. Is the lid opened from above, or is
+    there another route?
+  - qclaw_icon_gate_live and interactables_07000014's positive sister (the SkyBridge point fired
+    from the trench under icon 2) fail the same way: the claw stops on the 0x40 grating above
+    the trench.
+- **gadget census, 0700000c point 0 (61.1, 12.3, -143.5).** From both arms the bolt meets a
+  solid, down-facing cel-77 ceiling at y 8.65 (surface 6). Every bullet stops there too. The old
+  instant pick cleared it only because it cast a different ray.
+- **interactables_0700000d qclaw_reels_to_the_crane_pulley.** The latch works. The reel ends on
+  the feet exit at (214.13, 14.61, -234.23): the feet ray finds a surface under Bond beside the
+  pulley after the 15-tick hold [M 0x192860:85-90]. The test expects the hang.
+- **interactables_07000011 the_vent_route_reaches_the_storeroom.** The latch works. The later
+  storeroom drop fails, with Bond at (-1.72, 51.98, 23.40).
+- **walkreal_07000005 the_door_band_exit_chains_to_07000006_walked_real_damage.** It dies from the
+  stream shift, as before.

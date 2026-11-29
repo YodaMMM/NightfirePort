@@ -375,7 +375,13 @@ fn the_vent_route_reaches_the_storeroom() {
     let gp = scene.sim.as_ref().unwrap().drones.grapple_points[0].pos;
     { let sim = scene.sim.as_mut().unwrap(); sim.bond.pos = LEDGE_11; sim.bond.vel = [0.0; 3]; }
     tick(&mut scene, 20, nf_game::player::Input { switch_to: Some(0x50), ..Default::default() }, false, false);
-    for _ in 0..60 {
+    // The claw must be up before the press: a press during the raise is spent on a refused tick
+    // and a held trigger never re-fires [M Player_WeaponFiring 0x1a5460:601-629].
+    for _ in 0..120 { let s = scene.sim.as_mut().unwrap(); if !s.gun.refire_blocked && !s.gun.switching() { break; } s.step_bond(Default::default(), false, false, false); }
+    // qclaw-bolt: the claw's fire script releases the bolt at frame +0x44 = 20 [L record 0x50; the live
+    // 07000014 press saw BL+0x160 rise 21 frames in] and the bolt flies 0.6667 a tick — the latch window
+    // covers both.
+    for _ in 0..150 {
         let sim = scene.sim.as_mut().unwrap();
         let h = sim.bond.head();
         let d = [gp[0] - h[0], gp[1] - h[1], gp[2] - h[2]];
@@ -428,12 +434,18 @@ fn grapple_point_reels_bond_up() {
         sim.bond.vel = [0.0; 3];
         for _ in 0..20 { sim.step_bond(nf_game::player::Input { switch_to: Some(0x50), ..Default::default() }, false, false, false); }
     }
+    // The claw must be up before the press: a press during the raise is spent on a refused tick
+    // and a held trigger never re-fires [M Player_WeaponFiring 0x1a5460:601-629].
+    for _ in 0..120 { let s = scene.sim.as_mut().unwrap(); if !s.gun.refire_blocked && !s.gun.switching() { break; } s.step_bond(Default::default(), false, false, false); }
     assert!(scene.sim.as_ref().unwrap().bond.grapple.is_none(), "sister: no grapple before the fire");
     assert_eq!(scene.sim.as_ref().unwrap().bond.icon_ctx, 2, "Bond stands in the type-2 icon's arm [D]");
     // Aim up at the point and fire through the Scene's step (the real input path with the latch).
     let y0 = scene.sim.as_ref().unwrap().bond.pos[1];
+    // qclaw-bolt: the claw's fire script releases the bolt at frame +0x44 = 20 [L record 0x50; the live
+    // 07000014 press saw BL+0x160 rise 21 frames in] and the bolt flies 0.6667 a tick — the latch window
+    // covers both.
     let mut latched = false;
-    for _ in 0..20 {
+    for _ in 0..150 {
         let (h, p) = { let s = scene.sim.as_ref().unwrap(); (s.bond.head(), gp) };
         let d = [p[0] - h[0], p[1] - h[1], p[2] - h[2]];
         let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-4);

@@ -416,8 +416,16 @@ mod tests {
 /// sphere like the ladders [M Control_BuildWorldSph 0x133070]).
 #[derive(Clone, Debug)]
 pub struct GrapplePoint {
+    /// The world-sphere centre obj+0x80: the glist sphere centre (glist+0x10) through the object
+    /// matrix obj+0x90 [M Control_BuildWorldSph 0x133070:24-35] — the window the bolt's pick tests.
     pub pos: V3,
+    /// obj+0x8C: glist+0x1C × |obj+0xE8| (1.0 — `Grapple_Create` sets no scale) [M 0x133070:36].
     pub radius: f32,
+    /// obj+0x30: the placement translation — the point the claw's auto-aim steers the shot at
+    /// (`Player_AutoAim` reads obj+0x30 for a class other than 2/3 [M 0x1a7c98:113-120]); the live
+    /// 07000014 bolt flew along spawn → #626's translation, not its sphere centre [L PCSX2
+    /// 2026-11-29, live-1129-qclaw: dir (0.0138, 0.9993, −0.0141) vs (0.0134, 0.9998, −0.0138)].
+    pub origin: V3,
 }
 
 impl GrapplePoint {
@@ -426,10 +434,14 @@ impl GrapplePoint {
         let mut out = Vec::new();
         for p in placements.iter() {
             if p.flags & 0xff != 0x3a { continue; }
-            let (centre, radius) = object(p).unwrap_or((p.translation, 1.0));
+            let (centre, radius) = object(p).unwrap_or(([0.0; 3], 1.0));
+            // `control_create_object(0, pos, rot, 0)`'s quaternion-0 arm builds obj+0x90 with
+            // View_RotTransMatrix [M Grapple_Create 0x198298:6; 0x1344e0:26-29].
+            let mx = nf_formats::placement::view_rot_trans_matrix(p.rotation, p.translation);
             out.push(GrapplePoint {
-                pos: [p.translation[0] + centre[0], p.translation[1] + centre[1], p.translation[2] + centre[2]],
+                pos: nf_formats::placement::transform(&mx, centre),
                 radius,
+                origin: p.translation,
             });
         }
         out
@@ -635,7 +647,7 @@ mod grapple_tests {
     #[test]
     fn the_hook_contact_is_the_hooks_own_sphere_on_the_tick_segment() {
         // [M Collide_PickObj 0x1eae80:91-107]: closest point of the segment inside obj+0x8C.
-        let points = vec![GrapplePoint { pos: [10.0, 0.0, 0.0], radius: 0.64 }];
+        let points = vec![GrapplePoint { pos: [10.0, 0.0, 0.0], radius: 0.64, origin: [10.0, -0.3, 0.0] }];
         let (i, u) = claw_hook_contact(&points, [0.0, 0.0, 0.0], [20.0, 0.0, 0.0]).expect("through the centre");
         assert_eq!(i, 0);
         assert!((u - 10.0).abs() < 1e-4);
@@ -676,8 +688,45 @@ mod grapple_tests {
     }
 
     #[test]
+    fn a_pass_surface_grating_stops_the_claw_but_not_a_bullet() {
+        // [M Bullet_CollisionHandler 0x12ce80:145-160 — the claw bases skip the surface-byte pass;
+        // Collide_Intersect 0x1ebaa8:304-310 — the surface byte never reaches HITDATA+0x51]. A
+        // horizontal grating at y 2.4 (facing down, toward a bolt fired up), three ways: surface
+        // 0x46 (the 0x40 pass bit), the node pass flag, and glass (0x10).
+        let grate = |mat: u8, node_pass: bool| crate::world::CollisionWorld::from_triangles_flags(vec![
+            ([[-5.0f32, 2.4, -5.0], [5.0, 2.4, -5.0], [-5.0, 2.4, 5.0]], mat, node_pass),
+            ([[5.0f32, 2.4, -5.0], [5.0, 2.4, 5.0], [-5.0, 2.4, 5.0]], mat, node_pass),
+        ]);
+        let (a, b) = ([0.5f32, 1.676, 0.5], [0.5f32, 2.676, 0.5]); // the live tick's segment [L run.txt]
+        let surf = grate(0x46, false);
+        let t = surf.segment_claw_scoped(None, a, b, true).expect("the claw stops on the 0x40 surface");
+        assert!((a[1] + t - 2.4).abs() < 1e-3, "the stop is the grating, t {t}");
+        assert!(surf.segment_flight_scoped(None, a, b, true).is_none(), "sister: a bullet flies through it");
+        // The node pass flag (HITDATA+0x51 bit 1) passes the claw too.
+        assert!(grate(0x06, true).segment_claw_scoped(None, a, b, true).is_none(), "the node pass lets the claw by");
+        // Glass passes a record with +0x6c & 0x800 clear [M 0x12ce80:136-139].
+        assert!(grate(0x10, false).segment_claw_scoped(None, a, b, true).is_none(), "glass passes the claw");
+        assert!(grate(0x10, false).segment_claw_scoped(None, a, b, false).is_some(), "no glass pass, a stop");
+    }
+
+    #[test]
+    fn the_claw_bolt_steps_match_the_live_trench_shot() {
+        // [L PCSX2 2026-11-29, live-1129-qclaw run.txt]: BL+0x140 (the bolt's rope end) read y 0.6332,
+        // 1.0091, 1.6756, 2.3421 on the bolt's frames — a first step of 0.3759 = (FRand + 0.5)·0.6667
+        // [M Bullet_update 0x12e7b0:116-120] with FRand = 0.0639 ∈ [0, 0.5), then the record's 0.6667
+        // a frame [L record 0x50 +0x20]; the stop is the third move's end.
+        let speed = 2.0f32 / 3.0;
+        let ys = [0.6332f32, 1.0091, 1.6756, 2.3421];
+        let first = ys[1] - ys[0];
+        let f = first / speed - 0.5;
+        assert!((0.0..0.5).contains(&f), "the first step is (FRand(0.5) + 0.5)·speed, FRand {f}");
+        // The bolt flew straight up: the vertical steps are the record speed times the dir's y (0.9993).
+        for k in 1..3 { assert!(((ys[k + 1] - ys[k]) - speed * 0.9993).abs() < 2e-3, "step {k}: {}", ys[k + 1] - ys[k]); }
+    }
+
+    #[test]
     fn grapple_ignores_points_off_the_ray() {
-        let points = vec![GrapplePoint { pos: [10.0, 0.0, 0.0], radius: 2.0 }];
+        let points = vec![GrapplePoint { pos: [10.0, 0.0, 0.0], radius: 2.0, origin: [10.0, 0.0, 0.0] }];
         assert!(pick_grapple_point(&points, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 100.0, |_, _| true).is_none());
     }
 }

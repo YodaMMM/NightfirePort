@@ -120,7 +120,10 @@ fn the_qclaw_aimed_through_the_duct_wall_does_not_latch() {
     // vent store room), onto the icon's arm beside the point.
     {
         let sim = w.scene.sim.as_mut().unwrap();
-        sim.bond.pos = [44.37, 0.45, 62.84]; // between the grating's slats [the walled-pick stance scan]
+        // qclaw-bolt: under the icon's centre — the old stance (44.37, 62.84) reached the point only
+        // through the port's +1.0 window; the hook's own sphere [M Collide_PickObj 0x1eae80:91-107]
+        // takes the bolt from here [the reel survey: icon 2 → the SkyBridge point].
+        sim.bond.pos = [45.27, 0.45, 62.94];
         sim.bond.pre_collide = sim.bond.pos;
         sim.bond.vel = [0.0; 3];
         sim.bond.crouched = false;
@@ -144,8 +147,11 @@ fn the_qclaw_aimed_through_the_duct_wall_does_not_latch() {
         w.tick(inp, false);
         if i > 150 { break; }
     }
+    // qclaw-bolt: the claw's fire script releases the bolt at frame +0x44 = 20 [L record 0x50; the live
+    // 07000014 press saw BL+0x160 rise 21 frames in] and the bolt flies 0.6667 a tick — the latch window
+    // covers both.
     let mut latched = false;
-    for _ in 0..30 {
+    for _ in 0..150 {
         w.tick_fire(nf_game::player::Input::default());
         if w.scene.sim.as_ref().unwrap().bond.grapple.is_some() { latched = true; break; }
     }

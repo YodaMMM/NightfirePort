@@ -63,6 +63,11 @@ fn the_q_claw_reels_bond_to_the_grapple_point_and_releases() {
         // qclaw-bolt: the bolt flies first (0.6667 a tick [L record 0x50 +0x20]); while it does,
         // `BL+0x160` freezes the walk's turn/strafe/forward [M Player_Move 0x191dd0:78-83].
         if sim.claw_bolt_live() {
+            // The release frame: the fire script spawns the bolt at frame +0x44 = 20 [L record 0x50;
+            // M Player_SetWeaponAnimObj 0x1a2e38:416-420]; the live 07000014 press saw BL+0x160 rise
+            // 21 frames after the pad write [L PCSX2 2026-11-29, live-1129-qclaw run.txt — one more
+            // frame for the pad read].
+            if !bolt_seen { assert!((18..=21).contains(&t), "the bolt spawns on the fire script's frame 20, got tick {t}"); }
             bolt_seen = true;
             let p = sim.bond.pos;
             assert!((p[0] - stand[0]).abs() < 1e-3 && (p[2] - stand[2]).abs() < 1e-3, "Bond stands still while the bolt flies: {p:?}");
