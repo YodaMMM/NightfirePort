@@ -293,6 +293,36 @@ impl Pickup {
         })
     }
 
+    /// `Pickup_CreateFromSet` 0x18f1b0's second create [M :49-62 + disasm 0x18f280-0x18f31c]: when
+    /// the set's table entry (`PickupMatrix[row][kind-7]`, before the base lookup) is the AR 0x1A,
+    /// the game also creates a kind-1 pile of its launcher's rounds beside it:
+    /// `Pickup_Create(pos + (0.1, 0, 0.1), rot, glist 0x020007C4, kind 1, id weapon_data[0x1B]+0,
+    /// rounds weapon_data[0x1B]+0x92 (one clip, not doubled), switch 0, sound 0xFFFF, at rest,
+    /// respawn 3, lifetime 0, label 0)` — 0x18f2cc `ori v1,zero,0xffff` → `sw v1,0(sp)` (param 9),
+    /// `sw s5(1),8(sp)` (rest), `sw s6(3),16(sp)` (respawn), `addiu t0,zero,1` (kind 1). No hide
+    /// bit is set on it (unlike the death drop's pile). `None` for every other entry, or when the
+    /// level has no 0x020007C4 model (`hashtable_hashcode_to_celglist` 0 → `Pickup_Create`'s
+    /// null-glist return). Unmodelled: the `obj+0xE8 = 0.5` store after the create (its reader is
+    /// not traced). The row-0 (single player) table holds no 0x1A, so this only creates in a
+    /// match whose weapon set lists the AR.
+    pub fn create_from_set_pile(translation: V3, rotation: [f32; 3], set: u16, row: &[u16; 5], w: &WeaponData, models: &std::collections::HashMap<u32, Model>) -> Option<Pickup> {
+        const AR: u16 = 0x1a;
+        const LAUNCHER: usize = 0x1b;
+        const PILE_GLIST: u32 = 0x0200_07c4;
+        if *row.get((set.checked_sub(7)?) as usize)? != AR { return None; }
+        let bounds = *models.get(&PILE_GLIST)?;
+        let t = [translation[0] + 0.1, translation[1], translation[2] + 0.1];
+        let m = nf_formats::placement::view_rot_trans_matrix(rotation, t);
+        Some(Pickup {
+            kind: kind::AMMO, weapon: w.id(LAUNCHER), rounds: w.clip_size(LAUNCHER), model: PILE_GLIST, bounds, m,
+            start: t, vel: [0.0; 3], state: 1, lifetime: 0,
+            switch_channel: 0, sound: None,
+            hidden: false, gone: false, from: None, obj: None,
+            respawn: SET_RESPAWN, respawn_ticks: 0, spin: false,
+            label: 0,
+        })
+    }
+
     /// `Pickup_Create` 0x18dda0:166-183's push-out, for the falling creates (param 10 = 0 — every
     /// `Pickup_CreateSimple` call: `sw zero,8(sp)` at 0x18f44c [M]). The world sphere is obj+0x80 as
     /// `Control_BuildWorldSph` 0x133070 built it at :162 — the glist centre (`glist+0x10`) through
@@ -716,6 +746,42 @@ impl Inventory {
         }
     }
 
+    /// Professional Mode's one-gun rule (`Pickup_Handler` 0x18e650:167-205, the human arm with
+    /// `MPSettings+0x184` and `+0x1BC` set [M]): before a WEAPON pickup the taker does not own is
+    /// equipped, the game picks the record it will take away — the first owned record in
+    /// 2..=0x47 that is not the set's spawn weapon (`weapon_data[PickupMatrix[row][0]]+2`, the
+    /// base). The game's two arms (record 2 when the spawn base is not 2 and record 2 is owned,
+    /// else the scan from 3 skipping the spawn base) are this one scan. Records 0/1 and the
+    /// gadgets above 0x47 are never taken. `None` = nothing to take away.
+    pub fn pro_mode_victim(&self, spawn_base: u16) -> Option<usize> {
+        (2..=0x47usize).find(|&r| r != spawn_base as usize && self.owned.get(r).copied().unwrap_or(false))
+    }
+
+    /// [`Inventory::take_ex`] with Professional Mode (`pro_spawn` = the set's spawn base when
+    /// `MPSettings+0x1BC` is set; only read in a match, `mp_dual` Some). The victim is chosen
+    /// before the equip; only a successful weapon equip takes it away: its clip (`+0x1B8`) and
+    /// owned byte (`+0x1BA`) are zeroed, the carried rounds stay [M 0x18e650:192-203]. Returns
+    /// the take and the record taken away; the caller switches the hand to the new weapon when
+    /// the victim is the held one (`+0x63 = the take id` [M :200-202]).
+    pub fn take_pro(&mut self, w: &WeaponData, p: &Pickup, loaded: bool, armour: &mut f32, game_complete: u32, mp_dual: Option<bool>, pro_spawn: Option<u16>) -> (Option<Taken>, Option<u8>) {
+        let victim = match (mp_dual, pro_spawn) {
+            (Some(_), Some(sb)) if p.kind == kind::WEAPON => {
+                let up = self.take_id(p.weapon, mp_dual, game_complete) as usize;
+                if self.owned.get(up).copied().unwrap_or(true) { None } else { self.pro_mode_victim(sb) }
+            }
+            _ => None,
+        };
+        let t = self.take_ex(w, p, loaded, armour, game_complete, mp_dual);
+        match (t, victim) {
+            (Some(Taken::Weapon { .. }), Some(r)) => {
+                if let Some(c) = self.clip.get_mut(r) { *c = 0; }
+                if let Some(o) = self.owned.get_mut(r) { *o = false; }
+                (t, Some(r as u8))
+            }
+            _ => (t, None),
+        }
+    }
+
     /// [`Inventory::take`] with the match's take id ([`Inventory::take_id`]); `mp_dual = None`
     /// is the single-player take.
     pub fn take_ex(&mut self, w: &WeaponData, p: &Pickup, loaded: bool, armour: &mut f32, game_complete: u32, mp_dual: Option<bool>) -> Option<Taken> {
@@ -1076,6 +1142,72 @@ mod tests {
         assert_eq!((p.state, p.spin), (1, false), "rests where placed, no spin");
         assert_eq!((p.respawn, p.sound), (3, Some(SOUND)), "respawn 3 (30 s) and sound 0xF5 — the call's stack args");
         assert!(Pickup::create_from_set([0.0; 3], [0.0; 3], 12, &w, &models).is_none(), "sister: kind 12 is not a set");
+    }
+
+    /// audit-pickups: `Pickup_CreateFromSet` 0x18f1b0:49-62 — an AR (0x1A) set entry also makes
+    /// the launcher's kind-1 pile (id `weapon_data[0x1B]+0`, one 0x1B clip, glist 0x020007C4, at
+    /// +0.1 x / +0.1 z, at rest, respawn 3, no hide bit) [M + disasm 0x18f280-0x18f31c]. The
+    /// State of the Art row (8) lists the AR in column 0 = kind 7 [D PickupMatrix]. Sisters: any
+    /// other entry, row 0 (no AR), and a level without the pile's model create nothing.
+    #[test]
+    fn an_ar_set_pickup_brings_its_launcher_pile() {
+        let mut w = table();
+        for (id, clip) in [(0x1au16, 30u16), (0x1b, 6)] {
+            let r = &mut w.records[id as usize];
+            r[0..2].copy_from_slice(&id.to_le_bytes());
+            r[2..4].copy_from_slice(&id.to_le_bytes());
+            r[0x92..0x94].copy_from_slice(&clip.to_le_bytes());
+        }
+        let mut models = std::collections::HashMap::new();
+        models.insert(0x0200_07c4u32, Model { centre: [0.0; 3], radius: 0.4 });
+        let row = crate::mp::equip::PICKUP_MATRIX[8];
+        assert_eq!(row[0], 0x1a, "the State of the Art row starts with the AR [D]");
+        let p = Pickup::create_from_set_pile([1.0, 2.0, 3.0], [0.0; 3], 7, &row, &w, &models).expect("the AR set makes the pile");
+        assert_eq!((p.kind, p.weapon, p.rounds, p.model), (kind::AMMO, 0x1b, 6, 0x0200_07c4), "kind 1, the launcher id, ONE clip, the pile glist");
+        assert_eq!((p.m[3][0], p.m[3][1], p.m[3][2]), (1.1, 2.0, 3.1), "+0.1 on x and z only");
+        assert_eq!((p.state, p.respawn, p.hidden, p.lifetime), (1, SET_RESPAWN, false, 0), "at rest, respawn 3, visible, no lifetime");
+        assert!(Pickup::create_from_set_pile([0.0; 3], [0.0; 3], 8, &row, &w, &models).is_none(), "sister: column 1 (0x3B) is no AR");
+        assert!(Pickup::create_from_set_pile([0.0; 3], [0.0; 3], 7, &PICKUP_MATRIX_ROW0, &w, &models).is_none(), "sister: row 0 lists no AR");
+        assert!(Pickup::create_from_set_pile([0.0; 3], [0.0; 3], 7, &row, &w, &std::collections::HashMap::new()).is_none(), "sister: no pile glist on the level, no pickup");
+    }
+
+    /// audit-pickups: Professional Mode's one-gun rule (`Pickup_Handler` 0x18e650:167-205 [M]):
+    /// taking a weapon the player lacks takes away the first owned record in 2..=0x47 other than
+    /// the set's spawn base — clip and owned byte zeroed, carried rounds kept — once the equip
+    /// succeeds. Sisters: Professional Mode off, single player, an owned weapon (the ammo path) and
+    /// a refused equip take nothing away.
+    #[test]
+    fn professional_mode_takes_the_old_gun_away() {
+        let w = table();
+        let p = Pickup::create(&[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0; 4]], 0x16, 30, kind::WEAPON, 0, Model { centre: [0.0; 3], radius: 0.5 });
+        // Spawn base 6 (the Normal row's P99): the P2K (2) is the first owned non-spawn record.
+        let mut inv = Inventory::level_start(0x73, 34);
+        let carried = inv.carried[1];
+        let mut armour = 0.0;
+        let (t, victim) = inv.take_pro(&w, &p, true, &mut armour, 0, Some(false), Some(6));
+        assert_eq!(t, Some(Taken::Weapon { weapon: 0x16 }));
+        assert_eq!(victim, Some(2), "the P2K goes");
+        assert_eq!((inv.owned[2], inv.clip[2], inv.carried[1]), (false, 0, carried), "owned + clip zeroed, carried kept");
+        assert!(inv.owned[0x16], "the new gun is carried");
+        assert!(inv.owned[0x4a] && inv.owned[0x4e], "gadgets above 0x47 are never taken");
+        // The spawn weapon itself is skipped: with spawn base 2 the kit has no other record in range.
+        let mut inv = Inventory::level_start(0x73, 34);
+        let (_, victim) = inv.take_pro(&w, &p, true, &mut armour, 0, Some(false), Some(2));
+        assert_eq!(victim, None, "spawn base 2: nothing else in 2..=0x47 is owned");
+        assert!(inv.owned[2], "the spawn weapon stays");
+        // Sisters.
+        let mut inv = Inventory::level_start(0x73, 34);
+        assert_eq!(inv.take_pro(&w, &p, true, &mut armour, 0, Some(false), None).1, None, "Professional Mode off");
+        assert!(inv.owned[2]);
+        let mut inv = Inventory::level_start(0x73, 34);
+        assert_eq!(inv.take_pro(&w, &p, true, &mut armour, 0, None, Some(6)).1, None, "single player never reads it");
+        assert!(inv.owned[2]);
+        let mut inv = Inventory::level_start(0x73, 34);
+        assert_eq!(inv.take_pro(&w, &p, false, &mut armour, 0, Some(false), Some(6)), (None, None), "refused equip: nothing taken away");
+        assert!(inv.owned[2]);
+        let p2 = Pickup::create(&[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0; 4]], 2, 5, kind::WEAPON, 0, Model { centre: [0.0; 3], radius: 0.5 });
+        let mut inv = Inventory::level_start(0x73, 34);
+        assert_eq!(inv.take_pro(&w, &p2, true, &mut armour, 0, Some(false), Some(6)).1, None, "an owned gun is ammo: nothing taken away");
     }
 
     /// The respawn tail [M 0x18e650:338-348 + 0x18e148:182-189]: respawn 60 hides while
