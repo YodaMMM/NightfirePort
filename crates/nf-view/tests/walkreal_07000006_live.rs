@@ -1470,7 +1470,8 @@ fn walk_the_castle_interior_to_the_party_real_damage_agent() {
     // plus a 30-tick stop at tick 250 [L the sweep: 100/30 does not; 250/30 completes].
     walker::set_post_intro_wait(150);
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 500/30 [L the lever sweep on the stream tree; the previous lever died].
-    walker::with_pause(500, 30, || walker::with_real_damage(|| walk_the_castle_interior_to_the_party_at(2)));
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 2000/30 [L the lever sweep on master + this branch; the previous lever died].
+    walker::with_pause(2000, 30, || walker::with_real_damage(|| walk_the_castle_interior_to_the_party_at(2)));
 }
 
 /// 00-Agent sister of `..._real_damage` (real-health-00agent-06): the same walked truck-spawn →

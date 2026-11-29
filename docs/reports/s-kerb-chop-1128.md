@@ -56,3 +56,24 @@ lib world::/player:: 37/0.
   85.2..85.7 and its first frames differ: the game builds that spine along the body matrix up
   (tilted for the first frames), and the port uses world up. Not changed here.
 - Whether the game rolls off the 05 platform edge like the port now does.
+
+## Stream batch reds (2026-11-29)
+Rebased on master 9f7b345f3. Each red was split by turning the three parts (identity cels, push
+rounding, fall/spine rounding) on one at a time. The identity flag is read for every query kind,
+point, ray and cylinder alike [M Collide_Intersect 0x1ebaa8:142-296]. The toward-zero ops already
+live only in the cylinder push and in Bond's own integration. No part reaches a path the game
+computes differently, so nothing was rescoped.
+- 08 fusebox laser, 08 safe bolt 135 (fix_party_mission, fix_safe08): the stance teleports put the
+  root 0.2 above the floor, so the spine crossed the floor plane. The game gives zero push there
+  [M 0x109da0 `fVar30 == 0.0`; L 07000008 frame trace: DeltaP 0 at the bolt-135 placement]. Bond
+  stayed sunk and the beam aimed low. The old push lifted him. The stands now start 1.1 above the
+  floor.
+- 05 ch 67 plate, 01 exit-fade doorway, 0c deck south, 14 tripbomb west drop, 11 top flight east:
+  each one passes with a walk lever, so these are timing knife-edges, not blocked geometry.
+- 0a south stand: the stand lay 0.2 from a 0.58-high seat block, inside the capsule. Walks reached
+  it only by riding up the block. It is moved 0.4 north, inside the probe-clear band. The 0a and
+  0b recordings and the keyboard trace are re-recorded (pos and vel move by ulps).
+- The rest were fight deaths or route shifts, fixed with levers. Six walks die in fights under
+  every lever tried (18 to 37 values, single and double stops), on both trees: 06 real_damage_00agent,
+  0d c5 real_damage, 11 lower floor real_damage_00agent, 13 warm chain real_damage, 16 chasers
+  real_damage_00agent, and 14 infiltration real_damage (master + this branch only).
