@@ -218,6 +218,10 @@ pub struct Walker {
     /// Called after every stepped tick with the scene and the tick count (an observer: a probe or a
     /// per-tick invariant check over a walk). `None` by default.
     pub on_step: Option<Box<dyn FnMut(&Scene, u32)>>,
+    /// The first live team-1 guard seen below y −20: (tick, drone index, position).
+    pub guard_fell: Option<(u32, usize, V3)>,
+    guard_hist: Vec<Vec<String>>,
+    guard_live: Vec<bool>,
     pos: V3,
     last_sample: V3,
     sample_tick: u32,
@@ -467,7 +471,7 @@ impl Walker {
         Walker {
             scene, top_up_health: true, dmg: DamageLog::new(), keep_alive: Vec::new(), pause_at: None, pause_rest: pause_env(), stop_on_exit: true, skip_cutscenes: true,
             report: Report { legs: Vec::new(), stuck_events: Vec::new(), falls: Vec::new() },
-            total_ticks: 0, on_step: None, pos, last_sample: pos, sample_tick: 0, stuck: 0, stuck_cycles: 0,
+            total_ticks: 0, on_step: None, guard_fell: None, guard_hist: Vec::new(), guard_live: Vec::new(), pos, last_sample: pos, sample_tick: 0, stuck: 0, stuck_cycles: 0,
             sidestep: 0, sidestep_decays: false, max_y: pos[1], lenient: false,
             nav_tick_cap: None,
             leg_abort_on_wound: None,
@@ -552,6 +556,47 @@ impl Walker {
         }
         if self.tops_up() { self.scene.sim.as_mut().unwrap().drones.health.health = 100.0; }
         if let Some(f) = self.on_step.as_mut() { f(&self.scene, tick); }
+        self.guard_fall_check(tick);
+    }
+
+    /// Observation only (no sim write, no RNG): a live team-1 guard below y −20 has left the
+    /// level's floors (no SP floor sits that low). The first such tick is kept in
+    /// `guard_fell`; `NF_GUARD_FALL_TRACE` prints it with the guard's last 40 ticks.
+    fn guard_fall_check(&mut self, tick: u32) {
+        let sim = self.scene.sim.as_ref().unwrap();
+        let trace = std::env::var_os("NF_GUARD_FALL_TRACE").is_some();
+        if self.guard_hist.len() < sim.drones.list.len() { self.guard_hist.resize(sim.drones.list.len(), Vec::new()); }
+        if self.guard_live.len() < sim.drones.list.len() { self.guard_live.resize(sim.drones.list.len(), false); }
+        for (i, d) in sim.drones.list.iter().enumerate() {
+            // A live guard removed by the cel relink miss (`Drone_FellOutMap`: present and enabled
+            // cleared, delete_me set) left the map the same way.
+            let was_live = self.guard_live[i];
+            self.guard_live[i] = d.present && d.team == 1 && !d.corpse;
+            if was_live && !d.present && d.delete_me && self.guard_fell.is_none() {
+                self.guard_fell = Some((tick, i, d.pos));
+                if trace {
+                    eprintln!("[guard-fall] t{tick} d#{i} REMOVED (fell out of the map) at ({:.2},{:.2},{:.2})", d.pos[0], d.pos[1], d.pos[2]);
+                    for l in &self.guard_hist[i] { eprintln!("[guard-fall]   {l}"); }
+                }
+                if std::env::var_os("NF_GUARD_FALL_PANIC").is_some() { panic!("[guard-fall] d#{i} removed at {:?} t{tick}", d.pos); }
+            }
+            if !d.present || d.team != 1 || d.corpse { continue; }
+            if trace {
+                let h = &mut self.guard_hist[i];
+                h.push(format!("t{tick} st {:#x} mode {} p ({:.3},{:.3},{:.3}) surf {} air {} cel {:?} bnd {} en {} hp {:.1}",
+                    d.state, d.mode, d.pos[0], d.pos[1], d.pos[2], d.on_surface, d.in_air, d.obj_cel, d.bounded, d.enabled, d.health));
+                if h.len() > 40 { h.remove(0); }
+            }
+            if d.pos[1] < -20.0 && self.guard_fell.is_none() {
+                self.guard_fell = Some((tick, i, d.pos));
+                if trace {
+                    eprintln!("[guard-fall] t{tick} d#{i} skin {:#x} at ({:.2},{:.2},{:.2}) bond ({:.2},{:.2},{:.2})",
+                        d.skin, d.pos[0], d.pos[1], d.pos[2], sim.bond.pos[0], sim.bond.pos[1], sim.bond.pos[2]);
+                    for l in &self.guard_hist[i] { eprintln!("[guard-fall]   {l}"); }
+                }
+                if std::env::var_os("NF_GUARD_FALL_PANIC").is_some() { panic!("[guard-fall] d#{i} at {:?} t{tick}", d.pos); }
+            }
+        }
     }
 
     fn sim(&mut self) -> &mut nf_view::scene::Sim { self.scene.sim.as_mut().unwrap() }
