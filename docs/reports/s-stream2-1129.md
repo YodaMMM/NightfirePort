@@ -42,4 +42,13 @@ This branch moves the shared random stream on purpose. Walks were not re-tuned.
 
 ## Walks
 
-See the walk table in the branch report message (audits file, local).
+All 80 walkreal_*_live binaries run once on 7b5d6be19: 79 green, 1 red.
+`walkreal_07000013_live::walk_the_warm_chain_to_the_front_entrance_and_out_real_damage` dies at
+walk tick 4043 in the lobby (west mid). It is green on master and red with item 1 alone, at the
+same tick: guards there now hear guard-thrown grenade bounces (0x15, 0x51c), which changes the
+lobby fight. A real change from item 1, not a stream shift from items 2-4. Not re-tuned.
+
+## Unproven
+
+- How often a heard sound falls outside every room cel on the shipped maps (no census run).
+- Which grenade bounce first diverges the 13 lobby fight.
