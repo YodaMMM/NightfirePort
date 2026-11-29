@@ -14,6 +14,9 @@
 //!   msg 0xb to the hostage (→ HostageDie 0xb → HostageDead 0xf, whose prop 0x53 raises fail
 //!   reason 9 = the civilians' channel 0x60 [M 0x172628:14-17; ally.rs]) and Attack.
 //! - The pairing holds the killer at his post: `+0x4F8 |= 0x10` [M 0x15c728:24-25].
+//! Live: the clock and the execution are confirmed on a fresh-boot PCSX2 run [L
+//! audits/live-1129-hostage/near.txt: sighted at f20, state 9 at f500 (+480), the geisha 0x0b at
+//! f560 and 0x0f with ch 0x60 = 1 at f660].
 //! On the old code the first-sight msg 10 was never sent and state 9's UPDATE left for Attack on
 //! sight, so a spotted killer never executed his hostage and never held his post.
 
@@ -77,7 +80,13 @@ fn a_spotted_killer_executes_his_hostage_on_the_8_plus_1_second_clock() {
     eprintln!("[clock] sighted {seen}, state 9 at {k9} (+{}), hostage down {:?}", k9 - seen, die_at);
     let die = die_at.unwrap_or_else(|| panic!("state 9's 1 s clock → anim 0x58 → msg 0xb kills the hostage [M 0x15c940]; hostage state {:#x}, killer state {:#x}",
         sim.drones.list[hi].state, sim.drones.list[ki].state));
-    assert!(die > k9 + 60, "the execution follows the 1 s aim clock and the anim [M 0x15c940:28], died {} ticks after state 9", die - k9);
+    // The hostage's death message comes from the execution anim's own event 0xE [M 0x13b750:78-85],
+    // not its done-msg: the game's geisha is in HostageDie 0x0b 50-70 ticks after the killer enters
+    // state 9, while he is still in 9 [L audits/live-1129-hostage/near.txt: 9 in (490,500], 0x0b in
+    // (550,560], the killer back in 0x67 only in (650,660]].
+    assert!((60..=80).contains(&(die - k9)), "HostageDie follows state 9 by the 1 s aim + the anim's event-0xE frame + the 10-tick delay [M 0x15c940:28, 0x13b750:78-85; L near.txt], got {} ticks", die - k9);
+    let left9 = sim.drones.list[ki].log.iter().find(|(t, s)| *t > k9 && *s != state::HOSTAGE_KILLER_ATTACK).map(|(t, _)| *t);
+    assert!(left9.is_some_and(|t| t > die), "the killer is still in state 9 when she dies and leaves it on the anim's done-msg 5 [M 0x15c940 case 5; L near.txt], left at {left9:?}, she died at {die}");
     assert!(sim.drones.channels.on(0x60), "the executed geisha (prop 0x53) fails the mission: fail reason 9 → ch 0x60 [M 0x172628:14-17]");
     assert!(!sim.drones.channels.on(0x49), "and she was never rescued");
 }

@@ -630,6 +630,9 @@ fn clear_blockers_03(w: &mut Walker, label: &str) {
 fn walk_the_alpine_route_to_the_exit() {
     let iso = iso();
     let mut w = Walker::new(nf_view::load(&iso, "07000003.bin", false).expect("load 07000003"));
+    // A hostage killer who spots Bond executes his servant 8 s later [M 0x175ef0:88-90 → 0x15b830 →
+    // 0x15c940; L audits/live-1129-hostage/near.txt]: the player shoots him first.
+    w.answer_hostage_killers = true;
     // capsule-join-5: the woken courtyard guards stand IN the route's doorways (the mid-courtyard
     // door: AimStandFire 0x68 #9 at 1.0 u; the exit-lawn door (22.3, 5.3, 10.9): #3/#4/#5 at
     // ~1 u [L this branch's wedge dumps]) and their standing bodies push Bond off the line
@@ -719,6 +722,9 @@ fn walk_the_full_route_and_complete_every_objective_at(difficulty: u32) {
         nf_view::load_with_carry_difficulty(&iso, "07000003.bin", false, None, difficulty)
             .expect("load 07000003")
     });
+    // A hostage killer who spots Bond executes his servant 8 s later [M 0x175ef0:88-90 → 0x15b830 →
+    // 0x15c940; L audits/live-1129-hostage/near.txt]: the player shoots him first.
+    w.answer_hostage_killers = true;
     assert_eq!(w.scene.sim.as_ref().unwrap().drones.difficulty, difficulty,
         "the sim runs the picked difficulty [M GameState+0x28 0x2a3790 → Drones::difficulty]");
     // The type-2 guards carry 12 health, captains 24 [L ee_02b.bin]: Bond aims for the head
@@ -2561,7 +2567,14 @@ fn killing_a_servant_fails_the_mission() {
     let mut w = Walker::new(nf_view::load(&iso, "07000003.bin", false).expect("load 07000003"));
     w.wait(30);
     let sim = w.scene.sim.as_ref().unwrap();
-    let si = sim.drones.list.iter().position(|d| d.skin & 0xffff == 0x2b && d.team == 3).expect("a servant");
+    // The servant nearest the spawn (#1, the lane room): the walk to the far one (#0) passes
+    // #1's killer, whose first sight of Bond starts an 8 s clock that ends in #1's execution
+    // [M 0x175ef0:88-90 → 0x15b830 → 0x15c940; L audits/live-1129-hostage/near.txt] — the
+    // mission then fails on HIS shot before Bond reaches #0. Bond shoots the first servant he
+    // comes to, inside that window.
+    let bp = sim.bond.pos;
+    let si = sim.drones.list.iter().enumerate().filter(|(_, d)| d.skin & 0xffff == 0x2b && d.team == 3)
+        .min_by(|a, b| walker::dxz(a.1.pos, bp).total_cmp(&walker::dxz(b.1.pos, bp))).map(|(i, _)| i).expect("a servant");
     let at = sim.drones.list[si].pos;
     drop(sim);
     w.walk_nav_to([at[0], at[1] - 0.3, at[2]], "to the servant", 2.0);

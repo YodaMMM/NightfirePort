@@ -258,6 +258,14 @@ pub struct Walker {
     /// excursion's stand must open the tick the line opens, not at the leg's end. `None`
     /// everywhere else; pure ray reads, no RNG, no sim call.
     pub leg_abort_on_sight: Option<usize>,
+    /// Opt-in spotted abort for `walk_to` (the 02 geisha-1 plate leg): `Some(di)` makes a leg return
+    /// early (u32::MAX−1) the first loop head where drone `di` has seen Bond (`ever_seen_3c`, the
+    /// +0x228 & 8 bit a hostage killer's execution clock starts on [M 0x175ef0:82-90]). `None`
+    /// everywhere else; a pure flag read.
+    pub leg_abort_on_spotted: Option<usize>,
+    /// `leg_abort_on_sight`'s range: the abort fires only with the guard within this many units
+    /// (`f32::INFINITY` by default — every existing user unchanged).
+    pub leg_abort_sight_within: f32,
     /// Opt-in crouched legs for `walk_to` (real-health-00agent-01-hall-4, d3 only): the dance's
     /// RETREAT legs run crouched — the peek runs measured crouched Bond in the lane taking 0
     /// fire across 24 windows (the guards held z 13.5-19.4 [L]) — so the exit from the lane is
@@ -275,6 +283,8 @@ pub struct Walker {
     /// own nested walks): the nested stuck ladders must fall through to the plain sidestep ladder
     /// instead of re-triggering the arm (the run-2 recursion: nav 5 flank 1 nav 1 flank 1 …).
     fighting_blocker: bool,
+    /// `answer_spotted_killer`'s retry gate: a failed fight waits 300 ticks before the next.
+    killer_cool_until: u32,
     /// The stuck ladder's hostile-body-block response, OPT-IN (the 02 real-health walk is the
     /// only setter). Default OFF: the shared walker must behave as master's everywhere else —
     /// "team 1" is every non-civilian dtype [M drone.rs:2147], so the ungated arm shot a
@@ -283,6 +293,12 @@ pub struct Walker {
     /// enclosing leg's 6000-tick give-up cap then charged as a wedge (walker.rs:853 panic) —
     /// 6 suite tests red across 4 binaries (level-02-every-objective-5 2026-10-31).
     pub body_block_response: bool,
+    /// Opt-in (the 03 walks): a hostage killer who has spotted Bond is answered at once. The
+    /// game's first sighting of a mode-4 drone starts an 8 s clock that ends in the hostage's
+    /// execution (`DroneVision_HaveOpponentSight` 0x175ef0:88-90 → Global 0x15b830:50-57 →
+    /// HostageKillerAttack 0x15c940), so a player who is seen by one turns and shoots him before
+    /// walking on. Default false everywhere else.
+    pub answer_hostage_killers: bool,
     /// The nav-leg corner escape, OPT-IN (the 01 walk sets it). A lenient nav leg that wedges
     /// (its target sits behind a wall corner the direct steer presses into: the 01 hall's
     /// south wall + the east-door jamb at (5.45, 11.60), where the route's first node lay
@@ -478,6 +494,8 @@ impl Walker {
             leg_abort_on_wound: None,
             leg_abort_on_kill: None,
             leg_abort_on_sight: None,
+            leg_abort_on_spotted: None,
+            leg_abort_sight_within: f32::INFINITY,
             leg_crouch: false,
             use_door_crouch: false,
             trail: Vec::new(),
@@ -488,7 +506,9 @@ impl Walker {
             health_last: Vec::new(),
             shield: None, shield_bloom: false, aim_part_yaw: false, shield_boxes: false,
             fighting_blocker: false,
+            killer_cool_until: 0,
             body_block_response: false,
+            answer_hostage_killers: false,
             bridge_wedged_nav: false,
             rise_watch: Vec::new(),
             rises: Vec::new(),
@@ -1510,6 +1530,77 @@ impl Walker {
 
     /// Steer Bond to one waypoint; returns the ticks it took. Panics with a dump when genuinely
     /// wedged (3 stuck-mitigation cycles without progress).
+    /// `answer_hostage_killers`' response: the live, enabled mode-4 drone holding a live hostage
+    /// who has seen Bond (`ever_seen_3c`, the +0x228 & 8 bit the clock rides) is shot through
+    /// the real fire path. True when a fight ran.
+    pub fn answer_spotted_killer(&mut self, label: &str) -> bool {
+        let ki = {
+            let sim = self.scene.sim.as_ref().unwrap();
+            sim.drones.list.iter().position(|d| d.mode == 4 && d.present && d.enabled && d.health > 0.0 && !d.corpse
+                && d.ever_seen_3c
+                && d.hostage_target.is_some_and(|h| sim.drones.list.get(h).is_some_and(|g| g.health > 0.0 && g.state == nf_game::drone::state::HOSTAGE)))
+        };
+        let Some(ki) = ki else { return false };
+        if self.total_ticks < self.killer_cool_until { return false; }
+        eprintln!("[walk] {label}: hostage killer {ki} has seen Bond — shooting him before his clock runs out");
+        let was = self.fighting_blocker;
+        self.fighting_blocker = true;
+        // The killer saw Bond through whatever his sight passes — the windows' glass included
+        // (the guards' sight mask [M 0x176f18 mask 0xa27]); the game's rounds pass intact glass
+        // too, so the answer fight takes the glass sight for its duration.
+        // Close in first when he is far (past 6 u Bond's own spread outgrows the head box, and the
+        // flank waits are 540 ticks each — longer than his clock): a player runs at him. No blocker
+        // fights on the way (a body-block fight ran 580 ticks of the clock on the 02 walk).
+        let (kpos, kd) = { let sim = self.scene.sim.as_ref().unwrap(); let k = &sim.drones.list[ki]; (k.pos, dxz(k.pos, sim.bond.pos)) };
+        let from = self.scene.sim.as_ref().unwrap().bond.pos;
+        let trail_end = self.trail.last().copied();
+        let closed_in = kd > 6.0;
+        if closed_in {
+            let bb = self.body_block_response;
+            self.body_block_response = false;
+            // Stop the run-in the tick a clean line to him opens: point-blank fire next to the
+            // hostage puts her in the spread (the 02 run's 1.2-u fight killed geisha 1).
+            // (within 5 u: the 03 lane run's 7.6-u stop through the servant room's doorway took no
+            // damage for 1800 ticks)
+            let sight = self.leg_abort_on_sight.replace(ki);
+            let within = std::mem::replace(&mut self.leg_abort_sight_within, 5.0);
+            // No return fire on the run-in: the 03 real-damage lane run spent the killer's whole
+            // clock in return-fire fights through the servant room's window.
+            let held = self.dmg.cooldown.clone();
+            let n = self.scene.sim.as_ref().unwrap().drones.list.len();
+            for i in 0..n { self.dmg.cooldown.push((i, u32::MAX)); }
+            self.walk_nav_to(kpos, &format!("{label} hostage killer {ki} close-in"), 4.0);
+            self.dmg.cooldown = held;
+            self.leg_abort_on_sight = sight;
+            self.leg_abort_sight_within = within;
+            self.body_block_response = bb;
+        }
+        let glass = GLASS_SIGHT.with(|c| c.replace(true));
+        let killed = self.shoot(ki, &format!("{label} hostage killer {ki}"));
+        GLASS_SIGHT.with(|c| c.set(glass));
+        if !killed { self.resupply(label); self.killer_cool_until = self.total_ticks + 300; }
+        // Back to the route where the response left it (the leg's next step is planned from there:
+        // the 03 lane leg wedged on the servant room's wall when it resumed from inside the room).
+        if closed_in {
+            // Retrace the run-in (the breadcrumb since it began, reversed): the straight nav back
+            // from the 03 servant room wedged on the window wall it had seen him through.
+            let start = trail_end.and_then(|e| self.trail.iter().rposition(|t| *t == e)).map_or(0, |i| i + 1);
+            let back: Vec<V3> = self.trail[start..].iter().rev().copied().collect();
+            let bb = self.body_block_response;
+            self.body_block_response = false;
+            let was_lenient = self.lenient;
+            self.lenient = true;
+            for (k, p) in back.iter().enumerate() {
+                self.walk_to(Wp::new(p[0], p[1], p[2]).r(1.0), &format!("{label} back from hostage killer {ki} {k}"));
+            }
+            self.walk_to(Wp::new(from[0], from[1], from[2]).r(1.0), &format!("{label} back from hostage killer {ki}"));
+            self.lenient = was_lenient;
+            self.body_block_response = bb;
+        }
+        self.fighting_blocker = was;
+        true
+    }
+
     pub fn walk_to(&mut self, wp: Wp, label: &str) -> u32 {
         // mut: the opt-in body-block response adds its own fight ticks to the budget — the
         // fight is the RESPONSE's cost, not the leg's wedge (a 10800-tick engagement must not
@@ -1560,8 +1651,14 @@ impl Walker {
                     return u32::MAX - 1;
                 }
             }
+            if let Some(di) = self.leg_abort_on_spotted {
+                if sim.drones.list.get(di).is_some_and(|d| d.ever_seen_3c) {
+                    eprintln!("[walk] {label}: the opt-in spotted abort hit — drone #{di} has seen Bond — returning early (not a wedge)");
+                    return u32::MAX - 1;
+                }
+            }
             if let Some(di) = self.leg_abort_on_sight {
-                if DamageLog::visible(sim, di) {
+                if sim.drones.list.get(di).is_some_and(|d| dxz(d.pos, sim.bond.pos) <= self.leg_abort_sight_within) && DamageLog::visible(sim, di) {
                     eprintln!("[walk] {label}: the opt-in sight abort hit — guard #{di} is in sight — returning early (not a wedge)");
                     return u32::MAX - 1;
                 }
@@ -1584,6 +1681,12 @@ impl Walker {
             }
             // Real damage: answer whoever is shooting Bond before walking on (the fight's
             // ticks are the response's cost, not the leg's).
+            // Ahead of the return fire: a killer's clock outranks whoever is shooting Bond.
+            if self.answer_hostage_killers && !riding && !ladder && !self.fighting_blocker && self.total_ticks % 10 == 0 {
+                let t0 = self.total_ticks;
+                // Ahead of the return fire: a killer's clock outranks whoever is shooting Bond.
+            if self.answer_spotted_killer(label) { start_ticks += self.total_ticks - t0; self.stuck = 0; continue; }
+            }
             if !riding && !ladder && self.total_ticks % 10 == 0 {
                 let t0 = self.total_ticks;
                 if self.return_fire(label) { start_ticks += self.total_ticks - t0; continue; }

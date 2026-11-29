@@ -3612,6 +3612,12 @@ impl Drone {
             0xb if alive => self.pending_melee = Some(2),
             // Datum 9 → `DroneWeap_PlaceTertiary` 0x17a848 = `DroneWeap_ThrowGrenade` [M decomp].
             9 if alive => self.pending_grenade = true,
+            // Event 0xE → `Drone_SM_SendMsg(0xB, 10, own, partner)` [M 0x13b750:78-85]: the hostage
+            // killer's execution anim fires the hostage's death message from its own frame, with a
+            // linked partner (+0x2B0) and health > 0. [L audits/live-1129-hostage/near.txt: the
+            // geisha enters HostageDie ~60 ticks after state 9 while the killer is still in 9,
+            // ~100 ticks before his anim's done-msg 5.]
+            0xe if alive => { if let Some(h) = self.hostage_target { self.msg_out.push((h, msg::DIE, 10)); } }
             0xf => self.event_20 = true,
             0x12 => { self.event_20 = true; self.event_21 = true; }
             0x10 => { self.event_20 = false; self.event_21 = false; }

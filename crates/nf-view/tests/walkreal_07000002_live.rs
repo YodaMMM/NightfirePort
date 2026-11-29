@@ -87,6 +87,15 @@ fn hostage_captor(w: &Walker, around: [f32; 3]) -> Option<usize> {
         .find(|&c| sim.drones.list.get(c).is_some_and(|d| d.health > 0.0 && !d.corpse))
 }
 
+/// The hostage killer (mode 4) at the geisha by `around`, alive: the guard a player shoots first.
+/// Once he has seen Bond, his execution clock runs 8 s [M 0x175ef0:88-90] into state 9 and a 1 s
+/// aim [M 0x15b830:50-57, 0x15c940], so the rescue is a race against him, not the room.
+fn hostage_killer(w: &Walker, around: [f32; 3]) -> Option<usize> {
+    let sim = w.scene.sim.as_ref().unwrap();
+    sim.drones.list.iter().position(|d| d.mode == 4 && d.health > 0.0 && !d.corpse
+        && d.pos.iter().zip(around).map(|(a, b)| (a - b).powi(2)).sum::<f32>() < 64.0)
+}
+
 /// Kill every armed guard near `around` (the geisha's captor set) through the real fire path.
 /// The approach is real input too — NO bond.pos writes after the spawn: walk the nav web into
 /// the captor room (round 0 aims at the geisha's spot, later rounds at the guard's current pos —
@@ -94,16 +103,21 @@ fn hostage_captor(w: &Walker, around: [f32; 3]) -> Option<usize> {
 /// own step_bond aim/reposition/flank loop, incl. the nav-graph flank when pinned 9 s].
 fn clear_captors(w: &mut Walker, around: [f32; 3], label: &str) {
     for round in 0..8 {
-        let target = {
+        let target = hostage_killer(w, around).or_else(|| {
             let sim = w.scene.sim.as_ref().unwrap();
             sim.drones.list.iter().position(|d| d.team == 1 && d.health > 0.0 && !d.corpse
                 && d.pos.iter().zip(around).map(|(a, b)| (a - b).powi(2)).sum::<f32>() < 64.0)
                 .or_else(|| hostage_captor(w, around))
-        };
+        });
         let Some(di) = target else { return };
         let dest = if round == 0 { around }
             else { w.scene.sim.as_ref().unwrap().drones.list[di].pos };
+        // The approach answers the killer the moment he sees Bond (`answer_hostage_killers`): a
+        // body-block fight on the way in ran 580 ticks of his 9 s clock.
+        let was = w.answer_hostage_killers;
+        w.answer_hostage_killers = true;
         w.walk_nav_to(dest, &format!("{label} captor {round} approach"), 3.5);
+        w.answer_hostage_killers = was;
         if !w.shoot(di, &format!("{label} captor {round}")) {
             eprintln!("[02] {label}: captor {round} (drone {di}) survived the clip");
         }
@@ -115,12 +129,12 @@ fn clear_captors(w: &mut Walker, around: [f32; 3], label: &str) {
 /// approached node by node until one is, the gun cycled/looted when it runs dry.
 fn clear_captors_real(w: &mut Walker, around: [f32; 3], label: &str, d3: bool, quiet: bool) {
     for round in 0..8 {
-        let target = {
+        let target = hostage_killer(w, around).filter(|&k| w.scene.sim.as_ref().unwrap().drones.list[k].enabled).or_else(|| {
             let sim = w.scene.sim.as_ref().unwrap();
             sim.drones.list.iter().position(|d| d.team == 1 && d.health > 0.0 && !d.corpse && d.enabled
                 && d.pos.iter().zip(around).map(|(a, b)| (a - b).powi(2)).sum::<f32>() < 64.0)
                 .or_else(|| hostage_captor(w, around))
-        };
+        });
         let Some(di) = target else { return };
         // hear-fold re-tune (20-level-02-castle-walks-hearing): the dry guard — the repro run
         // walked the captor-0 APPROACH on the dry 0x47 cuffs into a live shotgunner's volley
@@ -859,7 +873,14 @@ fn walk_the_castle_all_objectives_real_health_at(difficulty: u32) {
         // health+armour before the first fight could answer. The SW corner stands 2.6-4.9 u
         // from the cluster, where misses exist. d1/d2 keep the centre stop (their RNG is
         // untouched).
-        w.walk_to(Wp { at: [-35.7, 6.5, 3.6], act: Act::Wait(10), arrive: 0.6 }, "the ch-0x17 plate (sw corner)");
+        // The killer clock (level-audit-hostages-1129): the SW corner's approach crossed the strip
+        // killer #5 sees (z 3.2-4.8 [the port's LOS sweep]; the game's killer never saw the plate's
+        // north half [L audits/live-1129-hostage/plate.txt]) and started his 8 s execution clock
+        // [M 0x175ef0:88-90]. The west edge's north half (-35.9, 5.4) keeps the SW corner's
+        // 1.6+ u from the captor cluster and stays out of his line.
+        w.walk_to(Wp { at: [-35.9, 6.5, 5.4], act: Act::Wait(10), arrive: 0.4 }, "the ch-0x17 plate (west edge)");
+        // From here on a killer who sees Bond is answered first (his clock outruns the stand-offs).
+        w.answer_hostage_killers = true;
     } else {
         w.walk_to(Wp { at: [-35.2, 6.5, 4.6], act: Act::Wait(10), arrive: 0.9 }, "the ch-0x17 plate");
     }
@@ -1104,6 +1125,16 @@ fn walk_the_castle_all_objectives_real_health_at(difficulty: u32) {
         // stop [L this task's v5 run: the deaths assert failed with captors alive at 15.1 u
         // unseen]. A player walks back to the room and finishes them there; the sweep then
         // meets them at their posts.
+        // The killer clock (level-audit-hostages-1129): the nav back crossed the plate strip killer
+        // #5 sees (-36.17, 4.35 [the run's nav node]; z 3.2-4.8 [the port's LOS sweep]) and he
+        // executed geisha 1 inside the fight that followed [M 0x175ef0:88-90; L
+        // audits/live-1129-hostage/near.txt]. A player re-enters along the plate's north side:
+        // the vantage, then the room's own nav nodes (-37.34, 6.70) → (-41.56, 7.83).
+        w.walk_nav_to([-35.2, 6.5, 8.2], "back north of the ch-0x17 plate", 1.0);
+        w.lenient = true;
+        w.walk_to(Wp::new(-37.34, 6.43, 6.70).r(1.0), "the geisha-1 room mouth");
+        w.walk_to(Wp::new(-41.56, 6.43, 7.83).r(1.0), "the geisha-1 room");
+        w.lenient = false;
         w.walk_nav_to(at, "back to the geisha-1 room", 1.0);
     }
     clear_captors_real(&mut w, at, "geisha 1", difficulty >= 3, difficulty >= 3);
@@ -1925,17 +1956,31 @@ fn walk_the_castle_all_objectives_to_the_exit() {
     //    geometry-bound (the west-wing slope wedges the direct leg), so the plate's raise is driven
     //    the way the touch would when the real approach doesn't cross it — the TouchOnce machinery
     //    itself is proven on this level by #341 above; the RESCUE path under test is real throughout.
+    // Killer #5's clock [M 0x175ef0:88-90; L audits/live-1129-hostage/near.txt]: the west-wing
+    // route crosses the plate strip he sees (z 3.2-4.8 [the port's LOS sweep]). The moment he has
+    // seen Bond the walk stops and goes for him (the plate raise below, then his kill first).
+    let k5 = hostage_killer(&w, [-45.5, 5.8, 12.2]);
+    w.leg_abort_on_spotted = k5;
     for (name, at) in [
         ("garden path", [-22.2f32, 5.9, 34.1]),
         ("south hall", [-23.3, 5.9, 27.6]),
         ("south hall west", [-31.2, 5.9, 22.1]),
-        ("west wing south", [-37.4, 5.9, 8.0]),
+        // The plate's north side (the pin walks' own leg): the old "west wing south" (-37.4, 8.0)
+        // nav crossed the strip killer #5 sees, at (-35.7, 4.5).
+        ("north of the ch-0x17 plate", [-35.2, 6.5, 8.2]),
     ] {
         w.walk_nav_to(at, name, 1.6);
     }
+    // The plate's killer (#5, mode 4) has an 8 s execution clock from his first sighting of Bond
+    // [M 0x175ef0:88-90 → 0x15b830 → 0x15c940; L audits/live-1129-hostage/near.txt]. His line
+    // reaches the plate's south strip (z 3.2-4.8 [the port's LOS sweep]) and not its north half:
+    // the game's killer never saw Bond at (-35.2, 6.5, 5.05) in 1200 frames [L plate.txt], so a
+    // player steps on the north half (z 6.3 of the quad's 3.26-6.85), arriving from the north, and
+    // keeps the clock off.
     w.lenient = true;
-    w.walk_to(Wp { at: [-35.2, 6.5, 5.05], act: Act::Wait(10), arrive: 1.2 }, "the ch-0x17 plate");
+    w.walk_to(Wp { at: [-35.2, 6.5, 6.3], act: Act::Wait(10), arrive: 0.4 }, "the ch-0x17 plate");
     w.lenient = false;
+    w.leg_abort_on_spotted = None;
     if !ch_on(&w, 0x17) {
         eprintln!("[02] the ch-0x17 plate raise driven (the walker can't cross its quad)");
         let sim = w.scene.sim.as_mut().unwrap();
