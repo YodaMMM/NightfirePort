@@ -160,6 +160,11 @@ pub enum Request {
     /// not ported — neither script ships in ANY on-foot level archive (inert-notes-world census:
     /// `Level::parse` over all 34 `nf_view::dev::LEVELS`, 0 hits), so the arm is unreachable.
     DroneEnable { on: bool },
+    /// The loadable-pack start's `GameFlow_PushState(20.0f, 0xd, 0xff)` [M SP_Update 0x1dbda8
+    /// case 0, 0x41a00000 = 20.0f]: `Camera_SetFade(6, 20.0, 0xff, 1)` fades viewer 6 to black
+    /// and state 0xe skips `Game_Run` while the fade runs [M 0x1c9f38, 0x1c98c8 case 0xe].
+    /// The host turns it into `Drones::pack_hold`.
+    PackFade,
     /// Event 0xF: the SP create-callback hand-off (`Script_EventHandler` 0x1d94c0:172-175 case 0xF
     /// calls `SPINFO+0x84` with the CURRENT stream's entity and the event's param 0) — the owning
     /// ScriptPlayer's placement (`player`, the fusebox's), the object index in `Scripts::objects`
@@ -1553,6 +1558,15 @@ pub struct Player {
     pub countdown: u8,
     pub info: [Option<Script>; 2],
     pub deleted: bool,
+    /// `SCRIPTPLAYER_tag+0x38` — the loadable-pack latch [M SP_Update 0x1dbda8 case 0: the first
+    /// trigger of a pack script sets it, pushes `GameFlow_PushState(20.0f, 0xd, 0xff)` and returns;
+    /// the scene loads and starts on the next trigger the SP sees]. Never cleared [M: its only
+    /// writer is this store].
+    pub pack_latch: bool,
+    /// `isLoadable(SP+0x1c)` != 0 — slot A's script is listed in the level archive's type-0xC
+    /// records (`LoaderProcess` 0x1d4880 case 0xc fills `LoadableFiles`; `isLoadable` 0x1d69a0
+    /// returns the record's pack byte). Set at mount by `Scripts::mark_loadable`.
+    pub loadable: bool,
     /// The SP object's LIVE matrix — `Script_Interp` 0x1d9a08:106-133 keys the SP object's `obj+0x90`
     /// from stream 0 every frame (parent chain, then the script base), so the object's world position
     /// follows its script (the elevator cab, the keyboard): `SP_Activate` 0x1dc338's use test reads
@@ -1622,7 +1636,7 @@ impl Player {
         Some(Player {
             placement: index, scripts: [g(0), g(1)], modes, stay: g(4) as u8 != 0, mask, out: g(6) as u16, gate: g(9) as u16,
             scale: if g(10) == 0 { 1.0 } else { g(10) as f32 * 0.01 }, matrix, cur: 0, state, activated: false, countdown: 0,
-            info: [None, None], deleted: false,
+            info: [None, None], deleted: false, pack_latch: false, loadable: false,
             live_matrix: matrix,
             subs: Vec::new(),
             hit_points: g(7) as i32 as f32,
@@ -1859,6 +1873,16 @@ impl Player {
         match self.state {
             0 if trig => {
                 if self.start_allowed(gate) {
+                    // The loadable-pack latch [M 0x1dbda8 case 0, after the start checks]: the
+                    // FIRST trigger of a pack script only latches +0x38 and pushes the 20-frame
+                    // fade (state 0xd → 0xe, `Game_Run` skipped while it runs), then RETURNS —
+                    // no load, no play, no out-channel write, no damage tail. The next trigger
+                    // (mask 1: the out channel still on) takes the normal start below.
+                    if self.loadable && !self.pack_latch {
+                        self.pack_latch = true;
+                        out.push(Request::PackFade);
+                        return;
+                    }
                     self.load(lib, objs, ch, w, frame, out);
                     if let Some(s) = self.info[self.cur].as_mut() { s.start(false); }
                     self.state = 2;
@@ -2479,7 +2503,7 @@ impl Scripts {
     pub fn spawn_once_scaled(&mut self, placement: usize, script: u32, matrix: Mat4, scale: f32) {
         self.players.push(Player {
             placement, scripts: [script, 0], modes: [1, 0], stay: false, mask: 0, out: 0, gate: 0,
-            scale, matrix, cur: 0, state: 7, activated: false, countdown: 0, info: [None, None], deleted: false,
+            scale, matrix, cur: 0, state: 7, activated: false, countdown: 0, info: [None, None], deleted: false, pack_latch: false, loadable: false,
             live_matrix: matrix,
             subs: Vec::new(),
             hit_points: 0.0,
@@ -2505,7 +2529,7 @@ impl Scripts {
     pub fn spawn_copter_sp(&mut self, placement: usize, scripts: [u32; 2], matrix: Mat4, gate: u16, ch: &Channels) {
         self.players.push(Player {
             placement, scripts, modes: [8, 8], stay: false, mask: 0, out: 0, gate: 0, scale: 1.0,
-            matrix, cur: 0, state: 6, activated: false, countdown: 0, info: [None, None], deleted: false,
+            matrix, cur: 0, state: 6, activated: false, countdown: 0, info: [None, None], deleted: false, pack_latch: false, loadable: false,
             live_matrix: matrix,
             subs: Vec::new(),
             hit_points: 0.0,
@@ -2670,6 +2694,15 @@ impl Scripts {
     /// every player together BEFORE the walk — a script triggered by a placement trigger saw the
     /// channel one tick late and the spawners acted a tick before the freeze: on 07000005
     /// the gate guards vanished on the touch tick instead of after the wall-hug scene.)
+    /// Marks the players whose slot-A script is a loadable-pack script: `isLoadable(SP+0x1c)`
+    /// [M 0x1d69a0] over the level's type-0xC records `(hash, pack byte)` [M 0x1d4880 case 0xc;
+    /// D: the archive's kind-0xC entries]. A zero pack byte reads as not loadable.
+    pub fn mark_loadable(&mut self, table: &[(u32, u8)]) {
+        for p in &mut self.players {
+            p.loadable = table.iter().any(|&(h, f)| h == p.scripts[0] && f != 0);
+        }
+    }
+
     pub fn update_player(&mut self, i: usize, ch: &mut Channels, w: &dyn World, frame: u32, skip: bool, gate: SpStart) {
         if i >= self.players.len() { return; }
         self.players[i].update(&self.lib, &mut self.objects, ch, w, frame, &mut self.requests, skip, gate);
@@ -2749,7 +2782,7 @@ mod tests {
         let mut p = Player {
             placement: 0, scripts: [0x0600_0086, 0], modes: [1, 0], stay: false, mask: 2, out: 0, gate: 0,
             scale: 1.0, matrix: IDENT, cur: 0, state: 1, activated: false, countdown: 0, info: [Some(script), None],
-            deleted: false, live_matrix: IDENT, subs: Vec::new(), hit_points: 0.0, damage: 0.0, tick_damage: 0.0,
+            deleted: false, pack_latch: false, loadable: false, live_matrix: IDENT, subs: Vec::new(), hit_points: 0.0, damage: 0.0, tick_damage: 0.0,
             hidden: false,
             bullet_filter: 0,
             bullet_hits: Vec::new(),
@@ -2764,7 +2797,7 @@ mod tests {
         // Sister: 0.2 away is outside the 0.1 sphere — the radius is the game's, not a guess.
         let mut p2 = Player { placement: 0, scripts: [0x0600_0086, 0], modes: [1, 0], stay: false, mask: 2, out: 0, gate: 0,
             scale: 1.0, matrix: IDENT, cur: 0, state: 1, activated: false, countdown: 0, info: [None, None],
-            deleted: false, live_matrix: IDENT, subs: Vec::new(), hit_points: 0.0, damage: 0.0, tick_damage: 0.0, hidden: false, bullet_filter: 0, bullet_hits: Vec::new(), tick_bullet_hits: Vec::new() };
+            deleted: false, pack_latch: false, loadable: false, live_matrix: IDENT, subs: Vec::new(), hit_points: 0.0, damage: 0.0, tick_damage: 0.0, hidden: false, bullet_filter: 0, bullet_hits: Vec::new(), tick_bullet_hits: Vec::new() };
         let gate2 = SpStart { health_ok: true, mission: 0, music2: 0, blasts: vec![([5.2, 0.0, 0.0], 0.0)] };
         p2.update(&mut HashMap::new(), &mut objs, &mut ch, &TestWorld, 0, &mut out, false, gate2);
         assert_ne!(p2.state, 2, "a blast 0.2 from the origin must stay outside the 0.1 sphere");
@@ -2786,7 +2819,7 @@ mod tests {
         let mut p = Player {
             placement: 0, scripts: [0x0600_0086, 0], modes: [1, 0], stay: false, mask: 2, out: 0, gate: 0,
             scale: 1.0, matrix: IDENT, cur: 0, state: 1, activated: false, countdown: 0, info: [Some(script), None],
-            deleted: false, live_matrix: IDENT, subs: Vec::new(), hit_points: 0.0, damage: 0.0, tick_damage: 0.0,
+            deleted: false, pack_latch: false, loadable: false, live_matrix: IDENT, subs: Vec::new(), hit_points: 0.0, damage: 0.0, tick_damage: 0.0,
             hidden: false, bullet_filter: 5, bullet_hits: vec![2], tick_bullet_hits: Vec::new(),
         };
         let mut ch = Channels::default();
@@ -2807,7 +2840,7 @@ mod tests {
         let mk = |mask: u16, bullet_filter: u8| Player {
             placement: 0, scripts: [0x0600_0086, 0], modes: [1, 0], stay: false, mask, out: 0, gate: 0,
             scale: 1.0, matrix: IDENT, cur: 0, state: 1, activated: false, countdown: 0, info: [None, None],
-            deleted: false, live_matrix: IDENT, subs: Vec::new(), hit_points: 0.0, damage: 0.0, tick_damage: 0.0,
+            deleted: false, pack_latch: false, loadable: false, live_matrix: IDENT, subs: Vec::new(), hit_points: 0.0, damage: 0.0, tick_damage: 0.0,
             hidden: false, bullet_filter, bullet_hits: Vec::new(), tick_bullet_hits: Vec::new(),
         };
         let mut s = Scripts::default();
@@ -2853,7 +2886,7 @@ mod tests {
         scripts.players.push(Player {
             placement: 0, scripts: [0x0600_0086, 0], modes: [1, 0], stay: false, mask: 0, out: 0, gate: 0,
             scale: 1.0, matrix: IDENT, cur: 0, state: 1, activated: false, countdown: 0, info: [Some(script), None],
-            deleted: false, live_matrix: IDENT, subs: Vec::new(), hit_points: 20.0, damage: 0.0, tick_damage: 0.0,
+            deleted: false, pack_latch: false, loadable: false, live_matrix: IDENT, subs: Vec::new(), hit_points: 20.0, damage: 0.0, tick_damage: 0.0,
             hidden: false,
             bullet_filter: 0,
             bullet_hits: Vec::new(),
@@ -3037,7 +3070,7 @@ mod tests {
             keys: Vec::new(),
         });
         let nis = mk(0x0600_0421);
-        let mut p = Player { placement: 0, scripts: [0x0600_0421, 0], modes: [1, 0], stay: false, mask: 0, out: 0, gate: 0, scale: 1.0, matrix: IDENT, cur: 0, state: 0, activated: false, countdown: 0, info: [None, None], deleted: false,
+        let mut p = Player { placement: 0, scripts: [0x0600_0421, 0], modes: [1, 0], stay: false, mask: 0, out: 0, gate: 0, scale: 1.0, matrix: IDENT, cur: 0, state: 0, activated: false, countdown: 0, info: [None, None], deleted: false, pack_latch: false, loadable: false,
             live_matrix: IDENT,
             subs: Vec::new(),
             hit_points: 0.0,
@@ -3082,7 +3115,7 @@ mod tests {
         // Sister: the same script as a death NIS (hash 0x6000952) NEVER skips — `SP_Update` refuses `Script_FFwd`
         // [M 0x1dbda8:134-136] and `Script_Update`'s near-end break keeps it from fast-forwarding.
         lib.insert(0x0600_0952u32, mk(0x0600_0952));
-        let mut p2 = Player { placement: 0, scripts: [0x0600_0952, 0], modes: [1, 0], stay: false, mask: 0, out: 0, gate: 0, scale: 1.0, matrix: IDENT, cur: 0, state: 0, activated: false, countdown: 0, info: [None, None], deleted: false,
+        let mut p2 = Player { placement: 0, scripts: [0x0600_0952, 0], modes: [1, 0], stay: false, mask: 0, out: 0, gate: 0, scale: 1.0, matrix: IDENT, cur: 0, state: 0, activated: false, countdown: 0, info: [None, None], deleted: false, pack_latch: false, loadable: false,
             live_matrix: IDENT,
             subs: Vec::new(),
             hit_points: 0.0,
@@ -3136,7 +3169,7 @@ mod tests {
         let mut ch = Channels::default();
         let world = TestWorld;
         let mut out = Vec::new();
-        let mut p = Player { placement: 0, scripts: [0x0600_0832, 0], modes: [1, 0], stay: false, mask: 0, out: 0, gate: 0, scale: 1.0, matrix: IDENT, cur: 0, state: 7, activated: false, countdown: 0, info: [None, None], deleted: false,
+        let mut p = Player { placement: 0, scripts: [0x0600_0832, 0], modes: [1, 0], stay: false, mask: 0, out: 0, gate: 0, scale: 1.0, matrix: IDENT, cur: 0, state: 7, activated: false, countdown: 0, info: [None, None], deleted: false, pack_latch: false, loadable: false,
             live_matrix: IDENT, subs: Vec::new(), hit_points: 0.0, damage: 0.0, tick_damage: 0.0, hidden: false, bullet_filter: 0, bullet_hits: Vec::new(), tick_bullet_hits: Vec::new() };
         p.load(&lib, &mut objs, &mut ch, &world, 0, &mut out);
         {
@@ -3168,7 +3201,7 @@ mod tests {
             keys: vec![nf_formats::nis::Key { pos: [1.0, 2.0, 3.0, 1.0], quat: [0.0, 0.0, 0.0, 1.0], scale: 1.0, w24: [0; 4], w28: 0.0, time: 0.5 }],
         }));
         let mut objs2 = Objects::default();
-        let mut p2 = Player { placement: 0, scripts: [0x0600_0833, 0], modes: [1, 0], stay: false, mask: 0, out: 0, gate: 0, scale: 1.0, matrix: IDENT, cur: 0, state: 7, activated: false, countdown: 0, info: [None, None], deleted: false,
+        let mut p2 = Player { placement: 0, scripts: [0x0600_0833, 0], modes: [1, 0], stay: false, mask: 0, out: 0, gate: 0, scale: 1.0, matrix: IDENT, cur: 0, state: 7, activated: false, countdown: 0, info: [None, None], deleted: false, pack_latch: false, loadable: false,
             live_matrix: IDENT, subs: Vec::new(), hit_points: 0.0, damage: 0.0, tick_damage: 0.0, hidden: false, bullet_filter: 0, bullet_hits: Vec::new(), tick_bullet_hits: Vec::new() };
         p2.load(&lib, &mut objs2, &mut ch, &world, 0, &mut out);
         {
@@ -3333,7 +3366,7 @@ mod tests {
         });
         let mut lib = HashMap::new();
         lib.insert(0x0600_0430u32, nis);
-        let mut p = Player { placement: 0, scripts: [0x0600_0430, 0], modes: [1, 0], stay: false, mask: 0, out: 0, gate: 0, scale: 1.0, matrix: IDENT, cur: 0, state: 0, activated: false, countdown: 0, info: [None, None], deleted: false,
+        let mut p = Player { placement: 0, scripts: [0x0600_0430, 0], modes: [1, 0], stay: false, mask: 0, out: 0, gate: 0, scale: 1.0, matrix: IDENT, cur: 0, state: 0, activated: false, countdown: 0, info: [None, None], deleted: false, pack_latch: false, loadable: false,
             live_matrix: IDENT,
             subs: Vec::new(),
             hit_points: 0.0,
@@ -3378,7 +3411,7 @@ mod tests {
         let mk_player = |hash: u32| Player {
             placement: 0, scripts: [hash, 0], modes: [1, 0], stay: false, mask: 0, out: 0, gate: 0,
             scale: 1.0, matrix: IDENT, cur: 0, state: 0, activated: false, countdown: 0,
-            info: [None, None], deleted: false, live_matrix: IDENT, subs: Vec::new(),
+            info: [None, None], deleted: false, pack_latch: false, loadable: false, live_matrix: IDENT, subs: Vec::new(),
             hit_points: 0.0, damage: 0.0, tick_damage: 0.0, hidden: false, bullet_filter: 0,
             bullet_hits: Vec::new(), tick_bullet_hits: Vec::new(),
         };
@@ -3430,7 +3463,7 @@ mod tests {
             // out 0xbe — the 05 plunge SP's wiring [D 07000005.bin #284].
             placement: 0, scripts: [hash, 0], modes: [64, 0], stay: false, mask: 1, out: 0xbe, gate: 0,
             scale: 1.0, matrix: IDENT, cur: 0, state: 1, activated: false, countdown: 0,
-            info: [None, None], deleted: false, live_matrix: IDENT, subs: Vec::new(),
+            info: [None, None], deleted: false, pack_latch: false, loadable: false, live_matrix: IDENT, subs: Vec::new(),
             hit_points: 0.0, damage: 0.0, tick_damage: 0.0, hidden: false, bullet_filter: 0,
             bullet_hits: Vec::new(), tick_bullet_hits: Vec::new(),
         };
@@ -3481,7 +3514,7 @@ mod tests {
         let mut p = Player {
             placement: 0, scripts: [0x0600_0421, 0], modes: [1, 0], stay: false, mask: 1, out: 0x20, gate: 0,
             scale: 1.0, matrix: IDENT, cur: 0, state: 3, activated: false, countdown: 0,
-            info: [None, None], deleted: false, live_matrix: IDENT, subs: Vec::new(),
+            info: [None, None], deleted: false, pack_latch: false, loadable: false, live_matrix: IDENT, subs: Vec::new(),
             hit_points: 0.0, damage: 0.0, tick_damage: 0.0, hidden: false, bullet_filter: 0,
             bullet_hits: Vec::new(), tick_bullet_hits: Vec::new(),
         };

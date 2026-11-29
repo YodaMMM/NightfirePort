@@ -801,7 +801,7 @@ mod tests {
         crate::nis::Player {
             placement: 0, scripts: [1, 0], modes: [64, 0], stay: false, mask, out, gate,
             scale: 1.0, matrix: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
-            cur: 0, state: 1, activated: false, countdown: 0, info: [None, None], deleted: false,
+            cur: 0, state: 1, activated: false, countdown: 0, info: [None, None], deleted: false, pack_latch: false, loadable: false,
             live_matrix: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
             subs: Vec::new(),
             hit_points: 0.0,

@@ -14234,6 +14234,12 @@ pub struct Drones {
     /// clears. Set by BOTH `Trigger_Activate` arms (the auto-fire and the use key); NOT by the
     /// script event-0x12 loadmap [M 0x1d94c0:194-199]. See docs/systems/exit-hold.md.
     pub exit_hold: Option<ExitHold>,
+    /// The loadable-pack fade hold: `SP_Update` 0x1dbda8 case 0's `GameFlow_PushState(20.0f, 0xd,
+    /// 0xff)` on a pack script's first trigger. While it stands `GameFlow_Main` case 0xe skips
+    /// `Game_Run` (SkipCodeFrame) — the whole sim, `Mission_Update` included — and only
+    /// `Camera_UpdateAll` advances viewer 6's fade to black [M 0x1c98c8 case 0xe, 0x1bada0].
+    /// See `PackHold`.
+    pub pack_hold: Option<PackHold>,
     /// The movie-player trigger's request: the OUT slot's value (`Trigger_Update` case 0xd /
     /// `Trigger_Activate` type 0xd latch it into `GameState+0x10` and push GameFlow states 6 +
     /// 8 [M 0x1b1f60-0x1b1f78 / 0x1b2318:56-61]). The game's own state-6 body pops immediately
@@ -14992,6 +14998,33 @@ impl Data<'_> {
     }
 }
 
+/// The loadable-pack fade (viewer 6's fade object): `Camera_SetFade(6, 20.0, 0xff, 1)` from
+/// `GameFlow_PushState(20.0f, 0xd, 0xff)` [M 0x1c9f38 → 0x1bbdd8]: alpha +0x228 starts 0 and the
+/// per-frame step +0x22c is `(60/20)·0.016666668·0.003921569·255` = 0.05000001f; each
+/// `Camera_UpdateGlbVars` adds it (FRAME_RATE_MUL 1.0 in play) and the add that leaves [0, 1]
+/// sets +0x235 = 2 [M 0x1bada0:16-35]. The first add runs in the push frame's own `Game_Run`
+/// (`Camera_UpdateAll` follows `control_movement_object_handler` [M 0x1c9790]); the twentieth
+/// (alpha 1.0000001f) lands on the 19th frozen frame, and the frame after runs the game again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PackHold {
+    /// Viewer 6's +0x228 (f32, accumulated exactly like the game's).
+    pub alpha: f32,
+    /// +0x235 reached 2: the next frame pops state 0xe and runs `Game_Run`.
+    pub done: bool,
+}
+
+impl PackHold {
+    /// +0x22c: `fVar2 = (60.0 / 20.0) * 0.016666668; fVar3 = fVar2 * 0.003921569 * 255` [M 0x1bbdd8:11-13].
+    pub const RATE: f32 = (60.0f32 / 20.0) * 0.016666668 * 0.003921569 * 255.0;
+    /// The push frame: `Camera_SetFade` arms alpha 0, flag 1; that frame's `Camera_UpdateAll` adds one step.
+    pub fn start() -> PackHold { let mut h = PackHold { alpha: 0.0, done: false }; h.step(); h }
+    /// One `Camera_UpdateGlbVars` [M 0x1bada0:18-35].
+    pub fn step(&mut self) {
+        self.alpha += Self::RATE;
+        if !(0.0..=1.0).contains(&self.alpha) { self.done = true; }
+    }
+}
+
 /// mayhew-end-transition: one active exit hold (docs/systems/exit-hold.md). `total` = the fade
 /// duration `GameFlow_PushState` was given (300 frames from `Trigger_Activate` [M 0x1b2318:92,
 /// 0x43960000 = 300.0f]); `fade_frames` counts it down on the fixed tick (the game advances the
@@ -15190,6 +15223,7 @@ impl Drones {
             wrapper_end_timer: None,
             // mayhew-end-transition: no hold at build.
             exit_hold: None,
+            pack_hold: None,
             // mp-world-sync: offline until the Sim sets the bodies.
             net_bodies: None,
             net_takes: Vec::new(),
@@ -15349,6 +15383,29 @@ impl Drones {
     /// returns true while the WORLD must skip this tick. The expiry tick stays frozen too: the
     /// game's state 8 pops straight onto state 3 (`ResetMap_Load`) [M 0x1c98c8:173-189] — the
     /// host drains `level_exit` that frame and the load replaces the scene before the next tick.
+    /// One frame of the loadable-pack hold; returns true while the WORLD must skip this tick.
+    /// [M 0x1c98c8 case 0xe]: while viewer 6's fade flag +0x235 is 1 the frame runs only
+    /// `Camera_UpdateAll` (the fade advances) and sets SkipCodeFrame; once `Camera_UpdateGlbVars`
+    /// flipped it to 2 (alpha past 1.0 [M 0x1bada0:32-35]) the next frame pops the state and
+    /// runs `Game_Run` — whose `Camera_UpdateAll` turns the flag 2 → 0, so that frame draws no
+    /// overlay [M 0x1bada0:43-47, `Game_Draw` 0x1e6f50 draws only while +0x235 != 0].
+    /// `self.frame` (GameState+0x34) keeps counting through the frozen frames.
+    pub fn tick_pack_hold(&mut self) -> bool {
+        let Some(h) = self.pack_hold.as_mut() else { return false };
+        if h.done { self.pack_hold = None; return false; }
+        h.step();
+        // The frame counter still runs: `GameFlow_Main` bumps GameState+0x34 every unpaused
+        // iteration before its state switch [M 0x1c98c8:39-46] — the hold is not a pause.
+        self.frame += 1;
+        true
+    }
+
+    /// The pack hold as viewer 6's fade overlay (black, alpha +0x228 clamped to the byte
+    /// [M 0x1bada0:18-31]); `None` when no hold stands.
+    pub fn pack_fade_view(&self) -> Option<ViewFade> {
+        self.pack_hold.as_ref().map(|h| ViewFade { alpha: h.alpha.min(1.0), rate: PackHold::RATE, mode: 1, state: if h.done { 2 } else { 1 } })
+    }
+
     pub fn tick_exit_hold(&mut self) -> bool {
         let Some(h) = self.exit_hold.as_mut() else { return false };
         h.fade_frames = h.fade_frames.saturating_sub(1);
@@ -15406,6 +15463,9 @@ impl Drones {
     /// frame 1 draws `step` [M 0x1bada0:16-20 `alpha += step·FRAME_RATE_MUL`]), 1.0 on the last
     /// (left 0, the fade-done frame before the state-8 pop [M 0x1c98c8:174-176]).
     pub fn exit_fade_view(&self) -> Option<ViewFade> {
+        // Viewer 6 carries the loadable-pack fade too (the same `Camera_SetFade(6, ..)` arm
+        // [M 0x1c9f38]); the two never stand together (the push refuses a busy viewer).
+        if self.exit_hold.is_none() { return self.pack_fade_view(); }
         self.exit_hold.as_ref().map(|h| ViewFade {
             alpha: 1.0 - h.fade_frames as f32 / h.total as f32,
             rate: 1.0 / h.total as f32,
@@ -15756,7 +15816,7 @@ impl Drones {
                 activated: false,
                 countdown: 0,
                 info: [None, None],
-                deleted: false,
+                deleted: false, pack_latch: false, loadable: false,
                 live_matrix: m,
                 subs: Vec::new(),
                 hit_points: 0.0,
@@ -15810,7 +15870,7 @@ impl Drones {
                 activated: false,
                 countdown: 0,
                 info: [None, None],
-                deleted: false,
+                deleted: false, pack_latch: false, loadable: false,
                 live_matrix: m,
                 subs: Vec::new(),
                 hit_points: 0.0,
@@ -15929,7 +15989,7 @@ impl Drones {
                     activated: false,
                     countdown: 0,
                     info: [None, None],
-                    deleted: false,
+                    deleted: false, pack_latch: false, loadable: false,
                     live_matrix: base,
                     subs: Vec::new(),
                     hit_points: 0.0,
@@ -15963,6 +16023,9 @@ impl Drones {
             l.fire_origin = p.translation;
             self.space_lasers.push(l);
         }
+        // `isLoadable` [M 0x1d69a0] for every mounted SP: the level's type-0xC records.
+        self.scripts.mark_loadable(&level.loadable);
+        self.pack_hold = None;
         // Never-called proofs [M/D]: the walk's remaining AI-reachable creators have no disc
         // placements. `Sub_Create` 0x1ad6c0 (case 0x36, 0x1d04f0:215) and `MiniSub_Create`
         // 0x182130 (case 0x37, 0x1d04f0:221) have no row in the disc placement census
@@ -19019,7 +19082,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         let mount = |hash: u32| crate::nis::Player {
             placement: t.sp_key, scripts: [hash, 0], modes: [8, 0], stay: false, mask: 1, out: 0, gate: 0,
             scale: 1.0, matrix: base, cur: 0, state: 0, activated: false, countdown: 0, info: [None, None],
-            deleted: false, live_matrix: base, subs: Vec::new(), hit_points: 0.0, damage: 0.0,
+            deleted: false, pack_latch: false, loadable: false, live_matrix: base, subs: Vec::new(), hit_points: 0.0, damage: 0.0,
             tick_damage: 0.0, hidden: false, bullet_filter: 0, bullet_hits: Vec::new(), tick_bullet_hits: Vec::new(),
         };
         let (pa, pb) = (mount(t.script_a), mount(t.script_b));
@@ -19680,6 +19743,15 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                 // on +0xF0 & 0x8010 [M 0x1e62d8:33], bullets ignore on & 0x60 [M 0x12ce80:124], and
                 // the pair is set/cleared only by NDrone2_Enable [M 0x149dd0:12-14, :24-27] — so the
                 // freeze mirrors per drone exactly.
+                // `GameFlow_PushState(20.0f, 0xd, 0xff)` [M 0x1c9f38]: `Camera_SetFade(6, ..)`
+                // refuses while viewer 6 already runs a mode-1 fade (+0x234 and +0x235 both set
+                // [M 0x1bbdd8:10]) — the exit hold's or another pack hold's — and then nothing is
+                // pushed; the SP's latch is set either way, so it starts on its next trigger.
+                crate::nis::Request::PackFade => {
+                    if self.pack_hold.is_none() && self.exit_hold.is_none() {
+                        self.pack_hold = Some(PackHold::start());
+                    }
+                }
                 crate::nis::Request::DroneEnable { on } => {
                     self.npc_enabled = on;
                     // `Drone_EnableAll(1)` stamps `DAT_00298FBC = GameState+0x34` [M 0x1383e8:28]: the

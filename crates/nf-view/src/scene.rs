@@ -2371,6 +2371,10 @@ impl Sim {
         // mayhew-end-transition: the exit hold freezes the free-camera path too (the game's whole
         // sim is paused [M 0x1c98c8:44-47]; docs/systems/exit-hold.md) — but NOT Mission_Update:
         // it sits at 0x1c9790:17, outside the GS_IsPaused gate (level-14-every-objective).
+        // The loadable-pack hold [M SP_Update 0x1dbda8 case 0 → GameFlow state 0xe]: SkipCodeFrame
+        // skips ALL of `Game_Run` (Mission_Update too) while viewer 6 fades to black
+        // [M 0x1c98c8 case 0xe]; the frame the fade finishes the state pops and the game runs.
+        if self.drones.tick_pack_hold() { return; }
         if self.drones.exit_hold.is_some() {
             self.drones.tick_mission_during_hold(self.level);
             self.drones.tick_exit_hold();
@@ -2534,6 +2538,10 @@ impl Sim {
         // which is where the exit trigger's fallback channel folds the last objective record
         // [M 0x1827d8 case 3]. The port used to skip the whole sim here; now the hold runs the
         // mission layer (mission first, then the fade tick — the game's per-frame order).
+        // The loadable-pack hold [M SP_Update 0x1dbda8 case 0 → GameFlow state 0xe]: SkipCodeFrame
+        // skips ALL of `Game_Run` (Mission_Update too) while viewer 6 fades to black
+        // [M 0x1c98c8 case 0xe]; the frame the fade finishes the state pops and the game runs.
+        if self.drones.tick_pack_hold() { return; }
         if self.drones.exit_hold.is_some() {
             self.drones.tick_mission_during_hold(self.level);
             self.drones.tick_exit_hold();

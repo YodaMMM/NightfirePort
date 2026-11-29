@@ -524,7 +524,10 @@ impl Walker {
     pub fn wait_enabled(&mut self, max_ticks: u32, what: &str) -> bool {
         for _ in 0..max_ticks {
             self.tick(Input::default(), false);
-            if !self.scene.sim.as_ref().unwrap().disabled {
+            // A pack cut-scene's 20-frame fade hold runs BEFORE the scene disables Bond
+            // [M SP_Update 0x1dbda8 case 0 → GameFlow state 0xe]: wait it out first.
+            let sim = self.scene.sim.as_ref().unwrap();
+            if !sim.disabled && sim.drones.pack_hold.is_none() {
                 let n = take_post_intro_wait();
                 for _ in 0..n { self.tick(Input::default(), false); }
                 return true;

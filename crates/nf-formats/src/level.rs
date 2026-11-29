@@ -302,6 +302,10 @@ pub struct Level {
     /// `parsemap_parsenextblock` 0x1d12e8 from `parsemap_parsemap` 0x1d1cf0's whole-archive loop). 07000002's
     /// block lives on map 51 (the waterfall id 0x5c among its four); map 0's is empty. bathhouse-voices-02b.
     pub map_sounds: Vec<MapSound>,
+    /// The archive's type-0xC records: `(script hash, pack byte)` — `LoaderProcess` 0x1d4880
+    /// case 0xc fills `LoadableFiles` from them (u32 hash at +0, u8 at +4; at most 16), and
+    /// `isLoadable` 0x1d69a0 returns the byte [M].
+    pub loadable: Vec<(u32, u8)>,
 }
 
 /// `AnimPostLoadInit` (ACTION.ELF 0x1be1a8): when skin 0x05000007 is loaded, every skin on skeleton 0 or 1 takes its
@@ -410,7 +414,10 @@ impl Level {
         let nis = lb.entries.iter().filter(|e| e.kind == 7)
             .filter_map(|e| u32::from_str_radix(&e.name, 16).ok().and_then(|h| crate::nis::Nis::parse(h, lb.data(archive, e)).ok()).map(|n| (n.hashcode, n)))
             .collect();
-        Ok(Level { maps, skins, by_hash, nis,
+        let loadable = lb.entries.iter().filter(|e| e.kind == 0xC).map(|e| lb.data(archive, e))
+            .filter(|r| r.len() >= 5).map(|r| (u32::from_le_bytes([r[0], r[1], r[2], r[3]]), r[4]))
+            .take(16).collect();
+        Ok(Level { maps, skins, by_hash, nis, loadable,
             // bathhouse-voices-02b: the game's GMapSounds source (last block 0x28), not map 0's.
             map_sounds,
         })
