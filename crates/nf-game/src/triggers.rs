@@ -197,6 +197,14 @@ pub struct Trigger {
     /// The spline motion (`Trigger_Create` 0x1b1720 ext+0x00/+0x04/+0x08/+0x0C), `None` for a
     /// trigger without keys. `Trigger_Update` 0x1b1a78:60-70 poses obj+0x90 from it every update.
     pub motion: Option<Box<Motion>>,
+    /// The `obj+0xF0` 0x30 pair the lock arm sets when the hide word is non-zero
+    /// [M `Trigger_Update` 0x1b1a78:46-57 — `f0 |= 0x30` while `switch_channels[lock]` reads on and
+    /// ext+0x3a != 0]. Nothing clears it again: `Control_SetEffectType` 0x134940 keeps the
+    /// 0x30008000 bits every tick and no trigger path writes them back [M]. Bit 0x20 is the pick
+    /// veto `Collide_PickObj` 0x1eae80:72-82 always applies (`uVar2` starts at 0x20), so the trigger
+    /// gets no contacts on its obj+0xD0 list for the rest of the level, and `Trigger_Hit` returns 0
+    /// even after the lock channel drops. The mux kinds read no contacts and keep working.
+    pub no_contacts: bool,
 }
 
 /// A trigger's key-list motion [M `Trigger_Create` 0x1b1720:56-87, `Trigger_Update` 0x1b1a78:60-70]:
@@ -543,7 +551,7 @@ impl Trigger {
         let mask = if mask == 0 { 2 } else { mask };
         if matches!(kind, kind::TOUCH | kind::TOUCH_ONCE) && out_ch == 0x7d { return None; }
         let filter_gate = if matches!(kind, kind::TOUCH | kind::TOUCH_ONCE) { list.get(4).copied().unwrap_or(0) as u8 } else { 0 };
-        let mut t = Trigger { placement, kind, out: out_ch as u8, mask, list, lock: lock as u8, hide, glist_0x10: true, filter_gate, tris: Vec::new(), seg_beam: false, raw_plate: false, planes: Vec::new(), lo: [0.0; 3], hi: [0.0; 3], gone: false, script: None, next_level, gate, key_gate, success, fallback, movie_code: 0, movie_fired: false, lock_msg_timer: 0, lock_msg: false, motion: None };
+        let mut t = Trigger { placement, kind, out: out_ch as u8, mask, list, lock: lock as u8, hide, glist_0x10: true, filter_gate, tris: Vec::new(), seg_beam: false, raw_plate: false, planes: Vec::new(), lo: [0.0; 3], hi: [0.0; 3], gone: false, script: None, next_level, gate, key_gate, success, fallback, movie_code: 0, movie_fired: false, lock_msg_timer: 0, lock_msg: false, motion: None, no_contacts: false };
         if kind == kind::MOVIE { t.movie_code = out_ch; }
         t.set_tris(tris);
         Some(t)
@@ -673,6 +681,10 @@ impl Trigger {
     /// through to the fallback `(mask & bits) != 0` (:161-163) — any class-5 contact fires. The arm is only
     /// reached when the 0x18 filter branch did not already return (no player/drone contact, or mask & 0x18 == 0).
     fn hit(&self, ch: &Channels, touchers: &[Toucher], bullets: &[BulletContact]) -> bool {
+        // The 0x20 pick veto [M Collide_PickObj 0x1eae80:72-82]: no contact reaches obj+0xD0, and
+        // every `Trigger_Hit` arm needs one (the 0x18 arm a player/drone, the 0x2 arm and the
+        // fallback a collected class) [M 0x1b1fc8:56, :124, :160-163].
+        if self.no_contacts { return false; }
         let player = touchers.iter().any(|c| !c.drone && self.touched_by(c));
         let drone_touch = touchers.iter().any(|c| c.drone && self.touched_by(c));
         // The class-5 contacts [M 0x1b1fc8:38-39 + the collide walk — see BulletContact]: the bullet's
@@ -816,7 +828,13 @@ impl Trigger {
     pub fn update(&mut self, ch: &mut Channels, touchers: &[Toucher], bullets: &[BulletContact], frame: u32) {
         // The locked-message cooldown runs first, before every other test [M 0x1b1a78:26-28].
         self.lock_msg_timer = self.lock_msg_timer.saturating_sub(1);
-        if self.gone || (self.lock != 0 && ch.on(self.lock as u32)) { return; }
+        if self.gone { return; }
+        // The lock arm [M 0x1b1a78:46-57]: a lit lock channel parks the trigger, and with the hide
+        // word set it also latches obj+0xF0 |= 0x30 for good (see `no_contacts`).
+        if self.lock != 0 && ch.on(self.lock as u32) {
+            if self.hide { self.no_contacts = true; }
+            return;
+        }
         self.step_motion();
         match self.kind {
             kind::TOUCH_ONCE => {
@@ -1033,6 +1051,9 @@ pub fn calc(level: u32, triggers: &mut [Trigger], ch: &mut Channels, touchers: &
     // Type 2 runs `Trigger_Update` only here (the ProcessTouch window [M 0x1b1900:50-71]), and
     // that update's spline step comes after the lock return [M 0x1b1a78:46-70].
     for t in triggers.iter_mut().filter(|t| t.kind == kind::TOUCH && !t.gone && !(t.lock != 0 && ch.on(t.lock as u32))) { t.step_motion(); }
+    // The same lock arm's hide latch as `Trigger::update` [M 0x1b1a78:46-57]: a lit lock with the
+    // hide word set leaves obj+0xF0 |= 0x30 behind for good (`no_contacts`).
+    for t in triggers.iter_mut().filter(|t| t.kind == kind::TOUCH && t.hide && t.lock != 0 && ch.on(t.lock as u32)) { t.no_contacts = true; }
     let hits: Vec<u8> = triggers.iter().filter(|t| t.kind == kind::TOUCH && !(t.lock != 0 && ch.on(t.lock as u32)) && t.hit(ch, touchers, bullets)).map(|t| t.out).collect();
     for out in hits { ch.set(out as u32, 1, frame); }
 }
@@ -1052,7 +1073,7 @@ mod tests {
             // not a laser-beam glist (flags 0x645) — the test plates keep master's contact.
             seg_beam: false,
             raw_plate: false,
-            planes: Vec::new(), lo: [-1.0, 0.0, -1.0], hi: [1.0, 0.0, 1.0], gone: false, script: None, next_level: 0, gate: 0, key_gate: 0, success: 0, fallback: 0, movie_code: 0, movie_fired: false, lock_msg_timer: 0, lock_msg: false, motion: None }
+            planes: Vec::new(), lo: [-1.0, 0.0, -1.0], hi: [1.0, 0.0, 1.0], gone: false, script: None, next_level: 0, gate: 0, key_gate: 0, success: 0, fallback: 0, movie_code: 0, movie_fired: false, lock_msg_timer: 0, lock_msg: false, motion: None, no_contacts: false }
     }
 
     /// A closed box volume `lo..hi`, every face wound OUTWARD (the winding planes `set_tris`
@@ -1128,6 +1149,35 @@ mod tests {
         for f in 3..6 { locked.update(&mut ch, &[], &[], f); }
         assert_eq!(locked.motion.as_ref().unwrap().t, 0.0);
         assert_eq!(locked.lo[0], lo0);
+    }
+
+    /// The lock arm's hide latch [M Trigger_Update 0x1b1a78:46-57 + Control_SetEffectType 0x134940
+    /// + Collide_PickObj 0x1eae80:72-82]: a hide-flagged beam whose lock channel lit once never
+    /// trips again, even after the lock drops. 0700000a's door beams are the disc shape: #610
+    /// (type 2, mask 8, out 0x21, lock 0x14, hide 1) [D triggers dump]. Sister: hide 0 re-arms.
+    #[test]
+    fn hidden_lock_disarms_a_beam_for_good() {
+        let on = [Toucher::player([0.5, -0.3, 0.0])];
+        for hide in [true, false] {
+            let mut ch = Channels::default();
+            let mut beam = vec![Trigger { lock: 0x14, hide, ..plate(kind::TOUCH, 0x21, 8, vec![]) }];
+            calc(0x0700_000a, &mut beam, &mut ch, &on, &[], 1);
+            assert!(ch.on(0x21), "armed beam trips");
+            ch.set(0x14, 1, 2);
+            calc(0x0700_000a, &mut beam, &mut ch, &on, &[], 2);
+            assert!(!ch.on(0x21), "locked beam is parked");
+            ch.set(0x14, 0, 3);
+            calc(0x0700_000a, &mut beam, &mut ch, &on, &[], 3);
+            assert_eq!(ch.on(0x21), !hide, "hide {hide}: after the lock drops");
+        }
+        // The same latch on the object-walk path (a TouchOnce, `Trigger::update`).
+        let mut ch = Channels::default();
+        let mut once = Trigger { lock: 0x79, hide: true, ..plate(kind::TOUCH_ONCE, 0x4f, 8, vec![]) };
+        ch.set(0x79, 1, 1);
+        once.update(&mut ch, &on, &[], 1);
+        ch.set(0x79, 0, 2);
+        once.update(&mut ch, &on, &[], 2);
+        assert!(!ch.on(0x4f), "a hide-latched TouchOnce stays dead");
     }
 
     #[test]

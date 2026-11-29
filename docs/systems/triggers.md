@@ -34,7 +34,10 @@ update **newest first** = reverse placement order (runtime-spawned drones go to 
 
 Parameters: TouchOnce out = p0, mask = p1, filter list = p2..p8, **lock = p7**, hide = p8; Touch out = p0, mask = p1,
 list p2..p8, **lock = p6**, hide = p7; muxes out = p0, inputs p1..p6 (+ p8), mask / lock / hide = p9 / p10 / p11. A
-trigger whose lock channel is on is inert. Channel 0x7D Touch triggers only work on level 0x07001500.
+trigger whose lock channel is on is inert. With hide set, one lit tick of the lock is permanent: `Trigger_Update`
+0x1b1a78:46-57 ORs 0x30 into obj+0xF0, `Control_SetEffectType` 0x134940 keeps those bits, and `Collide_PickObj`
+0x1eae80:72-82 refuses every 0x20 object, so a Touch/TouchOnce never gets a contact again (port:
+`Trigger::no_contacts`). The muxes read no contacts and carry on. Channel 0x7D Touch triggers only work on level 0x07001500.
 
 `Trigger_Hit` (0x1B1FC8): contact bits from the touching objects — 8 player, 0x10 drone, 2 object type 5. Mask 8 → the
 player touches; mask 0x10 → a drone; mask 0x18 → player or drone with the filter list (0xB needs a drone, 0xE the
