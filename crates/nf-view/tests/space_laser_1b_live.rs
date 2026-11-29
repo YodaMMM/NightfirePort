@@ -67,6 +67,7 @@ fn the_laser_arms_charges_and_fires_at_bond() {
     let mut fired_at = None;
     let mut saw_load = false;
     let mut charged = false;
+    let mut whine = 0;
     for _ in 0..1600u32 {
         poke_gate(&mut w);
         w.tick(nf_game::player::Input::default(), false);
@@ -90,6 +91,7 @@ fn the_laser_arms_charges_and_fires_at_bond() {
                 assert!(l.whine_handle != 0, "the 0x5de whine handle is live past half [M :119-121]");
             }
         }
+        if l.whine_handle != 0 { whine = l.whine_handle; }
         // The fire's durable product is the beam (5 ticks [M 001aac00:20-28]).
         if !sim.drones.space_laser_beams.is_empty() {
             assert!(saw_load, "the shot follows the loaded tracking script [M :100-126]");
@@ -103,6 +105,10 @@ fn the_laser_arms_charges_and_fires_at_bond() {
     let l = &sim.drones.space_lasers[idx];
     assert_eq!(l.state, 0, "back to idle after the shot [M :191]");
     assert_eq!(l.cooldown, 10.0, "the 10 s re-fire timer reset [M :190]");
+    // The charge whine (0x5de, a LOOPED sample [D SfxTable]) is stopped by the shot's shared
+    // tail [M :231-235]; state 1's end clears only the script handle [M :122-126].
+    assert!(whine != 0 && sim.drones.audio.finished(whine), "the shot stopped the looped whine");
+    assert_eq!(l.whine_handle, 0, "the whine handle cleared with the stop [M :233]");
     // The bullet: `Bullet_init(-1, obj, 0, 0x2c6154, origin, dir, 0xffff)` [M :172-175] — the
     // weapon def record 107's own speed/range/damage [D weapon_data 0x2bf150 + 107·0x10c].
     if let Some(b) = sim.drones.bullets.iter().find(|b| b.weapon == 107) {

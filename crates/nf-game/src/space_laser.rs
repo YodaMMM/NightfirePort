@@ -213,8 +213,11 @@ impl SpaceLaser {
                     self.whine_on = true;
                 }
                 if !t.script_playing {
-                    self.state = 2; // [M :122-126]
-                    self.whine_on = false;
+                    // [M :122-126] only the SCRIPT handle (lane 2+0x0C) clears here; the whine
+                    // handle (lane 3+0x0C) stays live into state 2, whose shared tail stops it
+                    // on the fire tick [M :231-235 LAB_001aa85c]. 0x5de is a LOOPED sample [D
+                    // SfxTable 0x5de looped], so dropping the handle here left it playing.
+                    self.state = 2;
                 }
             }
             2 => {
@@ -392,6 +395,27 @@ mod tests {
         assert!(out.iter().any(|o| matches!(o, LaserOut::ImpactEmitter)));
         assert_eq!(l.cooldown, 10.0, "the 10 s re-arm [M :190]");
         assert_eq!(l.state, 0);
+    }
+
+    /// [M :122-126, :231-235] the charge whine lives until the shot: state 1's end clears only
+    /// the script handle, and state 2's shared tail (`goto LAB_001aa85c`) stops the whine on the
+    /// fire tick. The 0x5de sample loops [D SfxTable], so a dropped stop leaves it running.
+    #[test]
+    fn the_whine_stops_on_the_shot() {
+        let mut l = from_placement(0, &[(0, 0x060007c0), (1, 0x060007c1), (3, 165), (7, 19)]);
+        let mut ch = Channels::default();
+        ch.set(19, 1, 0);
+        l.state = 1;
+        let out = tick(&mut l, &mut ch, 1, true);
+        assert!(out.contains(&LaserOut::WhineStart), "{out:?}");
+        let out = tick(&mut l, &mut ch, 2, false);
+        assert_eq!(l.state, 2);
+        assert!(l.whine_on, "state 1's end keeps the whine handle [M :122-126]");
+        assert!(!out.contains(&LaserOut::SoundStop), "no stop on the charge's end tick: {out:?}");
+        let out = tick(&mut l, &mut ch, 3, false);
+        assert!(matches!(out[0], LaserOut::FireBullet { .. }), "{out:?}");
+        assert!(out.contains(&LaserOut::SoundStop), "the shot's tail stops the whine [M :231-235]: {out:?}");
+        assert!(!l.whine_on);
     }
 
     /// [M :196-204] state 3 re-raises ch[p5] every tick once the re-raise timer is spent.
