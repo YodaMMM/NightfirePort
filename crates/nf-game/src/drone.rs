@@ -1658,6 +1658,13 @@ pub struct Drone {
     pub voice: Option<(u32, u32)>,
     pub voice_finished: bool,
     pub talks: Vec<(usize, bool)>,
+    /// Per `Drone_SfxInfo` line: would `NDrone2_SpeechSFX`'s DIRECT arm play it this tick (the
+    /// post-load gate, the line's global repeat delay, sfx ≠ 0, no loaded facial script) — lent by
+    /// `Drones::tick` at the walk head so the busy test can see a line this update already started.
+    /// The game plays inline and stores `+0x4D0` at once [M 0x141b00 DIRECT arm], so a talk call
+    /// after a spoken one in the same update reads busy and returns before its draws; the port's
+    /// lines play in the post-walk speech pass. Empty = no view (the busy test reads `voice` only).
+    pub line_open: Vec<bool>,
     pub patrol_cooldown: u32,
     /// `+0x4D4`: the frame of the last `NDrone2_PlaySFX` arrival — every SpeechSFX that reaches the
     /// play and every direct PlaySFX (foley) writes it, after the gates [M 0x141848, speech.md §1.2];
@@ -2433,7 +2440,7 @@ impl Drone {
             special_death: param(13), special_spot: pos, special_yaw: yaw,
             stationary: param(13) != 0 && param(13) != 0x0600_021f, alpha: 255.0, raise: None, hostage_saved: false,
             head_yaw: 0.0, head_pitch: 0.0, tracking: false, track_recheck: 0, aim_pitch: 0.0,
-            captain: false, snap: 0.0, event_20: false, event_21: false, holstered: false, anim_sounds: Vec::new(), voice_type: voice_type(skin), female: matches!(skin & 0xffff, 0x0e | 0x0f | 0x10 | 0x11 | 0x52 | 0x15 | 0x20 | 0x22..=0x24 | 0x17 | 0x18 | 0x2b | 0x2d | 0x34 | 0x3b | 0x3c | 0x5e), voice: None, voice_finished: true, talks: Vec::new(), patrol_cooldown: 0,
+            captain: false, snap: 0.0, event_20: false, event_21: false, holstered: false, anim_sounds: Vec::new(), voice_type: voice_type(skin), female: matches!(skin & 0xffff, 0x0e | 0x0f | 0x10 | 0x11 | 0x52 | 0x15 | 0x20 | 0x22..=0x24 | 0x17 | 0x18 | 0x2b | 0x2d | 0x34 | 0x3b | 0x3c | 0x5e), voice: None, voice_finished: true, talks: Vec::new(), line_open: Vec::new(), patrol_cooldown: 0,
             facial_talk: None, facial_talk_start: 0, facial_talk_fired: 0, facial_talk_pending: None, facial_played: Vec::new(), talk_line: None, talk_track: false, talk_track_until: 0, facial_last_stamp: None,
             talk_step: 0, hostage_voice: 0, hostage_voice_clear: false, hostage_alive: false,
             // obj+0xFE bit 0 (delete-me; docs/fields/obj-tag.md:44) — see the field.
@@ -4309,6 +4316,15 @@ impl Drone {
             CIVILIAN_MISSION | CIVILIAN_MISSION_WAIT | CIVILIAN_GUARD | CIVILIAN_PATROL | CIVILIAN_DOOR_GUARD => (ATTACK, false), // 0x15d860 case 6 tail: HandleImpact(0x56, 0); 0x15dbb0 case 6 the same
             CIVILIAN_CHALLENGE => (crate::kiko::RUN_TO_ALARM, false), // 0x162558 case 6: HandleImpact(0x89, 0)
             HOSTAGE_IDLE => (HOSTAGE_HIDE, false),
+            // `DSTATE_Surrender_Anim` 0x1626a0 / `DSTATE_Surrendered` 0x162950 case 6: PainTalk, then
+            // SetState(0x42 KnockedOut_Anim) and return 1 — no HandleImpact, so no punch damage and no
+            // resume [M 0x1626a0:48-52,68-71; 0x162950:41-45,57-59]. (Their case 8 is the bullet's
+            // HandleImpact(0x44, 0) — msg 6 is NOT msg 8 here.)
+            SURRENDER_ANIM | SURRENDERED => {
+                self.pain_talk(d, rng, frame);
+                self.set_state(KNOCKED_OUT_ANIM);
+                return true;
+            }
             _ => return self.on_impact(d, rng, frame, s, true),
         };
         self.on_punch_resume(d, rng, frame, resume, allow)
@@ -4322,15 +4338,21 @@ impl Drone {
         // The stun families: a bullet (msg 8/9) → Death_Anim 0x44 [M 0x172bb0/0x1631c0/0x163350 case 8/9
         // → `Drone_SM_SetState(0x44)`; the taser family 0x162b98/0x162eb0/0x1630b8 case 8/9 the same;
         // the dart family 0x163430/0x163570/0x163700 case 8/9 the same, tranq-gun]. msg 6 (punch): no
-        // case in the stun-grenade family or the TASER/Recover/dart-IMPACT/RECOVER states (dropped);
-        // DSTATE_Stunned 0x162eb0 case 6 → PainTalk + SetState(0x42 KnockedOut_Anim) and
+        // case in the TASER/Recover/dart-IMPACT/RECOVER states or StunGrenadeImpact/Recover (dropped);
+        // DSTATE_Stunned 0x162eb0 case 6 → PainTalk + SetState(0x42 KnockedOut_Anim),
+        // DSTATE_StunGrenadeLoop 0x1631c0 case 6 the same [M 0x1631c0:33-37,49-52], and
         // DSTATE_StunDartLoop 0x163570 case 6 → the same (tranq-gun: punching a sleeper puts him out
-        // for good).
+        // for good). All three return 1 [M 0x162eb0:65-68, 0x1631c0:49-52, 0x163570:50-52]: handled,
+        // so the punch never falls through to the GLOBAL impact arm (no punch damage on top).
         if matches!(s, state::STUN_GRENADE_IMPACT | state::STUN_GRENADE_LOOP | state::STUN_GRENADE_RECOVER
                 | state::TASER | state::STUNNED | state::STUNNED_RECOVER
                 | state::STUN_DART_IMPACT | state::STUN_DART_LOOP | state::STUN_DART_RECOVER) {
             if punch {
-                if s == state::STUNNED || s == state::STUN_DART_LOOP { self.pain_talk(d, rng, frame); self.set_state(state::KNOCKED_OUT_ANIM); }
+                if matches!(s, state::STUNNED | state::STUN_GRENADE_LOOP | state::STUN_DART_LOOP) {
+                    self.pain_talk(d, rng, frame);
+                    self.set_state(state::KNOCKED_OUT_ANIM);
+                    return true;
+                }
                 return false;
             }
             self.set_state(state::DEATH_ANIM);
@@ -4625,7 +4647,21 @@ impl Drone {
     fn voice_busy(&mut self) -> bool {
         if self.voice.is_some() && !self.voice_finished { return true; }
         if self.voice_finished { self.voice = None; }
-        false
+        // A line requested earlier in this update that the speech pass will play: the game's
+        // `+0x4D0` already holds its handle [M 0x141b00 DIRECT: `d+0x4d0 = h` inline].
+        self.pending_line().is_some()
+    }
+
+    /// The last request of this update that will play (see `line_open`): it is the line the game's
+    /// `+0x4D0` holds by now.
+    fn pending_line(&self) -> Option<usize> {
+        self.talks.iter().rev().map(|&(i, _)| i).find(|&i| self.line_open.get(i).copied().unwrap_or(false))
+    }
+
+    /// The line playing (`+0x4D0`'s node id), for "skip if the same id is the current line" — a
+    /// line started earlier in this update counts (its sfx is the handle's id).
+    fn current_line_in(&self, d: &Data) -> Option<u32> {
+        match self.pending_line() { Some(i) => Some(Self::line_sfx(d, i)), None => self.current_line() }
     }
 
     /// The line playing (`+0x4D0`'s node id), for "skip if the same id is the current line".
@@ -4643,7 +4679,7 @@ impl Drone {
                 0x16
             }
             _ => if self.female { 0x17 } else { 0xf } };
-        if self.current_line() != Some(Self::line_sfx(d, idx)) { self.talks.push((idx, true)); }
+        if self.current_line_in(d) != Some(Self::line_sfx(d, idx)) { self.talks.push((idx, true)); }
     }
 
     /// `NDrone2_HitTalkExtra` (0x13ed38) — PainTalk's type-0x10 extra set. SP body (the game gates
@@ -4668,10 +4704,19 @@ impl Drone {
     }
 
     /// `NDrone2_DeathTalk` (0x13eff8): forced; the second call of a death sees the first's line and is skipped.
-    fn death_talk(&mut self, d: &Data) {
-        let idx = match self.voice_type { 1 => 4, 2 => 5, 3 => 3, 8 | 10 => 10, 0xc => 0xd, 0x10 => 8, 0x12 | 0x13 => 0xe, 0x14 => 2, 5 | 6 => 1,
+    /// Voice 5/6 on the powerhouse pair {0x0700000c, 0x0700000d} (`+ 0xf8fffff4 < 2` unsigned) has its
+    /// own pair [M 0x13eff8:33-52]: silent while the current line is entry 0xCD's or 0xD2's sfx (no
+    /// draw), else `Rand(2)` — non-zero → 0xCD, zero → 0xD2. Voice 5/6 elsewhere keeps line 1.
+    fn death_talk(&mut self, d: &Data, rng: &mut Rng) {
+        let idx = match self.voice_type { 1 => 4, 2 => 5, 3 => 3, 8 | 10 => 10, 0xc => 0xd, 0x10 => 8, 0x12 | 0x13 => 0xe, 0x14 => 2,
+            5 | 6 if matches!(d.level, 0x0700_000c | 0x0700_000d) => {
+                let cur = self.current_line_in(d);
+                if cur == Some(Self::line_sfx(d, 0xcd)) || cur == Some(Self::line_sfx(d, 0xd2)) { return; }
+                if rng.rand(2) != 0 { 0xcd } else { 0xd2 }
+            }
+            5 | 6 => 1,
             _ => if self.female { 9 } else { 1 } };
-        if self.current_line() != Some(Self::line_sfx(d, idx)) { self.talks.push((idx, true)); }
+        if self.current_line_in(d) != Some(Self::line_sfx(d, idx)) { self.talks.push((idx, true)); }
     }
 
     /// `+0x108 & 1`: the state-machine id's parity picks the second voice of the 14-16 sets
@@ -5284,9 +5329,11 @@ impl Drone {
             return;
         }
         self.silent_kill = false;
-        self.death_talk(d);
+        // The variant draw comes BEFORE DeathTalk [M 0x13c780:36-40]: DeathTalk's own Rand(2) (the
+        // powerhouse pair) follows it in the stream.
         let info = d.tables.info.get(self.anim.danim as usize).copied().unwrap_or([0; 24]);
         let v = if info[0x10] != 0 { rng.rand(4) as u16 } else { 0 };
+        self.death_talk(d, rng);
         self.call_anim_variant(d, anim_state::DEATH, v, next, 0);
     }
 
@@ -5356,7 +5403,7 @@ impl Drone {
                 // (bullets [M 0x13a9f8:23], blasts [M 0x13aab8:20]), so a guard killed by crossfire
                 // or a scripted blast logs neither stat.
                 if self.team == 1 && !self.knocked_out && self.hit_by_player { self.dispatched_logged = true; }
-                if !self.silent_kill { self.death_talk(d); }
+                if !self.silent_kill { self.death_talk(d, rng); }
                 self.drop_grenades(d);
                 self.death_channel_timer(d, frame);
                 self.location_death_anim(d, rng, DEAD);
@@ -5680,7 +5727,7 @@ impl Drone {
                 // player and the KO flag clear; a guard killed by a CROSSFIRE or scripted blast
                 // (any hitter stamps +0x2B4 [M 0x13a9f8:23, 0x13aab8:20]) logs neither stat.
                 if self.team == 1 && !self.knocked_out && self.hit_by_player { self.dispatched_logged = true; }
-                if !self.silent_kill { self.death_talk(d); }
+                if !self.silent_kill { self.death_talk(d, rng); }
                 self.drop_grenades(d);
                 self.death_channel_timer(d, frame);
                 let v = self.blast_variant();
@@ -6399,7 +6446,7 @@ impl Drone {
             // pool; audit-voice-triggers).
             (RUN_AWAY_FROM_OBJECT, msg::ENTER) => {
                 self.vision_on = true;
-                self.death_talk(d); // [M 0x168aa8:21]
+                self.death_talk(d, _rng); // [M 0x168aa8:21]
                 if !self.find_safety_from_scary_object(d) { self.set_state(RECOVER_FROM_SCARY_OBJECT); }
                 true
             }
@@ -18803,6 +18850,20 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         }
     }
 
+    /// `Drone::line_open` for this tick: the per-line half of `speech()`'s gates (the post-load 30
+    /// frames, the global repeat delay, sfx ≠ 0, a loaded facial script keeps the line off DIRECT) —
+    /// the same tests in the same order, read from the table as it stands at the walk head.
+    fn fill_line_open(d: &Data, voice_last: &[Option<u32>], frame: u32, out: &mut Vec<bool>) {
+        out.clear();
+        let Some(lines) = d.voices else { return };
+        out.extend(lines.iter().enumerate().map(|(i, l)| {
+            frame >= 30
+                && !voice_last.get(i).copied().flatten().is_some_and(|t| frame < t + l.repeat)
+                && l.sfx != 0
+                && !(l.facial != 0 && d.scripts.contains_key(&l.facial))
+        }));
+    }
+
     /// `NDrone2_PlaySFX` (0x141848) for the foley lines (scale 1.0, delay enforced — the door line 0x27, the
     /// kick 0x28): the 30-frame post-load gate, the entry's `repeatDelay` (`lastFrame`), then the entry's sfx id
     /// at the drone. `lastFrame` is stamped **before** the play (rate-limited even when the play fails) [M
@@ -22879,6 +22940,9 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         // (a spawned guard whose per-drone pass runs before its spawner's would otherwise read fresh).
         let drawn_prev: Vec<bool> = self.list.iter().map(|d| d.drawn).collect();
         // `Drone_SM_SendMsg`'s delayed messages that fall due this tick (`SendDelayedMsgs` 0x1759a0).
+        // The busy test's view of this tick's playable lines (`Drone::line_open`): the table as it
+        // stands before any of this tick's requests — the speech pass stamps it after the walk.
+        for dr in self.list.iter_mut() { Self::fill_line_open(d, &self.voice_last, frame, &mut dr.line_open); }
         let due: Vec<(usize, u8)> = self.delayed_msgs.iter().filter(|x| x.2 <= frame).map(|x| (x.0, x.1)).collect();
         self.delayed_msgs.retain(|x| x.2 > frame);
         for (t, m) in due {
@@ -26377,7 +26441,7 @@ mod tests {
             // ninja-melee: the melee band +0xEC and the +0x2C8 attack-hold counter (defaults).
             melee_min_dist: 4.0, attack_hold: 0,
             captain: false, snap: 0.0, event_20: false, event_21: false, holstered: false, anim_sounds: Vec::new(),
-            no_impact: false, voice_type: 0, female: false, voice: None, voice_finished: true, talks: Vec::new(), patrol_cooldown: 0,
+            no_impact: false, voice_type: 0, female: false, voice: None, voice_finished: true, talks: Vec::new(), line_open: Vec::new(), patrol_cooldown: 0,
             talk_step: 0, hostage_voice: 0, hostage_voice_clear: false, hostage_alive: false,
             // obj+0xFE bit 0 (delete-me; docs/fields/obj-tag.md:44) — see the field.
             delete_me: false,
@@ -27234,8 +27298,125 @@ mod abseil_tests {
         // [L speech.md §3] the second call matches and stays silent).
         dr.talks.clear();
         dr.voice = Some((1, 0)); // the played handle; its line id (0 here) == line_sfx(5) with no table
-        dr.death_talk(&d);
+        dr.death_talk(&d, &mut Rng::new(1));
         assert!(dr.talks.is_empty(), "the same-line dedupe holds on a second call");
+    }
+
+    /// A stand-in `Drone_SfxInfo`: every line distinct (sfx = 1000 + index), repeat 0, no facial.
+    fn bark_lines() -> Vec<nf_formats::sfx::VoiceLine> {
+        (0..0x160u32).map(|i| nf_formats::sfx::VoiceLine { sfx: if i == 0 { 0 } else { 1000 + i }, facial: 0, repeat: 0 }).collect()
+    }
+
+    /// `NDrone2_DeathTalk` 0x13eff8 case 5/6 on the powerhouse pair [M :33-52]: one `Rand(2)` picks
+    /// 0xCD (non-zero) or 0xD2 (zero); a drone already saying either stays silent and draws nothing.
+    /// Off the pair the set keeps line 1 with no draw.
+    #[test]
+    fn death_talk_powerhouse_pair_draws_its_own_lines() {
+        empty_data!(0x0700_000c, d_keep, d0);
+        let lines = bark_lines();
+        let d = Data { voices: Some(&lines), ..d0 };
+        for lv in [0x0700_000c, 0x0700_000d] {
+            let d = Data { level: lv, ..d };
+            for seed in [1u32, 2, 3, 0x5eed, 0xbeef] {
+                let mut dr = drone_at([0.0; 3]);
+                dr.voice_type = 6;
+                let mut rng = Rng::new(seed);
+                let mut want = Rng::new(seed);
+                let line = if want.rand(2) != 0 { 0xcd } else { 0xd2 };
+                dr.death_talk(&d, &mut rng);
+                assert_eq!(dr.talks, vec![(line, true)], "level {lv:#x}: Rand(2) → 0xcd / 0xd2, forced [M 0x13eff8:48-51]");
+                assert_eq!(rng.rand(1000), want.rand(1000), "exactly one draw [M 0x13eff8:48]");
+            }
+            // Already saying 0xD2: return before the draw [M 0x13eff8:42-45].
+            let mut dr = drone_at([0.0; 3]);
+            dr.voice_type = 5;
+            dr.voice = Some((7, 1000 + 0xd2));
+            let mut rng = Rng::new(9);
+            let mut want = Rng::new(9);
+            dr.death_talk(&d, &mut rng);
+            assert!(dr.talks.is_empty(), "the current 0xd2 line silences the pair [M :42-45]");
+            assert_eq!(rng.rand(1000), want.rand(1000), "no draw on the silent arm");
+        }
+        // Voice 6 on another level: line 1, no draw [M 0x13eff8:33-35 — iVar5 = 1 before the level test].
+        let d = Data { level: 0x0700_0014, ..d };
+        let mut dr = drone_at([0.0; 3]);
+        dr.voice_type = 6;
+        let mut rng = Rng::new(4);
+        let mut want = Rng::new(4);
+        dr.death_talk(&d, &mut rng);
+        assert_eq!(dr.talks, vec![(1, true)]);
+        assert_eq!(rng.rand(1000), want.rand(1000));
+    }
+
+    /// A punch on a surrendered guard (`DSTATE_Surrender_Anim` 0x1626a0 / `DSTATE_Surrendered`
+    /// 0x162950 case 6) or a flashed one (`DSTATE_StunGrenadeLoop` 0x1631c0 case 6): PainTalk and
+    /// KnockedOut_Anim 0x42, no punch damage — the states never call HandleImpact for msg 6
+    /// [M 0x1626a0:48-52; 0x162950:41-45; 0x1631c0:33-37]. Stunned 0x162eb0 returns 1 the same way,
+    /// so the punch does not reach the base impact arm on top [M 0x162eb0:65-68].
+    #[test]
+    fn punch_on_surrendered_or_flashed_guard_knocks_out_with_a_pain_line() {
+        empty_data!(0x0700_0005, d_keep, d0);
+        let lines = bark_lines();
+        let d = Data { voices: Some(&lines), ..d0 };
+        for s0 in [state::SURRENDER_ANIM, state::SURRENDERED, state::STUN_GRENADE_LOOP, state::STUNNED] {
+            let mut dr = drone_at([0.0; 3]);
+            dr.voice_type = 2; // PainTalk line 0x13 [M 0x13eeb8 case 2]
+            dr.team = 1;
+            dr.health = 10.0;
+            dr.max_health = 10.0;
+            dr.state = s0;
+            dr.hit = Some(Hit { part: 0x1e, ray: [0.0, 0.0, 1.0], point: [0.0; 3], damage: 3.5, weapon: 1 });
+            dr.send(&d, &mut Rng::new(0x5eed), 100, msg::PUNCH);
+            assert_eq!(dr.state, state::KNOCKED_OUT_ANIM, "state {s0:#x}: the punch knocks out [M case 6 → SetState(0x42)]");
+            assert_eq!(dr.hits_taken, 0, "state {s0:#x}: no punch hit effects — case 6 skips HandleImpact");
+            assert_eq!(dr.talks.iter().filter(|t| t.0 == 0x13).count(), 1, "state {s0:#x}: one forced pain line");
+        }
+    }
+
+    /// The busy test sees a line this update already started: `NDrone2_SpeechSFX` stores `+0x4D0`
+    /// inline [M 0x141b00 DIRECT], so after a spoken PainTalk the AttackTalk of the same update
+    /// returns at its busy test, before `Rand(9)` [M 0x13eac0:20-33], and a second PainTalk sees its
+    /// own line as current and stays silent [M 0x13eeb8:62-69]. A request the line table refuses
+    /// (sfx 0 — SeenPlayerTalk's 0x21) does not make the drone busy.
+    #[test]
+    fn a_line_started_this_update_makes_the_drone_busy() {
+        empty_data!(0x0700_0005, d_keep, d0);
+        let lines = bark_lines();
+        let d = Data { voices: Some(&lines), ..d0 };
+        let mut dr = drone_at([0.0; 3]);
+        dr.voice_type = 2;
+        dr.health = 10.0;
+        Drones::fill_line_open(&d, &[], 100, &mut dr.line_open);
+        let mut rng = Rng::new(0x5eed);
+        let mut want = Rng::new(0x5eed);
+        dr.pain_talk(&d, &mut rng, 100);
+        dr.pain_talk(&d, &mut rng, 100);
+        assert_eq!(dr.talks, vec![(0x13, true)], "the second PainTalk sees its own line [M 0x13eeb8:62-69]");
+        dr.attack_talk(d.level, &mut rng);
+        assert_eq!(dr.talks.len(), 1, "AttackTalk is busy");
+        assert_eq!(rng.rand(1000), want.rand(1000), "and draws nothing [M 0x13eac0:20-33]");
+        // An sfx-0 line never plays: not busy.
+        let mut zero = bark_lines();
+        zero[0x21].sfx = 0;
+        let d = Data { voices: Some(&zero), ..d };
+        let mut dr = drone_at([0.0; 3]);
+        dr.voice_type = 2;
+        dr.health = 10.0;
+        Drones::fill_line_open(&d, &[], 100, &mut dr.line_open);
+        dr.talks.push((0x21, false));
+        assert!(!dr.voice_busy(), "a refused line leaves +0x4D0 clear [M 0x141b00 DIRECT: sfx 0 → return 0]");
+        // The repeat gate: a line still inside its delay is refused, so not busy either.
+        let mut rep = bark_lines();
+        rep[0x37].repeat = 180;
+        let d = Data { voices: Some(&rep), ..d };
+        let mut last = vec![None; rep.len()];
+        last[0x37] = Some(50);
+        let mut dr = drone_at([0.0; 3]);
+        Drones::fill_line_open(&d, &last, 100, &mut dr.line_open);
+        dr.talks.push((0x37, false));
+        assert!(!dr.voice_busy(), "inside the global repeat delay the line is refused [M 0x141b00:38-41]");
+        Drones::fill_line_open(&d, &last, 230, &mut dr.line_open);
+        assert!(dr.voice_busy(), "past it the line plays");
     }
 
     /// `NDrone2_DSTATE_UnderCoverFire` 0x16a3e0 case 1: `|= 0x10000`, `DroneWeap_Fire(1)`, then
