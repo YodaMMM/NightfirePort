@@ -1458,6 +1458,15 @@ fn walk_spawn_to_the_omega_sector_exit_at(difficulty: u32) {
             // The pressed-edge retries: the request follows the lob's live fire script — a single
             // press is dropped there [M 0x1a24c8:113-152] (the measured run: the draw timed out
             // on the frag's 24-pull fire window).
+            // weapon-timing: the throw's follow-through (view state 0xc) now TAKES a wheel press
+            // and lands it after the follow-through's draw [M 0x1a6f80:30-47; 0x1a2e38 case 0xc
+            // → 3 → case 4's retarget]. The player waits for the frag hand to come back up first,
+            // then pulls the AR — the timing this route was measured with.
+            for _ in 0..300 {
+                let s = w.scene.sim.as_ref().unwrap();
+                if !s.gun.fire_state && s.gun.switch_state == 0 { break; }
+                w.tick(nf_game::player::Input::default(), false);
+            }
             if owned(&w, 0x1a) {
                 draw_persist(&mut w, 0x1a, "the AR back in hand after the #526 lob");
             }

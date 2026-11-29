@@ -2268,6 +2268,29 @@ impl Sim {
             .map(|g| self.weapons.base(g.weapon_type as usize) as u16).collect()
     }
 
+    /// weapon-timing: which of the game's post-shot view states the port's fire phase stands for,
+    /// as `(state_8, state_c)`. Both are outside the game's state 9, so the clip regen runs
+    /// through them [M Player_Update 0x193600: the regen's `+0xF4 != 9` gate].
+    /// - `state_8`: a `+0x68 & 0x400` record (the stunner 0x4a/0x4c, the laser 0x4e/0x4f, the
+    ///   Q-Claw 0x50/0x51) playing its +0xB4 release script after the hold
+    ///   [M 0x1a2e38 case 9's 0x400 arm: `+0xF4 = 8; AnimScriptAdd(+0xB4)`]. The trigger is
+    ///   refused there [M 0x1a5460:631-648: only {0, 9, 0xB} reach the shot].
+    /// - `state_c`: a `+0x6C & 0x400` record's follow-through: the grenades' +0xB4, or the
+    ///   whole fire script of a record without +0xB4 [M 0x1a5460:676-685]. A weapon or gadget
+    ///   cycle is taken there [M 0x1a6f80:30-47: view state 0xc is not in the refused set]; the
+    ///   switch itself starts from the draw at the script's end [M 0x1a2e38 case 0xc → 3 → case
+    ///   4's retarget].
+    fn fire_view_phase(&self) -> (bool, bool) {
+        let Some(w) = self.weapons.records.get(self.gun.weapon as usize) else { return (false, false) };
+        if !self.gun.fire_state { return (false, false); }
+        let rd = |o: usize| u32::from_le_bytes(w[o..o + 4].try_into().unwrap());
+        let (b0, b4) = (rd(0xb0), rd(0xb4));
+        let v = self.view_script;
+        let state_8 = rd(0x68) & 0x400 != 0 && b4 != 0 && v == b4;
+        let state_c = rd(0x6c) & 0x400 != 0 && (if b4 != 0 { v == b4 } else { v == b0 && b0 != 0 });
+        (state_8, state_c)
+    }
+
     /// `Player_HandleHasNoAmmo` 0x1a2ba8's request for the held weapon.
     fn no_ammo_request(&self) -> Option<u8> {
         let weapons = &self.weapons;
@@ -2952,7 +2975,11 @@ impl Sim {
         // 4 frames]; the port's `fire_busy` reads "script still advancing", so gate on the fire script too.
         let held_fire_script = self.gun.fire_state && self.weapons.records.get(self.gun.weapon as usize)
             .is_some_and(|w| self.view_script == u32::from_le_bytes(w[0xb0..0xb4].try_into().unwrap()));
-        if !self.disabled && !fire_busy && !held_fire_script {
+        // weapon-timing: the regen's gate is the game's state 9 alone, so it runs through the
+        // 0x400 release script (state 8) and the 0x6C & 0x400 follow-through (state 0xc).
+        let (fire_state_8, fire_state_c) = self.fire_view_phase();
+        let regen_blocked = (fire_busy || held_fire_script) && !fire_state_8 && !fire_state_c;
+        if !self.disabled && !regen_blocked {
             let frame = self.drones.frame;
             let gates: [(usize, bool); 6] = [
                 (0x4A, frame & 3 == 0), (0x4E, frame & 3 == 0), (0x33, frame & 3 == 0),
@@ -3066,7 +3093,7 @@ impl Sim {
         // The port's state 1 is the game's 1 + 2 (the holster playing), and the game's 2 is allowed:
         // a press during the holster moves the request, and case 2's tail draws the latest one.
         let can_request = (idle || matches!(self.gun.switch_state, 1 | 2 | 3))
-            && self.gun.reload_state == 0 && !fire_busy;
+            && self.gun.reload_state == 0 && (!fire_busy || fire_state_c);
         // `Player_WeaponChange`'s own refusals [M 0x1a6f80:24-58]: the substates {2, 10, 12, 13, 16}; the
         // held ids 0x47 (hands — on a ladder or wire the weapon comes back with the dismount, not the
         // cycle) and 0x5D/0x5E; and the aim bit (no cycling with the gun raised).
@@ -4441,7 +4468,11 @@ impl Sim {
         // State 0 → 1/3/8: a switch request starts the holster (`Player_WeaponSelect` 0x1a2cc0).
         // The reload states block it here too (the game's refused view-state set {1,3,5,6,7,8,9,0xb,
         // 0xd..0x10} covers 5/6/7): a pending request simply waits for the reload to finish [M 0x1a6f80:33-47].
-        if self.gun.switch_state == 0 && self.gun.reload_state == 0 && self.gun.switch_request != self.gun.weapon {
+        // weapon-timing: not from the 0x6C & 0x400 follow-through (state 0xc): a request taken there
+        // waits for the script's end, whose draw then reverses into the switch [M 0x1a2e38 case 0xc
+        // :536 → case 4:309-315].
+        if self.gun.switch_state == 0 && self.gun.reload_state == 0 && self.gun.switch_request != self.gun.weapon
+            && !self.fire_view_phase().1 {
             // goggles: every switch start saves the outgoing weapon to `anim+0x64` (the port's
             // `saved_weapon`) [M Player_SetWeaponAnimObj 0x1a2e38:197-198 disasm 0x1a31e8-0x1a31fc;
             // Player_WeaponChange 0x1a6f80:142 writes the same at the request]. The goggles arm
@@ -4901,7 +4932,10 @@ impl Sim {
             // ends [D 07000005 first-person scripts; L weapon_data +0x40/+0x68].
             // [M 0x1a5460:631-648] The holster/draw and the aim raise/lower (view states 1-4, 8, 0xF, 0x10)
             // are outside {0, 9, 0xB}: the countdown runs, the shot does not.
-            self.gun.refire_blocked = !can_fire || self.view_aim_anim.is_some() || (self.gun.fire_state && rd0(0x68) & 0x8000 != 0);
+            // weapon-timing: the 0x400 release script is the game's view state 8 — outside {0, 9, 0xB},
+            // so a press there is spent and refused [M 0x1a2e38 case 9's 0x400 arm; 0x1a5460:631-648].
+            self.gun.refire_blocked = !can_fire || self.view_aim_anim.is_some() || (self.gun.fire_state && rd0(0x68) & 0x8000 != 0)
+                || self.fire_view_phase().0;
             self.gun.dry = false;
             // The use gates on the trigger-held arm, ahead of `Player_RoundToFire` — a refused press
             // RETURNS: no fire script, no shot, no shutter [M 0x1a5460, `uVar6` = the record's +2]:
@@ -5107,7 +5141,14 @@ impl Sim {
                         // 1.0 [L PCSX2: the script after the throw runs +1.0 per frame], then idle.
                         self.view_script = fire_last;
                         (self.view_time, self.view_speed) = (0.0, 1.0);
-                    } else if rd(0x6c) & 0x400 != 0 && fire_last != 0 && self.view_script == fire_last {
+                    } else if rd(0x6c) & 0x400 != 0 && (if fire_last != 0 { self.view_script == fire_last } else { self.view_script == rd(0xb0) }) {
+                        // weapon-timing: a +0x6C & 0x400 record WITHOUT a +0xB4 script enters view
+                        // state 0xc on the press itself [M 0x1a5460:676-685: `+0xB4 == 0 → +0xF4 = 0xc`],
+                        // so its fire script's stop runs this same case-0xc end (the probe, then the
+                        // draw at 1.25 with its sound, or `Player_HandleHasNoAmmo`) — the tripbomb 0x3a,
+                        // the satchel 0x3b-0x40 / 0x6c, the 0x45 belt and the 0x59 / 0x5b pair
+                        // [D weapon_data +0x6C 0x0c08 / 0x20c08, +0xB4 = 0]. The port sent them
+                        // straight to idle: the next charge came up with no draw.
                         // State 0xc's end [M 0x1a2e38 case 0xc :521-551]: +0xB4 stopped → `Player_ReloadAmmoType`
                         // → view state 3 → the DRAW (case 3: `AnimScriptAddSpeed(1.25, draw)` + the 0x281/0x282
                         // draw sound, state 4; case 4's end zeroes the refire timer). Measured in PCSX2 on
