@@ -1717,7 +1717,9 @@ fn walk_the_warm_chain_to_the_front_entrance_and_out_real_damage_agent() {
 fn walk_the_warm_chain_to_the_front_entrance_and_out_real_damage_operative() {
     let iso = iso();
     // Stream batch 1126: lever 500/30 [L the lever sweep on the joined tree; no stop dies].
-    walker::with_pause(500, 30, || walker::with_real_damage(|| walk_the_warm_chain(&iso, true, 1)));
+    // walker-aim-1129: the fights aim at the target's posed chest box (`with_chest_box_aim`) [L the
+    // B2 sweep: green with it, red without].
+    walker::with_chest_box_aim(|| walker::with_pause(500, 30, || walker::with_real_damage(|| walk_the_warm_chain(&iso, true, 1))));
 }
 
 /// walk-13-flaky: the d3 walk's route flags must not reach the sister walks that libtest runs

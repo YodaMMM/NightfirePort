@@ -2533,7 +2533,9 @@ fn walk_the_full_route_and_complete_every_objective_real_damage() {
     // back from the AI boundary, and the other joined guard rules):
     // 1000/60 wedged at the lane doors south (lane 2, the 6000-tick cap). Lever: 100/30 [L the
     // first value swept completes].
-    walker::with_pause(100, 30, || walker::with_real_damage_glass_fights(walk_the_full_route_and_complete_every_objective));
+    // walker-aim-1129: the fights aim at the target's posed chest box (`with_chest_box_aim`) [L the
+    // B2 sweep: green with it, red without].
+    walker::with_chest_box_aim(|| walker::with_pause(100, 30, || walker::with_real_damage_glass_fights(walk_the_full_route_and_complete_every_objective)));
 }
 
 /// Sister of the full walk's key gate: one objective's channel alone never opens the gate —
@@ -2624,7 +2626,9 @@ fn walk_the_full_route_and_complete_every_objective_real_damage_agent() {
     // walker's walked-path rule.
     // Stream batch 1126: lever 500/30 [L the lever sweep on the joined tree; no stop dies].
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1500/60 [L the lever sweep on the stream tree; the previous lever died].
-    walker::with_pause(1500, 60, || walker::with_real_damage_glass_fights(|| walk_the_full_route_and_complete_every_objective_at(2)))
+    // walker-aim-1129: the fights aim at the target's posed chest box (`with_chest_box_aim`) [L the
+    // B2 sweep: green with it, red without].
+    walker::with_chest_box_aim(|| walker::with_pause(1500, 60, || walker::with_real_damage_glass_fights(|| walk_the_full_route_and_complete_every_objective_at(2))))
 }
 
 /// 00 Agent-difficulty sister of `..._real_damage_agent` (real-health-00agent-02-03-04): the

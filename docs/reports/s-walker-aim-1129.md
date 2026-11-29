@@ -29,4 +29,15 @@ file's `aimed_stand` fallback. With the flag off each site computes the old valu
 
 ## Unproven
 Whether each green walk is green because crouched guards now take hits or because the stream
-re-rolled. Not separated fight by fight. The walks themselves are not wired to the opt-in here.
+re-rolled. Not separated fight by fight. 
+## Wired (second commit)
+The six green walks take the opt-in, each gated to its own test (`with_chest_box_aim` wraps the
+test body): 13 warm chain real_damage_operative, 02 real_health_agent, 03 real_damage and
+real_damage_agent, 0c real_damage, 15 omega agent. Whole binaries, no env var: 02 4 ok / 1 ignored,
+03 6 ok / 4 ignored, 0c 6 ok, 13 4 ok / 1 red (warm chain real_damage), 15 8 ok / 1 red
+(omega real_damage_00agent). Those two reds and the other still-red walks (14 x2, 04, 06 x2, 08,
+0d, 11, 16 x2) are already green on the b2-repin-13-14 / 04-06 / 08-0a / 0d-11 / 15-16 branches,
+so no stop sweeps ran here.
+
+Overlap: b2-real-1b-13-15 re-pins 13 _operative (1000/30) and 15 _agent (2000/30) with a stop.
+Merge one of the two answers per walk, not both.

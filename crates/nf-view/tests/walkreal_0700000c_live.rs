@@ -478,7 +478,9 @@ fn walk_the_whole_mission_from_the_start_to_the_0d_handoff_real_damage() {
     // t9195 at (13.0, 12.1, -198.0) to drone #1's close bursts after #20's rifle hits from the
     // far deck. Lever: a 60-tick stop at tick 1000 re-rolls the fights [L the 12-value sweep:
     // 1000/60, 2000/60, 1000/200, 3000/200, 4000/200 complete].
-    walker::with_yard_aimed_stands(|| {
+    // walker-aim-1129: the fights aim at the target's posed chest box (`with_chest_box_aim`) [L the
+    // B2 sweep: green with it, red without].
+    walker::walker::with_chest_box_aim(|| walker::with_yard_aimed_stands(|| {
         walker::with_far_sniper_stands(|| {
             walker::with_strip_rd_post_ride(|| {
                 // s/bond-hitboxes-2: the plain walk's own body (its 1000/60 lever would override this one).
@@ -490,7 +492,7 @@ fn walk_the_whole_mission_from_the_start_to_the_0d_handoff_real_damage() {
                 walker::with_pause(1000, 60, || walker::walker::with_real_damage(|| walker::with_strip_p2k_shot(|| walk_the_whole_mission_from_the_start_to_the_0d_handoff_at(1))))
             })
         })
-    });
+    }));
 }
 
 /// Agent-difficulty sister of `..._real_damage` (real-health-agent-0c-0d): the same walked

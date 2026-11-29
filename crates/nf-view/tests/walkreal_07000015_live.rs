@@ -2414,7 +2414,9 @@ fn walk_spawn_to_the_omega_sector_exit_agent() {
     // 5000/60, 6000/60, 8000/60 complete; 500/30, 2000/60, 2600/45, 4000/45, 4000/90 leave mi3].
     // kerb-chop-1128 (the cylinder test, fall and spine in the game's rounding; every walk path moves): lever 1500/60 [L the lever sweep on this tree; the previous lever died].
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 3000/60 [L the lever sweep on master + this branch; the previous lever died].
-    walker::with_pause(3000, 60, || walk_spawn_to_the_omega_sector_exit_at(2));
+    // walker-aim-1129: the fights aim at the target's posed chest box (`with_chest_box_aim`) [L the
+    // B2 sweep: green with it, red without].
+    walker::with_chest_box_aim(|| walker::with_pause(3000, 60, || walk_spawn_to_the_omega_sector_exit_at(2)));
 }
 
 #[test]
