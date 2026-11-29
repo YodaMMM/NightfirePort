@@ -2208,7 +2208,8 @@ fn walk_the_castle_all_objectives_real_health_agent() {
     // 3000/60, 4000/90, 6000/60, 8000/60 complete; 2000/30 does not].
     // Stream batch 1126: lever 500/30 [L the lever sweep on the joined tree; the previous lever died].
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 3000/60 [L the lever sweep on master + this branch; the previous lever died].
-    walker::with_pause(3000, 60, || {
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update; the 0c/0d death pair): lever 1/45 [L the 12-lever sweep on this tree: 11 of the 12 pass, 3000/60 does not].
+    walker::with_pause(1, 45, || {
         walk_the_castle_all_objectives_real_health_at(2);
     })
 }

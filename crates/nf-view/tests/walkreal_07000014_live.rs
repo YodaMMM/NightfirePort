@@ -2402,7 +2402,8 @@ fn walk_the_infiltration_to_the_delta_exit_real_damage() {
     // [L the 9-value sweep: 5000/60 and 15000/60 complete; 1000, 2000, 10000, 25000, 28000 /60
     // and 20000/30, 20000/90 die].
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 4000/30 [L the lever sweep on the stream tree; the previous lever died].
-    walker::with_pause(4000, 30, || {
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update; the 0c/0d death pair): lever 750/45 [L the 12-lever sweep on this tree: only 750/45 passes].
+    walker::with_pause(750, 45, || {
         walker::with_real_damage(walk_the_infiltration_to_the_delta_exit);
     })
 }

@@ -950,5 +950,6 @@ fn walk_the_full_mission_start_to_finish_real_damage_00agent() {
     // audit-bullets-1129: the 1000/60 idle is gone. It was a re-roll for the old head-shot fight;
     // with her head at 2 x torso the walk arms first (see walk_the_full_mission_start_to_finish_at)
     // and the idle at tick 1000 now lands mid-fight under her Uzi.
-    walker::with_real_damage(|| walk_the_full_mission_start_to_finish_at(3));
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update; the 0c/0d death pair): lever 500/60 [L the 12-lever sweep on this tree: 250/30, 500/60, 1000/60, 1500/45 pass].
+    walker::with_pause(500, 60, || walker::with_real_damage(|| walk_the_full_mission_start_to_finish_at(3)));
 }

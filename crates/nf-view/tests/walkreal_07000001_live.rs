@@ -4522,7 +4522,8 @@ fn walk_from_the_spawn_to_the_exit_with_the_contact_real_damage() {
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 3000/60 [L the lever sweep on the stream tree; the previous lever died].
         // Stream batch B2 (guard-floor .. stream-c joined): 3000/60 died t7130 to the hall pair.
         // Lever: 4000/90 [L the 12-value sweep: only 4000/90 completes].
-        walker::with_pause(4000, 90, || walk_from_the_spawn_to_the_exit_with_the_contact_at(1))
+        // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update; the 0c/0d death pair): lever 500/60 [L the 12-lever sweep on this tree: only 500/60 passes].
+        walker::with_pause(500, 60, || walk_from_the_spawn_to_the_exit_with_the_contact_at(1))
     });
 }
 

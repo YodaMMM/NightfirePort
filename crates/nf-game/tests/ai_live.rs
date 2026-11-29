@@ -1660,7 +1660,9 @@ fn auto_aim_from_a_moving_shooter_is_the_same_instantaneous_geometry() {
 fn cover_run_rounds_the_gate_pillar_like_the_game() {
     let Some(l) = Level05::load() else { eprintln!("skip: NF_ISO not set"); return };
     let d = l.data();
-    let (drones, gi, rng) = l.drones_seeded(None, 61.342, 16);
+    // Seed 17 (re-picked at the voice-line merge, whose busy test skips later talk draws in an update:
+    // seed 16 now rolls a 224-tick run; seeds 0-13, 15, 17-21 and 24 all match the live 198).
+    let (drones, gi, rng) = l.drones_seeded(None, 61.342, 17);
     let mut sim = l.sim(drones, rng);
     let player = bond_at([79.86, 22.92, 96.0]);
     let (mut start, mut arrive, mut at_pos, mut north_leg) = (None, None, [0.0f32; 3], false);

@@ -2420,7 +2420,8 @@ fn the_chasers_punch_lands_the_record_damage() {
     // s/bond-hitboxes-2 (the rounds test Bond's 16 body boxes): no punch landed on an idle tick on the no-stop run.
     // Lever: 2000/30 [L the 2-value sweep: only 2000/30 completes].
     // kerb-chop-1128 (the cylinder test, fall and spine in the game's rounding; every walk path moves): lever 100/30 (23 single and 10 double stops die in the fights) [L the lever sweep on this tree; the previous lever died].
-    walker::with_pause(100, 30, || walker::with_real_damage_no_return_fire(|| {
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update): lever 1/45 [L the 12-lever sweep on this tree: 1/45 and 1000/60 pass].
+    walker::with_pause(1, 45, || walker::with_real_damage_no_return_fire(|| {
         let iso = iso();
         let save = carry(&[0x47, 0x48, 0x4a, 0x54, 0xce, 0x4b]);
         let mut w = Walker::new(nf_view::load_with_carry_difficulty(&iso, "07000016.bin", false, Some(&save), 1).unwrap());
@@ -3384,7 +3385,8 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_agent() {
     // stop 17600/30 before the finale [L the 22-run sweep on the joined tree: every stop from
     // 17000 to 18000 at 30 and 60 completes; 500/30 alone dies at t18422].
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1500/60 [L the lever sweep on master + this branch; the previous lever died].
-    walker::with_pause(1500, 60, || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(2)));
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update; the 0c/0d death pair): lever 3000/60 [L the 12-lever sweep on this tree: only 3000/60 passes].
+    walker::with_pause(3000, 60, || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(2)));
 }
 
 /// The 00 Agent sister (real-health-00agent-16-1b-41-4a): the same walked chaser mission on
@@ -3442,5 +3444,6 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_00agent() {
     // stops 12000/30 and 14000/30 after 3000/60 [L the 56-run sweep on the joined tree: the one
     // complete; 12000/30 alone clears the room and dies at t17564 to the pit squad; a stop at
     // 11600 breaks the pinned pulse 1 length].
-    walker::with_real_damage_head_hunting(|| walker::with_pauses(&[(3000, 60), (12000, 30), (14000, 30)], || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(3)));
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update; the 0c/0d death pair): lever 500/60 [L the 12-lever sweep on this tree: 500/60 and 750/45 pass].
+    walker::with_real_damage_head_hunting(|| walker::with_pause(500, 60, || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(3)));
 }

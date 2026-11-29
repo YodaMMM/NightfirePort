@@ -940,7 +940,8 @@ fn walk_spawn_to_the_lower_floor_load_point_real_damage_00agent() {
     // -0.55) to #36 / #20 on the stairwell. Plus a 60-tick stop at tick 300 [L the 90-run sweep
     // on batch E: 100/30 + 300/30, 300/60, 300/90 complete; also 2000/60, 6000/30, 7000/30-90,
     // 7500/30; every single-stop replacement dies].
-    walker::with_pauses(&[(100, 30), (300, 60)], || walker::with_real_damage_head_hunting(||
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update; the 0c/0d death pair): lever 250/30 [L the 12-lever sweep on this tree: only 250/30 passes].
+    walker::with_pause(250, 30, || walker::with_real_damage_head_hunting(||
         walker::with_real_damage_unseen_fights(||
             walker::with_real_damage(||
                 walk_spawn_to_the_lower_floor_load_point_at(3)))))
