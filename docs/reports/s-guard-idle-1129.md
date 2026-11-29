@@ -45,3 +45,23 @@ draws no stand-idle Rand, Idle did). Fixes 2-3 only change blast hits on the lis
   walks: Bond dies at the console phase, every recorded hit from the skin-0x78 astronauts, none from
   #140, so it is the moved stream; not re-tuned).
 - fix_finale_live 5/5, walkreal_07000005_live 17/17, walkreal_07000002_live 5/5.
+
+## The 0700001b real-health walks (follow-up)
+
+The three `walk_arrival_to_drakes_defeat_on_real_health*` walks miss console 1. The cause is the moved
+stream, not a port bug. Evidence, from the same build with only the Idle → SpaceDrake redirect toggled
+by an env switch:
+
+- No round ever reaches #140 in the new run (a counter on SpaceDrake's swallow arm stayed at 0), so he
+  does not soak or block the console shots.
+- In the old run #140 sits in Idle (0x04) from f49, never sees Bond (`seen` false, alertness 0), and is
+  first touched at f8447 (a blast → 0x54). The two runs already latch the first console at different
+  frames (3031 vs 3007), well before that. The only thing his Idle does before f8447 is the
+  stand-idle and idle-timeout Rand draws (`SetStandIdleAnim` draws only for state 4 [M 0x13ca68:27-42];
+  SpaceDrake 0xc2 takes the no-draw arm). Those draws come out of the shared stream that the
+  astronauts' fire rolls also use.
+- The old run's later contact is itself not game-true: a grenade staggered #140 into 0x54 at f8447
+  and a second blast killed him at f12867. SpaceDrake has no case 9 and Global none either
+  [M 0x16dee0 switch; 0x15b830], so in the game blasts do nothing to him before the fight gate.
+
+The walks need a re-pin on the new stream. Nothing to fix in the change.
