@@ -45,6 +45,11 @@ fn iso() -> Option<String> { std::env::var("NF_ISO").ok() }
     // cells, 0c's three yaw-only wires the same (one ulp, signed zeros) plus one tilted wire (rot.z −0.4887) whose slope now
     // flips like 08's zip line. 01 and 14 place no wire and are bit-identical.
 const BASELINE: &[(&str, &str)] = &[
+    // identity-cel re-pin (11-29, all five): static cels with the identity flag (cel+0x3c bit
+    // 0x8000000, set by `parseentity_fixup_entity` 0x1d00c0) keep their stored geometry with no
+    // matrix [M Collide_Intersect 0x1ebaa8]; every count unchanged, the hash moves with those
+    // colliders' planes (one ulp through the old object_matrix). With the flag forced off the old
+    // pins match.
     // cut1b re-pin (11-12): every hash moves — a character's batch groups now draw in the glist's
     // batch order (the order ordinal joins the group key; merging unchanged, counts identical);
     // 0700000c +7 / 07000001 +1 materials — a Destroy leaf's wreck no longer merges into its
@@ -88,19 +93,19 @@ const BASELINE: &[(&str, &str)] = &[
     // flags, 05 corona billboard slots, satchel/weather/pc-screen slots) — counts as each branch pinned.
     // goggles-all re-pin (11-01): the goggles chain on the merged master — the body-glow, x-ray,
     // breath (+64) and guard-ray (+8) slots, the same +201 attachments on every pinned level.
-    ("07000002.bin", "5aa64229ac9f5ecf 4528718 9471414 5296 4395409 88 11287 205 28 25 5"), // re-pinned 10-30: the rigid bodies (0xD8) on posed slots [M RB_EulerEvolve 0x1d7810]
+    ("07000002.bin", "a1e372b535d0fb35 4528718 9471414 5296 4395409 88 11287 205 28 25 5"), // re-pinned 10-30: the rigid bodies (0xD8) on posed slots [M RB_EulerEvolve 0x1d7810]
     // level-05-basin-floor-4 re-pin (07000005 colliders 106 → 119): the solid hurt-plane fold's
     // 13 UNGATED 0xE4 instances join the collision set ONLY (the draw is bit-identical — the
     // vertices/indices/materials counts returned to the pre-fold pins once the no-draw gate
     // [M View_AddObjects 0x1e62d8's 0x8010] covered the non-cel fold instances; the planes are
     // collision-only [D the basin planes' glist bit 0x10]). [S port engineering] like every pin.
     // (history: re-pinned 11-01 (courtyard-lamps on the merged master): the courtyard corona's sort-list-2 copy on its own searchlight slot, pass 6 [M View_AddObjects 0x1e62d8:57-59; Game_Draw 0x1e6f50:157-176] (+28 verts, +42 indices, +1 material); the placed-corona billboard slots follow it; the two copter SPs + their script draw slots; re-pinned 10-26: the 0x3b dynamic objects ride posed slots [M View_AddObjects 0x1e62d8:33, DynamicObject_Update 0x18d3b8]; re-pinned 10-28: the searchlight heads' block-0x27 LOD meshes (OBJECT_SearchLightBroken) on their own slots [M Control_NextLOD 0x1349b0] (+1134 verts, +1 material))
-    ("07000005.bin", "d233a6b15b71329f 4429821 9266439 3618 4345532 74 11185 119 19 16 4"),
+    ("07000005.bin", "4c34c3c86b31214b 4429821 9266439 3618 4345532 74 11185 119 19 16 4"),
     // lift-indicators-09 re-pin: one draw slot per `Script_SubScriptStart` op per running SP
     // [M 0x1db050] — 0700000c's multi-SP sub chains add 6 slots (+248 vertices, +576 indices,
     // +1 attachment); 07000014's vent-lid SPs are placed SPs (unchanged), the rest have no
     // multi-SP sub chains.
-    ("0700000c.bin", "af239d92df384299 4926782 10356138 8431 4726942 97 12444 170 22 40 11"), // re-pinned 11-20: the 0x8 static cel glow (obj_turbine_volumecorona) rides a corona billboard slot [M View_DrawCelGlist 0x1e6538:61-69]
+    ("0700000c.bin", "7af3c3a998fd1355 4926782 10356138 8431 4726942 97 12444 170 22 40 11"), // re-pinned 11-20: the 0x8 static cel glow (obj_turbine_volumecorona) rides a corona billboard slot [M View_DrawCelGlist 0x1e6538:61-69]
     // script-entity-copies: one draw slot per ScriptPlayer running a script — 14's nine
     // SPs on the vent-lid script 0x06000A3B (+ its other shared scripts) add 20 attachments, +1600 vertices.
     // The keypads' LOD pair in the posed slots (Lock_Unlock 0x1b0650 / case 1 `Control_NextLOD`: three
@@ -117,8 +122,8 @@ const BASELINE: &[(&str, &str)] = &[
     // samurai-glow re-pin: the Phoenix Samurai's vent glow — Dynamo_GLOW on datums 0x1e-0x25 and
     // Pulse_GLOW on 5-0x18 (28 glow meshes) on each of the two first-person models
     // [M Player_WeaponFiring 0x1a5460:203-217] — +56 attachments, +5600 vertices, +2 materials.
-    ("07000014.bin", "f4b46bc4f0a78d89 7207069 14976597 6843 7045282 99 15016 173 41 37 30"), // re-pinned 10-26: p0-gated 0x3b instanced from load (created hidden [M 0x18dbf8:27-29])
-    ("07000001.bin", "5325b646f4eb7504 4439467 9308115 3533 4366301 77 11265 101 11 20 4"), // re-pinned 11-20: the four 0x8 Corona_test1 hall glows ride corona billboard slots [M View_DrawCelGlist 0x1e6538:61-69]
+    ("07000014.bin", "849f57a4bc6e6233 7207069 14976597 6843 7045282 99 15016 173 41 37 30"), // re-pinned 10-26: p0-gated 0x3b instanced from load (created hidden [M 0x18dbf8:27-29])
+    ("07000001.bin", "90653074a9027868 4439467 9308115 3533 4366301 77 11265 101 11 20 4"), // re-pinned 11-20: the four 0x8 Corona_test1 hall glows ride corona billboard slots [M View_DrawCelGlist 0x1e6538:61-69]
 ];
 
 #[test]
