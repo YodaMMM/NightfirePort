@@ -334,6 +334,11 @@ pub struct Walker {
     pub no_grenade_throws: bool,
     /// The first `no_grenade_throws` downgrade was logged (one line per walk, not per tap).
     grenade_downgrade_logged: bool,
+    /// OPT-IN (batch-e-repin-1129): the fight-throw ability. `throw_at` throws the carried
+    /// grenade or mine in hand at a point, along the view (the thrown round leaves along the
+    /// crosshair, as the game's does), and `detonate` fires the Remote Mine's detonator.
+    /// Both refuse while this is off. Default OFF: no walk throws unless it sets it.
+    pub fight_throws: bool,
     /// OPT-IN: in `shoot_bounded`, a walled target west of this x is never flanked: the flank's
     /// perpendicular point lands inside a pocket beside the guard's pack, where a player would
     /// not walk to reach a guard he cannot see. Bond holds instead and returns after three holds,
@@ -520,6 +525,7 @@ impl Walker {
             tap_gap: 15,
             no_grenade_throws: false,
             grenade_downgrade_logged: false,
+            fight_throws: false,
             flank_hold_x: None,
             flank_hold_z: None,
             laser_dodge: false,
@@ -1057,6 +1063,123 @@ impl Walker {
             (sim.gun.weapon, sim.gun.clip, sim.gun.spare)
         };
         w >= 2 && w <= 0x47 && c + s > 0 && !(self.no_grenade_throws && self.gun_throws())
+    }
+
+    /// Puts weapon `id` in hand and drawn: the direct select (a number key, `Input::switch_to`)
+    /// first, then the weapon wheel (the game's own cycle press, then the holster/draw), bounded
+    /// at 16 presses. False when neither reaches it.
+    #[allow(dead_code)]
+    pub fn switch_to_weapon(&mut self, id: u8, label: &str) -> bool {
+        {
+            let g = &self.scene.sim.as_ref().unwrap().gun;
+            if g.weapon == id && g.switch_state == 0 { return true; }
+        }
+        self.tick(Input { switch_to: Some(id), ..Default::default() }, false);
+        for _ in 0..120 {
+            let g = &self.scene.sim.as_ref().unwrap().gun;
+            if g.weapon == id && g.switch_state == 0 { return true; }
+            self.tick(Input::default(), false);
+        }
+        for _ in 0..16 {
+            {
+                let g = &self.scene.sim.as_ref().unwrap().gun;
+                if g.weapon == id && g.switch_state == 0 { return true; }
+            }
+            self.tick(Input { weapon_cycle: 1, ..Default::default() }, false);
+            for _ in 0..60 {
+                self.tick(Input::default(), false);
+                let g = &self.scene.sim.as_ref().unwrap().gun;
+                if g.weapon == id && g.switch_state == 0 { return true; }
+            }
+        }
+        let w = self.scene.sim.as_ref().unwrap().gun.weapon;
+        eprintln!("[walk] {label}: the wheel never reached {id:#04x} (in hand {w:#04x})");
+        false
+    }
+
+    /// The fight throw (`fight_throws`, opt-in): turn the view onto `at`, raised by `loft` (a
+    /// pitch offset in the walker's look units, the thrower's arc allowance), then one trigger
+    /// tap with the grenade or mine in hand — the round leaves along the crosshair. The aim is
+    /// bounded at `cap` ticks; then the throw animation plays out (90 ticks). True when a new
+    /// thrown round joined the world.
+    #[allow(dead_code)]
+    pub fn throw_at(&mut self, at: [f32; 3], loft: f32, cap: u32, label: &str) -> bool {
+        if !self.fight_throws { return false; }
+        if !self.gun_throws() {
+            let w = self.scene.sim.as_ref().unwrap().gun.weapon;
+            eprintln!("[walk] {label}: {w:#04x} in hand does not throw");
+            return false;
+        }
+        let n0 = self.scene.sim.as_ref().unwrap().drones.grenades.len();
+        let mut thrown = false;
+        for _ in 0..cap {
+            let (err, perr) = {
+                let sim = self.scene.sim.as_ref().unwrap();
+                let bp = sim.bond.pos;
+                let eye = [bp[0], bp[1] + sim.bond.eye - sim.bond.crouch_drop, bp[2]];
+                let err = wrap_pi((at[0] - bp[0]).atan2(at[2] - bp[2]) - sim.bond.yaw);
+                let want = ((at[1] - eye[1]) / dxz(bp, at).max(0.5)).atan() / std::f32::consts::FRAC_PI_2 + loft;
+                (err, want - sim.bond.pitch)
+            };
+            let input = Input { turn: err.clamp(-0.08, 0.08), look: perr.clamp(-0.08, 0.08), ..Default::default() };
+            if err.abs() < 0.01 && perr.abs() < 0.01 {
+                self.tick_inner(input, false, true, false);
+                thrown = true;
+                break;
+            }
+            self.tick(input, false);
+        }
+        if !thrown {
+            eprintln!("[walk] {label}: the aim never settled in {cap} ticks");
+            return false;
+        }
+        for _ in 0..90 { self.tick(Input::default(), false); }
+        let sim = self.scene.sim.as_ref().unwrap();
+        let n1 = sim.drones.grenades.len();
+        eprintln!("[walk] {label}: threw {:#04x} at {at:?} (loft {loft}); rounds in the world {n0} -> {n1}{}",
+            sim.gun.weapon, sim.drones.grenades.last().map(|g| format!(", the last at {:?}", g.pos)).unwrap_or_default());
+        n1 > n0
+    }
+
+    /// The Remote Mine's detonator in hand (`fight_throws`, opt-in): the mine 0x37 first, then
+    /// the fire-mode press, which swaps to its twin record, the detonator 0x38 (`Input::
+    /// mode_switch`, weapon_data +0x05). False when the detonator never comes up.
+    #[allow(dead_code)]
+    pub fn arm_detonator(&mut self, label: &str) -> bool {
+        if !self.fight_throws { return false; }
+        if self.scene.sim.as_ref().unwrap().gun.weapon != 0x38 && !self.switch_to_weapon(0x37, label) { return false; }
+        for _ in 0..3 {
+            {
+                let g = &self.scene.sim.as_ref().unwrap().gun;
+                if g.weapon == 0x38 && g.switch_state == 0 { return true; }
+            }
+            self.tick(Input { mode_switch: true, ..Default::default() }, false);
+            for _ in 0..90 {
+                let g = &self.scene.sim.as_ref().unwrap().gun;
+                if g.weapon == 0x38 && g.switch_state == 0 { return true; }
+                self.tick(Input::default(), false);
+            }
+        }
+        let w = self.scene.sim.as_ref().unwrap().gun.weapon;
+        eprintln!("[walk] {label}: the detonator never came up (in hand {w:#04x})");
+        false
+    }
+
+    /// The Remote Mine's detonator press (`fight_throws`, opt-in): one trigger tap with the
+    /// detonator 0x38 in hand marks every placed mine to blow the next tick [M
+    /// Player_WeaponInitBullet 0x1a4bf0's +0x68 & 0x20000 arm].
+    #[allow(dead_code)]
+    pub fn detonate(&mut self, label: &str) -> bool {
+        if !self.fight_throws { return false; }
+        let w = self.scene.sim.as_ref().unwrap().gun.weapon;
+        if w != 0x38 {
+            eprintln!("[walk] {label}: the detonator is not in hand ({w:#04x})");
+            return false;
+        }
+        self.tick_inner(Input::default(), false, true, false);
+        self.tick(Input::default(), false);
+        eprintln!("[walk] {label}: detonated");
+        true
     }
 
     /// The return-fire switch (damage_log.rs): this walker's `switch_to_armed` already cycles

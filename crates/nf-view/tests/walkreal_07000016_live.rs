@@ -910,6 +910,62 @@ fn switch_to_a_deep_firearm(w: &mut Walker, label: &str) {
     w.switch_to_armed(label); // anything armed beats the fists
 }
 
+/// The 00 Agent chaser plan's mine spot: on her measured walk in from the pit (she passes
+/// (-5.04, -164.18) at t11980 and (-6.33, -165.22) at t12000 on her way to the west blast door
+/// [L this branch's position trace]), 10.6 u from the shelter stand, outside the mine's 8.0
+/// radius [L record 0x37: radius 8, damage 100]. The detonator marks every placed mine at once
+/// [M Player_WeaponInitBullet 0x1a4bf0].
+const MINE_SPOT: [f32; 3] = [-5.5, -22.04, -164.6];
+/// The throw's arc allowance: measured, the 0.03 loft lands the pair at (-7.0, -23.0, -165.45),
+/// on her path and 7.9 u from the stand.
+const MINE_LOFT: f32 = 0.03;
+const MINE_COUNT: usize = 2;
+/// The press goes when the target stands within this of a placed mine.
+const MINE_TRIGGER: f32 = 1.0;
+
+/// Throws `MINE_COUNT` mines at `MINE_SPOT` from where Bond stands, then a firearm back in hand.
+fn place_mines(w: &mut Walker, label: &str) {
+    for k in 0..MINE_COUNT {
+        if !w.switch_to_weapon(0x37, label) { break; }
+        w.throw_at(MINE_SPOT, MINE_LOFT, 300, &format!("{label} {k}"));
+    }
+    switch_to_a_deep_firearm(w, label);
+}
+
+/// The detonator in hand, then the press when drone `di` stands within `MINE_TRIGGER` of
+/// `spot` (None: of a placed mine, the player's own `owner == usize::MAX`) while Bond is more
+/// than `clear` from it; bounded at `cap` ticks. A firearm goes back in hand after.
+fn detonate_under(w: &mut Walker, di: usize, spot: Option<[f32; 3]>, clear: f32, cap: u32, label: &str) {
+    let ok = w.arm_detonator(label);
+    let mut best = f32::MAX;
+    for _ in 0..cap {
+        let (dm, db, alive) = {
+            let sim = w.scene.sim.as_ref().unwrap();
+            let d = &sim.drones.list[di];
+            let mines: Vec<[f32; 3]> = match spot {
+                Some(p) => vec![p],
+                None => sim.drones.grenades.iter()
+                    .filter(|g| g.weapon_type == 0x37 && g.owner == usize::MAX && g.state < 2).map(|g| g.pos).collect(),
+            };
+            let dm = mines.iter().map(|m| walker::dxz(d.pos, *m)).fold(f32::MAX, f32::min);
+            let db = mines.iter().map(|m| walker::dxz(sim.bond.pos, *m)).fold(f32::MAX, f32::min);
+            (dm, db, d.present && !d.corpse && d.health > 0.0)
+        };
+        if !alive { break; }
+        best = best.min(dm);
+        if ok && dm < MINE_TRIGGER && db > clear {
+            w.detonate(label);
+            break;
+        }
+        w.tick(Input::default(), false);
+    }
+    for _ in 0..10 { w.tick(Input::default(), false); }
+    let sim = w.scene.sim.as_ref().unwrap();
+    eprintln!("[finale] {label} mines: closest {best:.2}, hp {:.1}, Bond {:.1}/{:.1}",
+        sim.drones.list[di].health, sim.drones.health.health, sim.drones.health.armour);
+    switch_to_a_deep_firearm(w, label);
+}
+
 fn walk_to_the_chaser_fight(w: &mut Walker, re_arm: bool, station_armour: bool) -> (usize, u32) {
     w.wait_enabled(3000, "the launch-centre arrival");
     w.wait(100);
@@ -1265,6 +1321,11 @@ fn walk_to_the_chaser_fight(w: &mut Walker, re_arm: bool, station_armour: bool) 
     let inside_at = w.total_ticks - t0;
     eprintln!("[finale] in the shelter +{inside_at}");
     assert!(inside_at < 1000, "Bond is in the room before its door starts to shut (+{inside_at}, the leaves move 1000..1350 [D])");
+    // THE MINE PLAN (fight_throws, the 00 Agent real-damage walk): see MINE_SPOT.
+    if w.fight_throws {
+        place_mines(w, "the chaser's mines");
+        eprintln!("[finale] mines placed +{}", w.total_ticks - t0);
+    }
     // Pulse 1. The real-damage walk sits it out PROACTIVELY (drone-block-swaps-g055-3): the
     // pit soldiers are shot on sight through the door so their drops keep their clips for the
     // finale squad (the reactive sit let them pour fire the whole phase and the drops landed
@@ -1283,6 +1344,10 @@ fn walk_to_the_chaser_fight(w: &mut Walker, re_arm: bool, station_armour: bool) 
         let sim = w.scene.sim.as_ref().unwrap();
         sim.drones.list.iter().position(|d| d.present && !d.corpse && d.skin & 0xffff == 0x1e && d.dtype == 0xf && !matches!(d.death_channel, 23..=26)).unwrap()
     };
+    if w.fight_throws {
+        detonate_under(w, chaser, Some(MINE_SPOT), 8.5, 900, "the chaser");
+        eprintln!("[finale] the chaser's mines done +{}", w.total_ticks - t0);
+    }
     // The game's FirstAttack flush [M 0x148010:100-131] writes her return state 0x56 [M :102],
     // and she works the shelter door at 2.3 m while Bond waits out the pulse — her -1.20 stars
     // every 6 ticks took the idle stand from >30 to dead inside the wait (the 2026-11-03 8715
@@ -1495,6 +1560,10 @@ fn finish_after_the_chaser(w: &mut Walker, t0: u32) {
     }
     let back_at = w.total_ticks - t0;
     eprintln!("[finale] back in the shelter +{back_at}");
+    if w.fight_throws {
+        place_mines(w, "the squad's mines");
+        eprintln!("[finale] squad mines placed +{}", w.total_ticks - t0);
+    }
     // gas-rng-draws: the old < 6310 pin (before the shut COMMAND) was the measured stream's
     // shape — the shared stream's chaser phase runs ~57 ticks longer and the walk lands at
     // +6367, mid-travel. The physical law the pin protects: Bond is inside the room before
@@ -1518,6 +1587,16 @@ fn finish_after_the_chaser(w: &mut Walker, t0: u32) {
     // The pit squad (group 7, ch 242 @7332): all four must fall for ch 0xbf.
     tick_until(w, 600, "the pit squad spawns", |s| s.drones.list.iter().any(|d| d.present && !d.corpse && matches!(d.death_channel, 23..=26)));
     let t_squad = w.scene.sim.as_ref().unwrap().drones.frame;
+    if w.fight_throws {
+        // The squad's clone (skin 0x500001e, hp 100, mode 0xD like the chaser) walks in over
+        // the mines too.
+        let clone = {
+            tick_until(w, 600, "the squad clone spawns", |s| s.drones.list.iter().any(|d| d.present && !d.corpse && d.skin & 0xffff == 0x1e && matches!(d.death_channel, 23..=26)));
+            let sim = w.scene.sim.as_ref().unwrap();
+            sim.drones.list.iter().position(|d| d.present && !d.corpse && d.skin & 0xffff == 0x1e && matches!(d.death_channel, 23..=26)).unwrap()
+        };
+        detonate_under(w, clone, None, 7.5, 1500, "the squad clone");
+    }
     // The squad's clone #12 (skin 0x500001e, hp 100) runs mode 0xD like the chaser: a head hit
     // costs her 2 x torso, not x DroneDamage_Head [M NDrone2_HitDamage 0x145558:63-65], so the
     // head taps no longer drop her (Agent: hp 86 -> 49 over two stands, then Bond died at
@@ -2843,6 +2922,10 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(difficulty: u
     // chaser's 100 hp.
     w.no_grenade_throws = true;
     w.prefer_head = true;
+    // batch-e-repin-1129: the 00 Agent chaser is mode 0xD with hp 100 (a head round is 2 x
+    // torso [M NDrone2_HitDamage 0x145558:63-65]); the bullets run out before she drops, so the
+    // real-damage walk mines her approach (MINE_SPOT).
+    if difficulty >= 3 && !w.tops_up() { w.fight_throws = true; }
     let (chaser, t0) = walk_to_the_chaser_fight(&mut w, true, true);
     // The route's return-fire fights spend bolts — the arrival SET is the chain's [M
     // 0x1a7ef8], but the gun in hand may be dry; the fight continues on the carried P2K
@@ -3330,7 +3413,14 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_agent() {
 /// UN-IGNORED (rh-16-00agent-1128): the pocket deaths (t1474 on origin/master 13531b226) were the
 /// unreachable d3 peek on this tree; the peek now stands where the body can reach (see the walk
 /// body) and the walk completes on real damage.
-#[ignore = "red since 2f8be5b53 (drops pushed out at the create); on batch E Bond dies t12600 in the west blast room: the mode-0xD chaser #9 (hp 100) loses ~1.4 per 0x1a body round and her punch at 1 u takes 46 in one hit; ~100 stop runs, body aim with 4-tick taps, head hunt off for mode 0xD and a 3.0 keep-off all die there. Next lever: a frag or mine thrown in the fight"]
+/// UN-IGNORED (batch-e-repin-1129): red since 2f8be5b53 (drops pushed out at the create) and,
+/// on batch E, dead at t12600 in the west blast room: the chaser #9 is mode 0xD (hp 100, a head
+/// round 2 x torso [M NDrone2_HitDamage 0x145558:63-65]) and loses ~1.4 per 0x1a body round
+/// while her punch at 1 u took 46 in one hit. The walk now mines her approach (MINE_SPOT, the
+/// walker's opt-in fight throws): two remote mines thrown from the shelter before the door
+/// shuts, the detonator when she stands on them (hp 100 -> -24.7, Bond outside the radius),
+/// and the same pair again before pulse 2 for the squad clone (hp 100 -> -55.0). Measured:
+/// complete, the button and MissionState 6.
 fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_00agent() {
     // Stream batch 1121 (impacts heard + the stand-reload roll + the stand idles; the ninja's
     // NinjaStand start): the pocket's close four took 72 -> 12.5 and Bond reached the blast
