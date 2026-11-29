@@ -5,6 +5,11 @@ AllyGoToGoalPosition, Civilian*, PartyGirl*, the CivilianScared talk, the protec
 fail, and the DMODE civilian inits. Every function below was read in the decompile and against its
 port arm in `crates/nf-game/src/drone.rs` / `ally.rs`.
 
+**Walk note:** the AllyLeadInit fix changes the result of `walkreal_07000002_live::walk_the_castle_all_objectives_real_health_00agent`.
+It passes on master and fails on this branch at the west-wing armour check (armour 44.6, health 34.2,
+line 1174). #463 no longer runs into AllyLead when Bond passes him, so the walk's fights play out
+differently. The walk has not been re-tuned here.
+
 **RNG note:** the Civilian fix sends 07000007's arrived mission walkers back to PartyGirl, whose
 stand-idle draws `Rand` (prop 0x47). That shifts the shared random stream on 07000007 after the
 first walker arrives (about 886 ticks after the level starts, with Bond at the start).
