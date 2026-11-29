@@ -3218,7 +3218,7 @@ impl Sim {
                     // -1, 0x28d, bullet+0xC0)` right before `Player_SetGrapplePoint` [M disasm $a0
                     // 0x12e74c]. The port has no claw bolt; the bolt dies at the point it latches.
                     self.drones.audio.play3d(GRAPPLE_LATCH_SFX, point, None);
-                    self.bond.grapple = Some(nf_game::gadget::GrappleState { point, phase: 1, pull: 0.0 });
+                    self.bond.grapple = Some(nf_game::gadget::GrappleState { point, phase: 1, pull: 0.0, mp: self.mp.is_some() });
                     self.bond.change_substate(nf_game::player::SS_GRAPPLE);
                     self.bond.vel = [0.0; 3];
                     trigger = false;
@@ -15415,7 +15415,7 @@ impl Sim {
                 {
                     let (head, dir) = (b.head(), b.look());
                     if let Some(point) = Self::claw_latch(&self.world, &self.drones.grapple_points, &self.weapons, r[slot].held, head, dir) {
-                        b.grapple = Some(nf_game::gadget::GrappleState { point, phase: 1, pull: 0.0 });
+                        b.grapple = Some(nf_game::gadget::GrappleState { point, phase: 1, pull: 0.0, mp: true }); // an online body: MPSettings+0x180 is set [M 0x192860:96-100]
                         b.change_substate(nf_game::player::SS_GRAPPLE);
                         b.vel = [0.0; 3];
                         trigger = false;

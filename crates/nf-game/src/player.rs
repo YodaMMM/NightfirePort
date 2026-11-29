@@ -829,7 +829,7 @@ impl Bond {
         }
         match self.substate {
             SS_CLIMB => self.climb_tick(world, ctx, input),
-            SS_GRAPPLE => self.grapple_tick(&input),
+            SS_GRAPPLE => self.grapple_tick(world, &input),
             SS_SWIM => self.swim_tick(world, ctx, input),
             SS_WIRE => self.wire_tick(world, ctx, input),
             SS_CREEP => self.creep_tick(world, ctx, input),
@@ -985,7 +985,7 @@ impl Bond {
     /// the hang drifts horizontally at the walk's speed, never vertically. The port eases the same
     /// lanes in `grapple_drift`, moves pos by the walk's own axis add [M the walk's application of
     /// the +0x10 quad] and holds y — the rope pin; no push rides the drift (the dead push tail).
-    fn grapple_tick(&mut self, input: &Input) {
+    fn grapple_tick(&mut self, world: &CollisionWorld, input: &Input) {
         // The grapple's own quad memset [M Player_SSGrapple 0x192860 — disasm 0x192a24-0x192a34:
         // addiu $a0=BL+0x10 / $a1=0 / $a2=0x10, jal memset (symtab 0x23653c), the delay-slot sqc2
         // copying the old quad to +0x20; only the phase-4 exit branch at 0x192a18 skips it]: the
@@ -1008,7 +1008,12 @@ impl Bond {
         if st.phase == 2 && input.fire { self.yaw += input.turn; }
         let mut pos = self.pos;
         let fire = input.fire;
-        let released = crate::gadget::grapple_tick(&mut pos, st, fire);
+        // The multiplayer reel's line of sight: `Collide_LineOfSight(obj+0x30, point, obj+0x20,
+        // player, grapple obj, 8)` [M 0x192860:85-88] — the wrapper's mask 8 | 4, scoped from the
+        // player's cel. The port's grapple meshes carry no collision, so nothing needs excluding.
+        let cel = self.cel;
+        let released = crate::gadget::grapple_tick(&mut pos, st, fire,
+            |a, b| world.line_of_sight_scoped(cel, a, b, crate::world::LOS_PROBE_8));
         if !released && st.phase == 2 {
             let ease = |v: f32, target: f32| -> f32 {
                 let nv = v + (target - v) * 0.2;
@@ -3655,7 +3660,7 @@ mod tests {
         let w = room();
         let mut b = Bond::stand_at(&w, [0.0, 0.0, 0.0], 0.0);
         b.substate = SS_GRAPPLE;
-        b.grapple = Some(crate::gadget::GrappleState { point: [0.0, 2.0, 0.0], phase: 2, pull: 0.0 });
+        b.grapple = Some(crate::gadget::GrappleState { point: [0.0, 2.0, 0.0], phase: 2, pull: 0.0, mp: false });
         let hang = Input { strafe: 1.0, forward: 1.0, fire: true, ..Default::default() };
         for _ in 0..30 { b.tick(&w, &hang); }
         assert_eq!(b.substate, SS_GRAPPLE, "the held fire keeps the hang");
@@ -3681,7 +3686,7 @@ mod tests {
         for _ in 0..10 { b.tick(&w, &Input { strafe: 1.0, ..Default::default() }); }
         assert!(b.move_local[0] != 0.0, "pre: the walk set the x lane: {:?}", b.move_local);
         b.substate = SS_GRAPPLE;
-        b.grapple = Some(crate::gadget::GrappleState { point: [0.0, 2.0, 0.0], phase: 2, pull: 0.0 });
+        b.grapple = Some(crate::gadget::GrappleState { point: [0.0, 2.0, 0.0], phase: 2, pull: 0.0, mp: false });
         let hang = Input { fire: true, ..Default::default() };
         for _ in 0..30 { b.tick(&w, &hang); }
         assert_eq!(b.substate, SS_GRAPPLE, "the held fire keeps the hang");
