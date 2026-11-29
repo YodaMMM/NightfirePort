@@ -2400,7 +2400,8 @@ fn walk_spawn_to_the_omega_sector_exit_agent() {
     // 0x156088 joined): 4000/90 left mine mi3 unexploded at the #447 fence. Lever 2000/30, the
     // Operative sister's value [L the 13-value sweep: 1000/60, 1500/45, 2000/30, 3000/60,
     // 5000/60, 6000/60, 8000/60 complete; 500/30, 2000/60, 2600/45, 4000/45, 4000/90 leave mi3].
-    walker::with_pause(2000, 30, || walk_spawn_to_the_omega_sector_exit_at(2));
+    // kerb-chop-1128 (the cylinder test, fall and spine in the game's rounding; every walk path moves): lever 1500/60 [L the lever sweep on this tree; the previous lever died].
+    walker::with_pause(1500, 60, || walk_spawn_to_the_omega_sector_exit_at(2));
 }
 
 #[test]
@@ -2412,7 +2413,8 @@ fn walk_spawn_to_the_omega_sector_exit_00agent() {
     // s/bond-hitboxes-2 (the rounds test Bond's 16 body boxes): 4000/90 wedged at the nav lane west (37.55,41.37,74.98).
     // Lever: 1000/60 [L the 2-value sweep: 1000/60 and 2000/30 complete].
     // Stream batch 1126: lever 500/30 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(500, 30, || walk_spawn_to_the_omega_sector_exit_at(3));
+    // kerb-chop-1128 (the cylinder test, fall and spine in the game's rounding; every walk path moves): lever 3000/60 [L the lever sweep on this tree; the previous lever died].
+    walker::with_pause(3000, 60, || walk_spawn_to_the_omega_sector_exit_at(3));
 }
 
 /// The range shot the merges never pinned: a mine takes a BULLET from a distance, through the

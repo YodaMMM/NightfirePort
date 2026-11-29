@@ -590,8 +590,12 @@ fn the_dead_ladder_never_grabs_at_point_blank() {
     w.scene.sim.as_mut().unwrap().bond.yaw = -std::f32::consts::FRAC_PI_2;
     {
         let sim = w.scene.sim.as_ref().unwrap();
-        assert!(sim.bond.pos[1] > 40.2 && sim.bond.pos[1] < 40.7,
-            "sister: Bond stands on the south walkway (y {:?}, the floor ≈ 40.35 [D floor tris])", sim.bond.pos[1]);
+        // The game's Bond at this placement does not rest: y alternates 39.4..40.34 frame to
+        // frame (contact frames push down, the frames between are the out-of-cel recovery) and
+        // never rises above 40.34 [L PCSX2 fresh boot of 07000015, 3 runs]. The sister checks
+        // he is on the walkway band, not a settled height.
+        assert!(sim.bond.pos[1] > 39.0 && sim.bond.pos[1] < 40.7,
+            "sister: Bond stands on the south walkway (y {:?}, the game's band 39.4..40.34 [L])", sim.bond.pos[1]);
     }
     let mut climb_ticks = 0;
     let mut min_x = f32::MAX;
