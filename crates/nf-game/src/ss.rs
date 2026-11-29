@@ -72,6 +72,11 @@ pub struct Ss {
     /// `Control_BuildWorldSph` 0x133070:33-44 poses it through the object matrix into obj+0x80,
     /// the point the use pick's candidate test measures from [M Collide_PickObj 0x1eae80:219-228].
     pub centre: V3,
+    /// ext+0x2A = param 7 (`level_tag+0x48` [M SS_Create 0x1a9c58:48-50]) — the water-plane flag:
+    /// non-zero → every `SS_Update` writes the object's world-sphere centre y (obj+0x84) into its
+    /// cel's water surface `cel+0x90` [M SS_Update 0x1a9948:134-136]. The one disc SS with it is
+    /// 07000046's #54, the `WaterLevel` plane (ch 0x26, 2 keys y −14.82 → −9.06 over 300 ticks) [D census].
+    pub water: bool,
 }
 
 impl Ss {
@@ -103,6 +108,13 @@ pub struct SsList {
     /// The 0x40 operate arm's `Sound_Play3D(96.0, -1.0, -1.0, sample, obj+0x80, …)` [M 0x1a9948:86-89]
     /// — (sample, position) emitted once per armed->playing transition, drained by the Drones tick.
     pub pending_sounds: Vec<(u16, V3)>,
+    /// This tick's `cel+0x90` writes of the water-plane SSs (`Ss::water`) as (world-sphere centre,
+    /// surface y), refilled by every `tick`. The game writes obj+0x84 — the world sphere as the
+    /// LAST control pass built it, before this tick's `KeyFrame_Interp` re-pose is folded in
+    /// [M SS_Update 0x1a9948:134-136 reads obj+0x84; Control_BuildWorldSph 0x133070 rebuilds it
+    /// after the update] — so the write is taken before the pose. The Sim applies them to the
+    /// cel holding the centre (the object's obj+0x20 room link, `build_LinkToRoom` at create).
+    pub water_levels: Vec<(V3, f32)>,
 }
 
 impl SsList {
@@ -144,9 +156,10 @@ impl SsList {
                 sound: match param(4) { 0 => 0xffff, v => v as u16 },
                 radius: obj_radius,
                 centre,
+                water: param(7) != 0,
             });
         }
-        SsList { list, pending_sounds: Vec::new() }
+        SsList { list, pending_sounds: Vec::new(), water_levels: Vec::new() }
     }
 
     /// `SS_Update` 0x1a9948 — the playhead is **state-driven**, not channel-seeked [M, the
@@ -184,7 +197,15 @@ impl SsList {
     /// 0700000c's `ventmesh-front` #138 (6 keys, rate 50 [D]) reaches its last key in 50 ticks
     /// (fix-0c-hatch; the old 1/rate model was five times slow).
     pub fn tick(&mut self, ch: &mut Channels, contacts: &[u8], frame: u32) {
+        self.water_levels.clear();
         for (i, s) in self.list.iter_mut().enumerate() {
+            // The water write [M 0x1a9948:134-136] sits at the shared tail every path reaches
+            // (`ext+0x2A != 0 && obj+0x20 != 0`), whatever the state; it reads obj+0x84, the
+            // sphere from before this tick's pose (see `water_levels`).
+            if s.water {
+                let (c, _) = s.world_sphere();
+                self.water_levels.push((c, c[1]));
+            }
             if s.keys.len() < 2 { continue; }
             let last = (s.keys.len() - 1) as u16;
             let step = last as f32 / s.rate as f32;
@@ -272,7 +293,7 @@ mod tests {
     fn looping() -> Ss {
         let k = |x: f32| Key { pos: [x, 0.0, 0.0], quat: [0.0, 0.0, 0.0, 1.0] };
         Ss { placement: 0, channel: 0, keys: vec![k(0.0), k(1.0), k(2.0)], rate: 4, spline: false, state: 8, mask: 0,
-            t: 0.0, matrix: IDENT, hash: 0, rest: 0.0, wrap_flag: 0, sound: 0xffff, radius: 0.0, centre: [0.0; 3] }
+            t: 0.0, matrix: IDENT, hash: 0, rest: 0.0, wrap_flag: 0, sound: 0xffff, radius: 0.0, centre: [0.0; 3], water: false }
     }
 
     /// `SS_Update` 0x1a9948's state-8 loop wraps on `(float)last < t` [M disasm 0x1a9aa4-0x1a9ac4,
@@ -281,7 +302,7 @@ mod tests {
     /// 2.5 (int 2, no wrap), posing the clamped end key a second time each lap.
     #[test]
     fn state8_loop_wraps_past_last_key_by_float_compare() {
-        let mut l = SsList { list: vec![looping()], pending_sounds: Vec::new() };
+        let mut l = SsList { list: vec![looping()], pending_sounds: Vec::new(), water_levels: Vec::new() };
         let mut ch = Channels::default();
         let mut xs = Vec::new();
         for f in 0..12 { l.tick(&mut ch, &[0], f); xs.push(l.list[0].matrix[3][0]); }

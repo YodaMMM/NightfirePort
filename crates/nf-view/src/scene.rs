@@ -3351,7 +3351,7 @@ impl Sim {
                 }
                 caps
             };
-            let ctx = nf_game::player::LadderCtx { ladders: &self.ladders, wires: &self.wires, wire_anims: Some(&self.wire_anims), water, sink, creepwalls: &self.creepwalls, straddle: &straddle_cells, bot_capsules: &bot_capsules, ground_bots, frame: self.drones.frame };
+            let ctx = nf_game::player::LadderCtx { ladders: &self.ladders, wires: &self.wires, wire_anims: Some(&self.wire_anims), water, sink, creepwalls: &self.creepwalls, straddle: &straddle_cells, bot_capsules: &bot_capsules, ground_bots, frame: self.drones.frame, mp: self.drones.mp_master != 0 };
             // The third-icon context [M ThirdIcon_Update 0x196e80 + Player_CollisionHandler 0x1949a8:22]:
             // the tick starts with +0x95F = 0xFF (none), then every ENABLED icon (its param-1 channel on,
             // or param 1 == 0 = always [M ThirdIcon_Create 0x197070:27-32]) whose straddle-cel set holds
@@ -6107,6 +6107,13 @@ impl Sim {
         // the renderer) — instead of the bullet-ray stand-in.
         self.drones.tick_with_cel_graph(&d, &player, Some(&self.cel_graph));
         self.bind_spawn_bodies();
+        // The water-plane SimpleScripts [M SS_Update 0x1a9948:134-136]: `cel+0x90 = obj+0x84`
+        // for the cel the SS links to — 07000046's `WaterLevel` plane makes its room a water cel whose
+        // surface follows the plane (the player's next tick reads it like any 0xC023 surface).
+        for i in 0..self.drones.sss.water_levels.len() {
+            let (c, y) = self.drones.sss.water_levels[i];
+            if let Some(r) = find_cel(&self.cels, c) { self.cels[r].water = y; }
+        }
         // mp-site-damage-offline: the local pipeline's site contacts land the game's way — the
         // frame's blasts first (the case-0x35 direct `MP_ApplyDamage` per blast [M 0x17c518:187]),
         // then the frame's bullet sum as ONE store (the game's `SP_GetHitDamage` chain read
@@ -15427,6 +15434,7 @@ impl Sim {
                 bot_capsules: &[], // the remotes are bodies, not bots — no actor-actor push.
                 ground_bots: 0,
                 frame: self.drones.frame,
+                mp: self.drones.mp_master != 0,
             };
             b.tick_ctx(&self.world, &ctx, &input);
             // mp-remote-fx: the body's jump launch / head bump sounds play at the flush; the

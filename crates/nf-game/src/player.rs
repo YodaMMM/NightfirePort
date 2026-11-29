@@ -223,10 +223,15 @@ pub struct LadderCtx<'a> {
     /// `Player_MonitorAir` 0x191a70 lands the drown hit on `GameState+0x34 % (FRAME_RATE·0.5) == 0`
     /// [M 0x191a70:135-143], a phase of this counter, not a count of Bond's own low-air ticks.
     pub frame: u32,
+    /// The MP master flag `MPSettings+0x180` (the Sim's `Drones::mp_master != 0`). In a match
+    /// `Player_InWater` 0x195e50 never enters the swim substate [M :20-23 — the MP arm jumps
+    /// past `ChangeSubState(3)` to the `substate == 3` return], so a match player wades: the
+    /// walk keeps running and `Player_Collision`'s root-under-the-surface skip holds him up.
+    pub mp: bool,
 }
 
 impl Default for LadderCtx<'_> {
-    fn default() -> Self { LadderCtx { ladders: &[], wires: &[], wire_anims: None, water: None, sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0, frame: 0 } }
+    fn default() -> Self { LadderCtx { ladders: &[], wires: &[], wire_anims: None, water: None, sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0, frame: 0, mp: false } }
 }
 
 /// The current substate's pick arm — the HITTEST the game builds for `Player_Collision` 0x194df0's
@@ -1835,6 +1840,9 @@ impl Bond {
     fn enter_water(&mut self, ctx: &LadderCtx) -> bool {
         let Some(w) = ctx.water else { return false };
         if self.pos[1] - 0.3 >= w { return false; }
+        // The MP arm [M 0x195e50:17-20]: `if (MPSettings+0x180 != 0) goto return substate == 3`
+        // — no swim entry in a match; the walk runs on (the caller's `substate == 3` is false).
+        if ctx.mp { return self.substate == SS_SWIM; }
         if self.substate != SS_SWIM {
             self.change_substate(SS_SWIM);
             self.jump = 0;        // +0x94C = 0 [M]
@@ -2159,7 +2167,15 @@ impl Bond {
         // The water path skips `WldGravity` entirely [M 0x194df0 default case]. The vertical velocity
         // integration is also the swim tail's job alone (it clamps first) — skip it here when swimming.
         // The settle's release tick skips the gate entirely: the held velocity integrates as it stands.
-        if settle_release {
+        // The water skip [M Player_Collision 0x194df0:99-149, the default substate arm]: with a cel
+        // and the root UNDER `cel+0x90` (`!(surface <= pos.y)`) the arm jumps straight to the
+        // capsule set-up (LAB_00195070) — no `WldGravity`, no ground zeroing, no ±45 clamp and no
+        // `pos += vel·REC_FRAME_RATE`; the velocity is kept as it stands. The swim reaches it
+        // from substate 3; the walk only in a match, where `Player_InWater` never swims (the
+        // SP walk swims first: its entry test `pos.y − 0.3 < surface` is the wider one).
+        let wading = !swimming && !zero_g && !settle_release && !settle_held
+            && ctx.water.is_some_and(|w| self.pos[1] < w);
+        if settle_release || wading {
         } else if settle_held {
             // The settle added this tick's gravity above; the grounded arm's zeroing stays held
             // off — the accumulating velocity IS the observable ([L ee_start root 1.0891]).
@@ -2176,8 +2192,9 @@ impl Bond {
         } else if self.jump != 1 {
             self.vel = [0.0; 3];
         }
-        self.vel[1] = self.vel[1].clamp(-45.0, 45.0);
-        if settle_release {
+        if !wading { self.vel[1] = self.vel[1].clamp(-45.0, 45.0); }
+        if wading {
+        } else if settle_release {
             // The ONE integration of the held velocity, in the game's op order (the VU mul then the
             // add [M 0x194df0:189-197]) — the shape the ee_start root reproduces bit-exactly. The
             // x/z velocities are zero through the hold.
@@ -3223,7 +3240,7 @@ mod tests {
     fn the_ladder_grab_gate_excludes_only_climb_and_grapple() {
         let world = CollisionWorld::from_triangles(Vec::new());
         let lad = Ladder::simple([10.0, 3.0, 20.0], 2.0, 0.0);
-        let ctx = LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: Some(2.0), sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0, frame: 0 };
+        let ctx = LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: Some(2.0), sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0, frame: 0, mp: false };
         // SWIM grabs: one tick in the water context attaches (pre-fix it stayed SS_SWIM).
         let mut b = Bond::new([10.0, 3.0, 20.5], lad.yaw + std::f32::consts::PI);
         b.substate = SS_SWIM;
@@ -3292,7 +3309,7 @@ mod tests {
         let grab = |straddle: &[usize]| {
             let mut b = Bond::new([10.0, 3.0, 20.5], lad.yaw + std::f32::consts::PI);
             b.substate = SS_SWIM;
-            b.tick_ctx(&world, &LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: Some(2.0), sink: false, creepwalls: &[], straddle, bot_capsules: &[], ground_bots: 0, frame: 0 }, &Input { forward: 1.0, ..Default::default() });
+            b.tick_ctx(&world, &LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: Some(2.0), sink: false, creepwalls: &[], straddle, bot_capsules: &[], ground_bots: 0, frame: 0, mp: false }, &Input { forward: 1.0, ..Default::default() });
             b.substate
         };
         // The ladder's cel NOT in the straddle set: no grab (the pick never admitted it).
@@ -3305,7 +3322,7 @@ mod tests {
         unlinked.cell = None;
         let mut b2 = Bond::new([10.0, 3.0, 20.5], unlinked.yaw + std::f32::consts::PI);
         b2.substate = SS_SWIM;
-        b2.tick_ctx(&world, &LadderCtx { ladders: &[unlinked], wires: &[], wire_anims: None, water: Some(2.0), sink: false, creepwalls: &[], straddle: &[3], bot_capsules: &[], ground_bots: 0, frame: 0 }, &Input { forward: 1.0, ..Default::default() });
+        b2.tick_ctx(&world, &LadderCtx { ladders: &[unlinked], wires: &[], wire_anims: None, water: Some(2.0), sink: false, creepwalls: &[], straddle: &[3], bot_capsules: &[], ground_bots: 0, frame: 0, mp: false }, &Input { forward: 1.0, ..Default::default() });
         assert_eq!(b2.substate, SS_SWIM, "an unlinked ladder (cell None) must not grab while scoping is active");
         // The empty set scopes nothing (no cel graph): the grab goes through.
         assert_eq!(grab(&[]), SS_CLIMB, "the no-graph path must keep the unscoped pick");
@@ -3319,7 +3336,7 @@ mod tests {
     #[test]
     fn swim_moves_along_the_look_direction_and_the_surface_clamps() {
         let world = CollisionWorld::from_triangles(Vec::new());
-        let ctx = LadderCtx { ladders: &[], wires: &[], wire_anims: None, water: Some(3.0), sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0, frame: 0 };
+        let ctx = LadderCtx { ladders: &[], wires: &[], wire_anims: None, water: Some(3.0), sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0, frame: 0, mp: false };
         let mut b = Bond::new([0.0, 2.7, 0.0], 0.0); // below surface − 0.3? 2.7 < 2.7 is false — at the ceiling
         b.substate = SS_SWIM;
         // Look down-ish (pitch −0.5: dir = (0, −sin π/4, cos π/4)), swim forward: the position must
@@ -3340,6 +3357,33 @@ mod tests {
         let y_at = b.pos[1];
         for _ in 0..30 { b.tick_ctx(&world, &ctx, &Input { jump: true, crouch: true, ..Default::default() }); }
         assert!((b.pos[1] - y_at).abs() < 1e-3, "crouch/jump moved the swimmer (y {} -> {})", y_at, b.pos[1]);
+    }
+
+    /// audit-water: a match player never swims [M Player_InWater 0x195e50:17-20 — with
+    /// `MPSettings+0x180` set the arm skips `ChangeSubState(3)`], and while his root is under the
+    /// surface the walk takes no gravity and no velocity integration [M Player_Collision
+    /// 0x194df0:99-149 — the default substate arm jumps past `WldGravity` and the `pos += vel`
+    /// to LAB_00195070 when `!(cel+0x90 <= pos.y)`]. Dropped into deep water (no floor) he stops
+    /// within a tick of the root crossing the surface and stays there; the same drop in single
+    /// player enters the swim substate.
+    #[test]
+    fn a_match_player_wades_instead_of_swimming() {
+        let world = CollisionWorld::from_triangles(Vec::new());
+        let surface = 3.0;
+        let ctx = |mp| LadderCtx { water: Some(surface), mp, ..Default::default() };
+        let mut b = Bond::new([0.0, surface + 0.5, 0.0], 0.0); // root above the swim line (pos − 0.3 ≥ surface)
+        for _ in 0..120 { b.tick_ctx(&world, &ctx(true), &Input::default()); }
+        assert_eq!(b.substate, SS_WALK, "a match player entered the swim substate");
+        assert!(b.pos[1] < surface && b.pos[1] > surface - 0.2,
+            "the fall must stop just under the surface (one tick's drop), not sink: y {}", b.pos[1]);
+        let y = b.pos[1];
+        for _ in 0..60 { b.tick_ctx(&world, &ctx(true), &Input { forward: 1.0, ..Default::default() }); }
+        assert_eq!(b.pos[1], y, "the root under the surface takes no gravity");
+        assert!(b.pos[2] > 0.5, "the walk still moves him");
+        // The single-player control: the same drop swims.
+        let mut sp = Bond::new([0.0, surface + 0.5, 0.0], 0.0);
+        for _ in 0..120 { sp.tick_ctx(&world, &ctx(false), &Input::default()); }
+        assert_eq!(sp.substate, SS_SWIM, "single player swims");
     }
 
     /// swim-height-02: the hittest capsule arms follow the switch's own table [M
@@ -3379,7 +3423,7 @@ mod tests {
     fn climb_look_turns_within_the_ladder_window_and_pitch_is_free() {
         let world = CollisionWorld::from_triangles(Vec::new());
         let lad = Ladder::simple([10.0, 3.0, 20.0], 2.0, 0.0);
-        let ctx = LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: None, sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0, frame: 0 };
+        let ctx = LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: None, sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0, frame: 0, mp: false };
         let mut b = Bond::new([10.0, 3.0, 20.0 + 0.5], lad.yaw + std::f32::consts::PI);
         b.substate = SS_CLIMB;
         b.ladder = Some(0);
@@ -3530,7 +3574,7 @@ mod tests {
         // The ladder: crouched grab, then the climb's exit to the walk.
         let world = CollisionWorld::from_triangles(Vec::new());
         let lad = Ladder::simple([10.0, 3.0, 20.0], 2.0, 0.0);
-        let ctx = LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: None, sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0, frame: 0 };
+        let ctx = LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: None, sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0, frame: 0, mp: false };
         let mut c = Bond::new([10.0, 3.0, 20.5], lad.yaw + std::f32::consts::PI);
         c.crouched = true;
         c.cc = CROUCH_ROOT_HEIGHT;
