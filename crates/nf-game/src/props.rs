@@ -181,6 +181,52 @@ pub struct Props {
     /// mission status live. Cleared-on-read, so a set without a reader is lost (no such path:
     /// every smash caller checks).
     pub stat_hit: bool,
+    /// The destroyables a SCRIPT made (`Script_CreateEntity` 0x1d8968's obj_type-0xE1 arm), one
+    /// per live entity object (see [`ScriptDestroy`]).
+    pub script_destroy: Vec<ScriptDestroy>,
+}
+
+/// A destroyable a script made: `Script_CreateEntity` 0x1d8968's obj_type-0xE1 arm calls
+/// `Destroy_Create(0x2d6200, 0x2d6200, 0x349948, glist, 0)` [M 0x1d8968:112-117] with the entity's
+/// own parameters (`Script_EntityStart` 0x1d8d78 copies them to `0x349948+0x2C`), so the object is
+/// the placement class (0x21) with the same tag layout: +0x12 = p0 (death channel), +0x10 = p1
+/// (the external-kill channel), +0x16 = p2 (the blast type), +0x08 = p5 · 0.01 [M 0x12c318:34-52].
+/// The script poses it (`Script_Interp` keys the stream object), so its world sphere rides the
+/// entity matrix. `Destroy_Update` 0x12c4f8:30-35 smashes it once the kill channel is on, and
+/// `Destroy_Smash` 0x12bb60 sets off the type script's blast at obj+0x80 [M :58-76].
+///
+/// 0700001b's solar panels, missile disarms and the station's final blasts all run through it:
+/// sub-scripts 0x06000960 (DESTROY_BoxSmall, kill ch 0x49, type 3), 0x0600096e
+/// (DESTROY_BoxMissile, kill 0x4a, type 4) and 0x06000971 (DESTROY_BoxSatellite, kill 0x4b, type 3)
+/// each create the entity at t0 and raise its kill channel at t2 [D]. Not modelled: the bullet and
+/// blast contacts (no shipped script destroy glist carries collision data, and every one has
+/// p5 = 0xa, a 0.1 blast with no damage [D]), and the p0 death channel's countdown (p6 is stale
+/// scratch for the six-parameter entities, `Script_EntityStart` writes only the entity's own
+/// count [M 0x1d8d78:68-75]; every shipped script destroy has p0 = 0 [D]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptDestroy {
+    /// The script object index (`nis::Objects::list`).
+    pub obj: usize,
+    pub hash: u32,
+    pub params: Vec<u32>,
+    /// tag+0x12, p0: the death channel.
+    pub channel: u16,
+    /// tag+0x10, p1: the external-kill channel; cleared when it fires [M 0x12c4f8:32].
+    pub kill_channel: u16,
+    /// tag+0x16, p2: the blast type byte.
+    pub kind: u8,
+    /// tag+0x08, p5 · 0.01.
+    pub blast_radius: f32,
+    /// tag+0x17, `Destroy_Smash`'s one-shot latch [M 0x12bb60:17-20].
+    pub latched: bool,
+}
+
+impl ScriptDestroy {
+    pub fn new(obj: usize, hash: u32, params: &[u32]) -> ScriptDestroy {
+        let g = |k: usize| params.get(k).copied().unwrap_or(0);
+        ScriptDestroy { obj, hash, params: params.to_vec(), channel: g(0) as u16, kill_channel: g(1) as u16,
+            kind: g(2) as u8, blast_radius: g(5) as f32 * 0.01, latched: false }
+    }
 }
 
 /// One placement's target object's bounds placed by the placement transform (the game's contact
@@ -506,6 +552,42 @@ impl Props {
     /// reads +0x68]). The walk order is the control walk's newest-first object order [M
     /// 0x1336f8:54-68, the order drone.rs' dispatch sorts by], so one cascade link propagates
     /// per tick. Returns the same blast tuples as `bullet_hit`.
+    /// The script destroyables' tick: `live` holds every live script entity of obj_type 0xE1 as
+    /// (object index, glist hash, params, world sphere centre, world sphere radius). A leaf whose
+    /// object is gone or re-pointed is dropped (`Script_KillStream` deletes the object); a new
+    /// object gets a fresh leaf. Then `Destroy_Update` 0x12c4f8's kill arm, newest object first
+    /// (the control walk's order [M 0x1336f8:54-68]): an ON kill channel clears the word and
+    /// smashes [M :30-35]. The smash [M 0x12bb60]: the latch; p0 = 0 → the class byte only (:33);
+    /// p0 ≠ 0 → `switch_channels[p0] = 1` (:40); a non-zero type sets off the type script at
+    /// obj+0x80, scaled by obj+0x8C × (4 / 2 / 3) [M :58-76] — the same `Smash` the placed leaves
+    /// return. The smashed glist is the entity glist's +0x40, which `Destroy_Create` takes with a
+    /// 0 fallback here [M 0x1d8968:115 passes 0] — 0 on the glists read [L ee_snapshot.bin, the
+    /// `smashed_hash` note], so the entity keeps drawing its glist until its stream ends.
+    pub fn script_destroy_tick(&mut self, live: &[(usize, u32, Vec<u32>, V3, f32)], ch: &mut Channels, frame: u32) -> Vec<Smash> {
+        self.script_destroy.retain(|l| live.iter().any(|(o, h, p, _, _)| *o == l.obj && *h == l.hash && *p == l.params));
+        for (o, h, p, _, _) in live {
+            if !self.script_destroy.iter().any(|l| l.obj == *o) {
+                self.script_destroy.push(ScriptDestroy::new(*o, *h, p));
+            }
+        }
+        let mut order: Vec<usize> = (0..self.script_destroy.len()).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(self.script_destroy[i].obj));
+        let mut smashes = Vec::new();
+        for i in order {
+            let l = &mut self.script_destroy[i];
+            if l.latched || l.kill_channel == 0 || !ch.on(l.kill_channel as u32) { continue; }
+            l.kill_channel = 0;
+            l.latched = true;
+            if l.channel != 0 { ch.set(l.channel as u32, 1, frame); }
+            if l.kind == 0 { continue; }
+            let Some(&(_, _, _, c, r)) = live.iter().find(|x| x.0 == l.obj) else { continue };
+            let mult = match l.kind { 1 => 4.0f32, 2 => 2.0, _ => 3.0 };
+            let damage = if l.blast_radius < 0.5 { 0.0 } else { l.kind as i8 as f32 * 10.0 };
+            smashes.push(Smash { pos: c, radius: l.blast_radius, damage, kind: l.kind, scale: r * mult });
+        }
+        smashes
+    }
+
     pub fn channel_kills(&mut self, ch: &mut Channels, frame: u32) -> Vec<Smash> {
         let mut smashes = Vec::new();
         for i in (0..self.destroy.len()).rev() {
@@ -539,6 +621,7 @@ mod tests {
             kind: 1, blast_radius: 100.0, kill_channel: 0, mask: 0xffef, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown: 0, latched: false }],
             gunimps: Vec::new(),
             stat_hit: false,
+            script_destroy: Vec::new(),
         }
     }
 
@@ -777,5 +860,33 @@ mod tests {
         assert!(p.destroy[1].dead && !p.stat_hit, "the unnamed sibling's smash sets nothing [M 0x12bc3c-40's miss]");
         p.smash(0, &mut ch, 2);
         assert!(p.destroy[0].dead && p.stat_hit, "the named leaf's smash sets the scratch [M 0x12bc44-48's match]");
+    }
+
+    #[test]
+    fn a_script_destroy_smashes_on_its_kill_channel() {
+        // 0x06000960's DESTROY_BoxSmall entity [D 0700001b]: params [0, 0x49, 3, 0, 0, 0xa] —
+        // death ch 0, kill ch 0x49, type 3, p5 0xa. `Destroy_Update` 0x12c4f8:30-35 smashes it
+        // once ch 0x49 is on; `Destroy_Smash` 0x12bb60:58-76 sets off 0x6000052 at obj+0x80 at
+        // scale obj+0x8C × 3, damage 0 (radius 0.1 < 0.5 [M 0x17cbd0:60-61]).
+        let mut p = Props::default();
+        let mut ch = Channels::default();
+        let live = vec![(7usize, 0x0200_098au32, vec![0, 0x49, 3, 0, 0, 0xa], [1.0, 2.0, 3.0], 0.25f32)];
+        assert!(p.script_destroy_tick(&live, &mut ch, 1).is_empty(), "no smash while the kill channel is off");
+        assert_eq!(p.script_destroy.len(), 1, "the live entity has a leaf");
+        ch.set(0x49, 1, 2);
+        let s = p.script_destroy_tick(&live, &mut ch, 3);
+        assert_eq!(s.len(), 1, "the kill channel smashes it [M 0x12c4f8:30-35]");
+        assert_eq!(s[0].pos, [1.0, 2.0, 3.0]);
+        assert_eq!(s[0].scale, 0.75);
+        assert_eq!(s[0].damage, 0.0);
+        assert_eq!(s[0].script(), 0x0600_0052);
+        assert!(p.script_destroy_tick(&live, &mut ch, 4).is_empty(), "one smash: the word clears [M 0x12c4f8:32]");
+        // A type-0 leaf (the missile scripts' RotatingLightCone, [0, k, 0, 10000, 0x20, 0xa, 0])
+        // smashes without a blast [M 0x12bb60:LAB_0012bc50].
+        let live0 = vec![(9usize, 0x0200_0affu32, vec![0, 1, 0, 0x2710, 0x20, 0xa, 0], [0.0; 3], 1.6f32)];
+        ch.set(1, 1, 5);
+        assert!(p.script_destroy_tick(&live0, &mut ch, 6).is_empty());
+        assert_eq!(p.script_destroy.len(), 1, "the gone entity's leaf is dropped");
+        assert!(p.script_destroy[0].latched);
     }
 }

@@ -22789,6 +22789,26 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         // [D the census; M 0x1363c8:88-107] — so the sabotage sequence ends at the door unlock.
         // The blast rides the same queue the bullet-path smash uses (Destroy_Smash 0x12bb60's
         // Explode_Create, `props::Smash`).
+        // The script-made destroyables (`Script_CreateEntity` 0x1d8968's 0xE1 arm →
+        // `Destroy_Create`, `props::ScriptDestroy`): the same `Destroy_Update` kill arm, on the
+        // live entity's world sphere (`Control_BuildWorldSph` 0x133070: the glist sphere through
+        // the object matrix, radius × the matrix scale). Their blast has no owner either.
+        let live: Vec<(usize, u32, Vec<u32>, V3, f32)> = self.scripts.objects.list.iter().enumerate()
+            .filter_map(|(o, x)| match x {
+                Some(crate::nis::Obj::Entity { hash, kind: 0xe1, params, matrix, .. }) => {
+                    let (c, r) = crate::nis::World::glist_sphere(d, *hash).unwrap_or(([0.0; 3], 0.1));
+                    let centre = [
+                        matrix[0][0] * c[0] + matrix[1][0] * c[1] + matrix[2][0] * c[2] + matrix[3][0],
+                        matrix[0][1] * c[0] + matrix[1][1] * c[1] + matrix[2][1] * c[2] + matrix[3][1],
+                        matrix[0][2] * c[0] + matrix[1][2] * c[1] + matrix[2][2] * c[2] + matrix[3][2]];
+                    let norm = |k: usize| (matrix[k][0] * matrix[k][0] + matrix[k][1] * matrix[k][1] + matrix[k][2] * matrix[k][2]).sqrt();
+                    Some((o, *hash, params.clone(), centre, r * (norm(0) + norm(1) + norm(2)) / 3.0))
+                }
+                _ => None,
+            }).collect();
+        for s in self.props.script_destroy_tick(&live, &mut self.channels, frame) {
+            self.pending_blasts.push((s.pos, s.radius, s.damage, usize::MAX - 1, 0, s.script(), s.scale, 0));
+        }
         for s in self.props.channel_kills(&mut self.channels, frame) {
             // explode-debris-spawn: kind 0 — the same Destroy_Smash call as the bullet path [M 0x12bcf8].
             // The channel kill has no owner: `Destroy_Update` calls `Destroy_Smash(obj, 0, 0)` [M

@@ -103,7 +103,12 @@ scaled rect + hash, killed by `Script_KillStream` case 3), **light** (op 0x18/0x
 Txt_BindLabel(label), 0, time)` 0x1db2b8; the raw label drains `Drones::script_msgs` → the HUD's message queue
 bound through the level's Lang table). Every command is op + args + 1 trailing byte (`Script_Run` 0x1d8548:120)
 — `nf_formats::nis`' decode lens for 0x13/0x14/0x18/0x1b/0x1e were fixed to 6/16/5/8/8 and typed (`Cmd::Fade/
-Sprite/Light/Text`). Not yet: `SP_Hit` bullet / object flags (07000007's urn, mask 2), AI volumes and pickups
+Sprite/Light/Text`). **Script-made destroyables** (`Script_CreateEntity` 0x1d8968's obj_type-0xE1 arm →
+`Destroy_Create` 0x12c318 with the entity's own params): `props::ScriptDestroy`, one leaf per live entity; the
+`Destroy_Update` 0x12c4f8 kill-channel arm smashes it and `Destroy_Smash` 0x12bb60 sets off the type script at the
+entity's world sphere (0700001b's DESTROY_BoxSmall / BoxMissile / BoxSatellite blasts, sub-scripts 0x06000960 /
+0x0600096e / 0x06000971 [D]; `script_destroy_1b_live`). Their bullet / blast contacts are not modelled (no shipped
+one carries collision, all have a 0.1 blast radius [D]). Not yet: `SP_Hit` bullet / object flags (07000007's urn, mask 2), AI volumes and pickups
 made by scripts, cut-scene skipping's view-side fade arm, `Corona_2`-class generic entity glist drawing.
 
 **The loadable cut-scene packs are ported (fix-cutscenes)** [M]: `SP_LoadScript`'s `isLoadable` arm
