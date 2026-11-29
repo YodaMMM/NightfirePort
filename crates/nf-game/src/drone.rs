@@ -8555,6 +8555,9 @@ impl Drone {
                 }
             }
             (PLAY_SCRIPT, msg::ALARM) => {
+                // Not reached by the alarm broadcast: `Drone_SM_RouteMsg` 0x172128's receiver-0
+                // walk skips state 3 [M :107-142, `Drones::broadcast_reaches`]; the arm is the
+                // game's case for a directly addressed 0x1e.
                 // 0x15ba68 case 0x1e → `DroneVision_EnemyAlerts` 0x177c18 case 0x1e: the
                 // friendly/civilian modes 9 and 0x12 return 0 [M 0x177c18:113-117] — the scripted
                 // escort (dtype 10/0xb/0xd/0xe below full alertness remaps to 9, or 0x12 for the
@@ -14975,6 +14978,13 @@ fn comms_scan(drones: impl Iterator<Item = CommsDrone>) -> (bool, bool) {
 }
 
 impl Drones {
+    /// `Drone_SM_RouteMsg` 0x172128's broadcast walk (a message with receiver 0): every drone of
+    /// the list EXCEPT those whose state is WaitSwitch 1, PlayScript 3, HostageDead 0xf, Dead
+    /// 0x47 or Fade 0x48 [M 0x172128:107-142; the MP-slot arm :178-199 also skips 0x49].
+    pub fn broadcast_reaches(state: u8) -> bool {
+        !matches!(state, state::WAIT_SWITCH | state::PLAY_SCRIPT | state::HOSTAGE_DEAD | state::DEAD | state::FADE)
+    }
+
     pub fn new(mut list: Vec<Drone>, rng: Rng) -> Drones {
         // (`Drone_LevelReset` 0x13a5a8 — from `ResetMap_GameInit` 0x1d5080 [M caller grep] —
         // zeroes NPCGlobals (0x1D10 bytes incl. the target registry), sets `NPCGlobals = 1`, the
@@ -21950,7 +21960,14 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         if self.channels.on(0x96) && self.last_alarm.is_none_or(|t| frame > t + 30) && (d.level != 0x0700_0014 || !self.alarm_sent) {
             self.alarm_sent = true;
             self.last_alarm = Some(frame);
-            for dr in self.list.iter_mut().filter(|x| x.present && x.enabled) { dr.send(d, &mut self.rng, frame, msg::ALARM); }
+            // `Drone_Message(0, 0x1e, 0, 0)` [M 0x139520:258] → `Drone_SM_BroadcastMsg` 0x175aa8
+            // (receiver 0, no delay) → `Drone_SM_RouteMsg` 0x172128's broadcast walk, which skips
+            // every drone whose state (+0x10c) is WaitSwitch 1, PlayScript 3, HostageDead 0xf,
+            // Dead 0x47 or Fade 0x48 [M 0x172128:107-142]: a guard playing a script keeps playing
+            // it through the alarm and takes the next 30-frame rebroadcast once the script ends.
+            for dr in self.list.iter_mut().filter(|x| x.present && x.enabled && Self::broadcast_reaches(x.state)) {
+                dr.send(d, &mut self.rng, frame, msg::ALARM);
+            }
         }
         // The scream/shout broadcasts queued by the punch/scare paths this tick
         // (`Drone_SM_BroadcastMsg` 0x145e28:56 — the alert source's position rides the alert; the
