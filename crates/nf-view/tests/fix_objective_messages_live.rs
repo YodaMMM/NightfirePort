@@ -112,7 +112,9 @@ fn direct_07000007_opens_with_its_own_objective() {
         }
     }
     eprintln!("[obj-msg] direct 07000007 banners: {seen:?}");
-    assert_eq!(seen.first(), Some(&rendezvous), "07000007 opens with its own objective (enable 0x47 from the start scripts)");
+    // The line is wider than the box, so it queues as two nodes, one per wrapped line
+    // (`Text_AddMsg` 0x1b0c30 [M :190-290]): they rejoin into the objective's text.
+    assert_eq!(seen.iter().take(2).cloned().collect::<Vec<_>>().join(" "), rendezvous, "07000007 opens with its own objective (enable 0x47 from the start scripts)");
     // Sister: the earlier parts' texts never show.
     assert!(!seen.contains(&breach) && !seen.contains(&inside), "05's/06's objectives must not re-announce, got {seen:?}");
     assert!(seen.iter().all(|t| !t.contains("Fail:")), "no Fail-prefixed banner in the announce set");

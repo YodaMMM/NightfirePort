@@ -88,7 +88,9 @@ fn outside_a_cutscene_the_banner_shows_and_sounds_at_once() {
     let Some((t2, id2)) = sfx.iter().copied().find(|(_, id)| *id == 0x1d5) else {
         panic!("469 must play once the steady phase begins, sfx {sfx:?}");
     };
-    assert!((55..=65).contains(&t2.saturating_sub(t1)), "469 follows 1532 by ~60 ticks, got +{}", t2 - t1);
+    // "Rendezvous..." wraps into two nodes (`Text_AddMsg` 0x1b0c30 [M :190-290]); the first lives
+    // 251 ticks, so its flash window (`time + 60 > 300` [M 0x19c310:206]) is 11 ticks long.
+    assert!((8..=12).contains(&t2.saturating_sub(t1)), "469 follows 1532 once the first line's 11-tick flash ends, got +{}", t2 - t1);
     assert_eq!(sfx.iter().filter(|(_, id)| *id == 0x5fc).count(), 1, "exactly one announce in the window");
     eprintln!("[banner] sister: queued {queued_at}, opened {opened_at}, 1532@{t1}, 469@{t2}");
 }

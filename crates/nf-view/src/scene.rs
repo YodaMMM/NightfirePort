@@ -977,6 +977,34 @@ pub struct Msg {
     pub image: u32,
 }
 
+/// The type-2 (objective) nodes `Text_AddMsg` 0x1b0c30 queues for one post: the text wraps at
+/// TextMsgFormats[2]'s 480 [D 0x2bf108 entry 2] one `Font_WordWrapString` 0x1ef178 line at a time,
+/// and each line becomes its OWN node [M 0x1b0c30:190-290]. A line keeps the space it broke on
+/// (`addu s2,s3,s5` past the space, disasm 0x1ef364), so the lines partition the string, and each
+/// node's life is `(short)(int)(life · (line_len / total_len) + 0.5)`, floored at 60 for every type
+/// but 4/5 (`movn` over 0x3c, disasm 0x1b1024-0x1b106c). One line: the life unchanged. Returns
+/// (the line without its trailing space, its life).
+pub fn objective_parts(text: &str, font: &nf_formats::hud::Font, life: f32) -> Vec<(String, f32)> {
+    let lines = crate::menu::font_word_wrap(text, font, 480.0);
+    if lines.len() <= 1 { return vec![(text.to_string(), life)]; }
+    let chars: Vec<char> = text.chars().collect();
+    let total = chars.len() as f32;
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut pos = 0usize;
+    for l in &lines {
+        let lc: Vec<char> = l.chars().collect();
+        let at = (pos..=chars.len().saturating_sub(lc.len())).find(|&i| chars[i..i + lc.len()] == lc[..]).unwrap_or(pos);
+        starts.push(at);
+        pos = at + lc.len();
+    }
+    lines.iter().enumerate().map(|(i, l)| {
+        let end = starts.get(i + 1).copied().unwrap_or(chars.len());
+        let n = end.saturating_sub(if i == 0 { 0 } else { starts[i] }) as f32;
+        let t = ((life * (n / total) + 0.5) as i32) as i16 as f32;
+        (l.clone(), t.max(60.0))
+    }).collect()
+}
+
 impl Msg {
     pub fn new(text: String, time: f32) -> Msg {
         Msg { text, time, status: 0, failed: false, life: time, opened: false, second: false, label: 0, script: false,
@@ -996,6 +1024,10 @@ pub const GOGGLE_NIGHT_SPRITE0_H: u16 = 64;
 /// The HUD state the port keeps in Sim (the game keeps it in BLData / the TXTMSG list / pane structs).
 #[derive(Clone, Debug, Default)]
 pub struct HudState {
+    /// The HUD message font (font 2, `HudTables::font`), set at the scene build: `Text_AddMsg`
+    /// 0x1b0c30 wraps every post with `Font_WordWrapString` 0x1ef178 BEFORE it queues it, one node
+    /// per wrapped line, so the queue side needs the glyph widths (`objective_parts`).
+    pub msg_font: Option<nf_formats::hud::Font>,
     /// The subtitle queues, head first: `[0]` type 4 (`Text_Update` 0x1b1510, a script camera's
     /// line), `[1]` type 5 (`Text_Update2Line` 0x1b09f0, the two-line form play uses — `Text_AddMsg`
     /// 0x1b0c30:81-88 turns a type-4 add into 5 outside a script camera). `Game_Run` 0x1c9790:17-25
@@ -6700,11 +6732,19 @@ impl Sim {
                     let status = if complete { 0x0200_0053 } else { 0x0200_0051 };
                     // (fix-objective-messages: `Text_AddMsg` 0x1b0c30 also wraps the stored string
                     // with `Font_WordWrapString` at TextMsgFormats[2]'s 480 [L 0x2bf108+0x14] and
-                    // scales the life by the wrapped/orig length [M 0x1b0c30's +0x18 store]. The
-                    // port wraps at draw time — the font lives in the scene's HudTables, which the
-                    // Sim-side drain doesn't hold; the life scaling is not ported, see the report.)
-                    self.hud.objective_msgs.push_back(Msg { text, time: ticks as f32, status, failed, life: ticks as f32, opened: false, second: false, label, script: false,
-                        sfx1: false, image: 0 }); // objectives-0b-start: the label rides the Msg (the port's provenance for the game-label pins, `Text_AddMsg` 0x1b0c30 stores the bound string's id)
+                    // scales the life by the wrapped/orig length [M 0x1b0c30's +0x18 store];
+                    // `objective_parts` below does both for this queue.)
+                    // `Text_AddMsg` queues one node per wrapped line, each with its share of the
+                    // life (`objective_parts`), so each line opens the pane on its own (case 2) —
+                    // its own label flash window and chimes.
+                    let parts = match self.hud.msg_font.as_ref() {
+                        Some(font) => objective_parts(&text, font, ticks as f32),
+                        None => vec![(text, ticks as f32)],
+                    };
+                    for (text, t) in parts {
+                        self.hud.objective_msgs.push_back(Msg { text, time: t, status, failed, life: t, opened: false, second: false, label, script: false,
+                            sfx1: false, image: 0 }); // objectives-0b-start: the label rides the Msg (the port's provenance for the game-label pins, `Text_AddMsg` 0x1b0c30 stores the bound string's id)
+                    }
                 }
                 nf_game::mission::Event::FailLabel(l) => {
                     self.hud.fail_label = l;
@@ -6833,19 +6873,27 @@ impl Sim {
             if !m.opened {
                 // Case 2: the open — bind the header, schedule the pair, no sound yet [M 0x19c310:126-176].
                 m.opened = true;
-            } else if !m.sfx1 && m.time + 60.0 > m.life {
-                // Case 3's flash branch: PlayMe1st once (1532 new / 468 complete) [M 0x19c310:219-229].
-                m.sfx1 = true;
-                let id = if m.status == 0x0200_0053 { 468 } else { 1532 };
-                self.drones.audio.play(id); // 2-D [M 0x19c310:221]
-            }
-            if m.sfx1 && !m.second && m.status != 0x0200_0053 && m.time <= m.life - 60.0 {
-                // The steady branch: PlayMe2nd (469) once [M 0x19c310:232-235] — only after the
-                // 1st fired (the game's Triggered2 arm sits in the steady branch, which the flash
-                // branch's ScriptCam hold can delay the 1st past; the timer freeze keeps the
-                // ordering 1532 then 469 exactly as the pane plays them).
-                m.second = true;
-                self.drones.audio.play(469); // 2-D [M 0x19c310:233]
+            } else {
+                // Case 3 picks its branch on LITERAL windows, not the node's own life: the flash
+                // branch while `time + 60 > 300` (a new notice) / `> 180` (a complete one)
+                // [M 0x19c310:206-207] — the same test `hud::objective_rows` draws by. A Fail
+                // notice (life 180, a "new" label) or a short wrapped line never reaches the flash
+                // window, so it opens straight into the steady branch: 469 alone, no 1532.
+                let complete = m.status == 0x0200_0053;
+                let flash = m.time + 60.0 > if complete { 180.0 } else { 300.0 };
+                if flash && !m.sfx1 {
+                    // PlayMe1st once (1532 new / 468 complete) [M 0x19c310:219-229].
+                    m.sfx1 = true;
+                    self.drones.audio.play(if complete { 468 } else { 1532 }); // 2-D [M 0x19c310:221]
+                }
+                if !flash && !m.second && !complete {
+                    // The steady branch: PlayMe2nd (469) once [M 0x19c310:232-235]; a complete
+                    // notice presets Triggered2 so it never plays [M :153-157]. The 1st cannot be
+                    // skipped here: the port's pane timer freezes with the HUD gate (the game's
+                    // ScriptCam hold) so a flash window is always lived through.
+                    m.second = true;
+                    self.drones.audio.play(469); // 2-D [M 0x19c310:233]
+                }
             }
         }
     }
@@ -11536,6 +11584,7 @@ pub fn build(level: &Level, cels_only: bool, skeletons: &HashMap<u8, Skeleton>, 
         // (`Drones::keypad_page_drawn`, the game's BL+0x94a = 0 while it stands [M 0x1ae3d8 case 3]).
         let mut sim = sim;
         if let Some(s) = sim.as_mut() {
+            s.hud.msg_font = hud.as_ref().map(|h| h.font.clone());
             let has = |t: u32| hud_textures.iter().any(|(h, _)| *h == t);
             s.drones.keypad_page_drawn = hud.is_some() && has(crate::fe_pages::ATLAS_BUTTONS) && has(crate::fe_pages::KEYPAD_GLYPHS_TEX);
         }
