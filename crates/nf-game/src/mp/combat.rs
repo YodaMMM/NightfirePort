@@ -763,14 +763,15 @@ impl MpCombat {
     /// passed the tick count as `Upgrade_Weapon`'s game-complete byte, so every weapon-10 take
     /// landed on record 0xC, and the handgun table sent the P99 (6) to the P2K record (2) — the
     /// match path runs no `Upgrade_Weapon` at all.
-    pub fn gate_take(&mut self, slot: usize, p: &crate::pickup::Pickup, wd: &WeaponData, armour: &mut f32, dual: bool) {
+    /// `pro_spawn`: Professional Mode's spawn base (`Inventory::take_pro`, [M 0x18e650:167-205]).
+    pub fn gate_take(&mut self, slot: usize, p: &crate::pickup::Pickup, wd: &WeaponData, armour: &mut f32, dual: bool, pro_spawn: Option<u16>) {
         let Some(g) = self.gates.get_mut(slot) else { return };
         // The take covers the weapon (raw and the match remap): the lazy seed must not
         // double-grant it later.
         let up = g.inv.take_id(p.weapon, Some(dual), 0);
         g.set_seen_bit(p.weapon as usize);
         g.set_seen_bit(up as usize);
-        let _ = g.inv.take_ex(wd, p, true, armour, 0, Some(dual));
+        let _ = g.inv.take_pro(wd, p, true, armour, 0, Some(dual), pro_spawn);
     }
 
     /// One gate tick for a human slot, in `step_net_combat`'s slot order before any shot is

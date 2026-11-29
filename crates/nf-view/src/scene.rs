@@ -8862,6 +8862,33 @@ impl Scene {
     Some(p2)
 }
 
+    /// [`Scene::placed_pickup_from_placement`] plus `Pickup_CreateFromSet` 0x18f1b0's second create:
+    /// a set placement whose table entry is the AR also makes the launcher's kind-1 pile beside it
+    /// (`Pickup::create_from_set_pile`, [M :49-62]), right after the AR in creation order. Both the
+    /// draw build and the sim build go through this one list, so slot k pairs on both sides.
+    fn placed_pickups_from_placement(
+    level: &Level,
+    p: &nf_formats::placement::Placement,
+    main_map: usize,
+    mp_row: Option<&[u16; 5]>,
+    weapons: &nf_formats::weapon::WeaponData,
+    level_id: u32,
+    models: &std::collections::HashMap<u32, nf_game::pickup::Model>,
+    has_gold_medal: bool,
+) -> Vec<nf_game::pickup::Pickup> {
+    let Some(first) = Self::placed_pickup_from_placement(level, p, main_map, mp_row, weapons, level_id, models, has_gold_medal) else { return Vec::new() };
+    let type_ = p.params.iter().find(|(i, _)| *i == 0).map(|(_, v)| *v).unwrap_or(0) as u16;
+    let row = mp_row.unwrap_or(&nf_game::pickup::PICKUP_MATRIX_ROW0);
+    let mut out = vec![first];
+    if (7..=11).contains(&type_) {
+        if let Some(mut pile) = nf_game::pickup::Pickup::create_from_set_pile(p.translation, p.rotation, type_, row, weapons, models) {
+            if mp_row.is_some() { pile.spin = true; } // every MP pickup spins [M 0x18dda0:138-144]
+            out.push(pile);
+        }
+    }
+    out
+}
+
     /// `skeletons`: every skeleton on the disc by id; `sequences`: the level's animation archive, grouped by skeleton.
     /// `mp`: the MP match settings on an MP load (`--mp`/net) — the body slots the scene parks
     /// (mp-character-data); `None` on every campaign load (no bodies).
@@ -9005,7 +9032,7 @@ pub fn build(level: &Level, cels_only: bool, skeletons: &HashMap<u8, Skeleton>, 
             let mp_row = mp.map(nf_game::mp::equip::weapon_row);
             let placed_pickups: Vec<nf_game::pickup::Pickup> = level.maps[mm].placements.iter()
                 .filter(|p| p.flags & 0xff == 0xf0)
-                .filter_map(|p| Self::placed_pickup_from_placement(level, p, mm, mp_row.as_ref(), &placed_weapons, drones.map(|d| d.level_id).unwrap_or(0), &hoist_models, drones.map_or(false, |d| d.has_gold_medal(d.level_id))))
+                .flat_map(|p| Self::placed_pickups_from_placement(level, p, mm, mp_row.as_ref(), &placed_weapons, drones.map(|d| d.level_id).unwrap_or(0), &hoist_models, drones.map_or(false, |d| d.has_gold_medal(d.level_id))))
                 .collect();
             // fix-safe08: the scripts' obj_type-0xF0 Entity spawns reserve slots after the placed
             // pickups, in the SAME order the sim build appends them (the draw slot k must equal the
@@ -11397,7 +11424,7 @@ pub fn build(level: &Level, cels_only: bool, skeletons: &HashMap<u8, Skeleton>, 
             // pickups[k] pair the draw slots and model the match's weapons.
             let placed_pickups: Vec<nf_game::pickup::Pickup> = level.maps[m].placements.iter()
                 .filter(|p| p.flags & 0xff == 0xf0)
-                .filter_map(|p| Self::placed_pickup_from_placement(level, p, m, mp_row.as_ref(), &weapons, d.level_id, &pickup_models, d.has_gold_medal(d.level_id)))
+                .flat_map(|p| Self::placed_pickups_from_placement(level, p, m, mp_row.as_ref(), &weapons, d.level_id, &pickup_models, d.has_gold_medal(d.level_id)))
                 .collect();
             let (reserved, sim_slots) = script_pickup_reservations(level, &weapons, &pickup_models, d.level_id, d.has_gold_medal(d.level_id));
             let placed_len = placed_pickups.len();
@@ -15616,7 +15643,7 @@ impl Sim {
                 if let Some(pk) = self.drones.pickups.get(k).cloned() {
                     let mut armour_scratch = self.mp_armour[slot];
                     let dual = self.mp.as_ref().is_some_and(|m| m.settings.dual_wield(slot));
-                    self.mp_combat.gate_take(slot, &pk, &self.weapons, &mut armour_scratch, dual);
+                    self.mp_combat.gate_take(slot, &pk, &self.weapons, &mut armour_scratch, dual, self.drones.mp_pro_spawn);
                 }
             }
         }
