@@ -65,7 +65,7 @@ fn round_trip_through_the_real_input_path() {
     fe2.opts = opts;
     assert_eq!(fe2.opts.get(&0x1000_011b), Some(&0), "the saved edit came back");
     assert_eq!(fe2.opts.get(&0x1000_011a), Some(&1), "a row the file didn't edit keeps its default");
-    assert_eq!(fe2.opts.get(&0x1000_0135), Some(&80), "the AV music slider keeps its default");
+    assert_eq!(fe2.opts.get(&0x1000_0135), Some(&70), "the AV music slider keeps its default");
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn a_changed_value_really_changes_the_file() {
     let s = Scratch::new("sister");
     settings::save_opts(&s.path(), &fe.opts).unwrap();
     let before = std::fs::read_to_string(s.path()).unwrap();
-    fe.opts.insert(0x1000_0135, 30); // the music slider, default 80
+    fe.opts.insert(0x1000_0135, 30); // the music slider, default 70
     settings::save_opts(&s.path(), &fe.opts).unwrap();
     let after = std::fs::read_to_string(s.path()).unwrap();
     assert_ne!(before, after, "the file must change with the value");

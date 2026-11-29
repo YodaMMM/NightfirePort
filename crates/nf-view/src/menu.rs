@@ -1340,6 +1340,9 @@ pub struct SecretEntry {
     pub pending_submit: bool,
 }
 
+/// One press of a volume slider: the game's scroll index moves by 1 and the page applies
+/// index·5 [M Scroll_Update 0x221b20:186-208; P_CNAVOPTIONS_Handler 0x214818:72-75].
+pub const SLIDER_STEP: i32 = 5;
 /// One option row of the codename option pages: the row control, its label, its y (640 space), the value items
 /// (label id — 0 for a literal — the literal, the value), and its kind.
 pub struct OptRow { pub ctrl: u32, pub label: u32, pub y: f32, pub items: &'static [(u32, &'static str, i32)], pub kind: OptKind }
@@ -1480,9 +1483,13 @@ pub fn opt_desc(ctrl: u32, value: i32) -> Option<u32> {
     OPT_DESC.iter().find(|r| r.0 == ctrl && (r.1 == value || r.1 == i32::MIN)).map(|r| r.2)
 }
 /// The default option values — the PCSX2 Default profile's (2026-10-15 captures m32/m38/m40) [L].
+/// The fresh profile's values. The music slider boots at 70 like the game's: both shipped
+/// codename templates carry music 0x46 / sfx 0x64 [D def_codename 0x2e1b18 +0x10/+0x14, both
+/// records], `Menu_MapDefaultCodename` 0x1f7fa8:73-74 applies them through SFXMusicSetVolume /
+/// SFXSetVolume, and the AV page's own Defaults row writes slider 0xe = 70 [M 0x214818:97].
 pub fn default_opts() -> std::collections::HashMap<u32, i32> {
     [(0x1000_011a, 1), (0x1000_011b, 1), (0x1000_0124, 1), (0x1000_0125, 1), (0x1000_0126, 0), (0x1000_01cb, 1), (0x1000_0226, 2),
-     (0x1000_023b, 0), (0x1000_0128, 1), (0x1000_011c, 0), (0x1000_0129, 0), (0x1000_0135, 80), (0x1000_0134, 100), (0x1000_0136, 0),
+     (0x1000_023b, 0), (0x1000_0128, 1), (0x1000_011c, 0), (0x1000_0129, 0), (0x1000_0135, 70), (0x1000_0134, 100), (0x1000_0136, 0),
      (0x1000_019a, 0), (0x1000_0198, 1), (0x1000_0223, 0),
      // cn-controls-page: the Controls page's two rows — Input_Init's fresh-boot values [M
      // 0x17edd8:8-27: the style byte +0xE = 0, the inversion bit +0x0 = 0 (the memset)].
@@ -4235,8 +4242,10 @@ impl FrontEnd {
     /// The current value of an option row.
     pub fn opt_value(&self, ctrl: u32) -> i32 { self.opts.get(&ctrl).copied().unwrap_or(0) }
 
-    /// Steps a List row to its next (or previous) item, or moves a slider by 10 within 0..=100 [M the list
-    /// controls' f2 3 cycle; the sliders' d3 0x64 range].
+    /// Steps a List row to its next (or previous) item, or moves a slider by 5 within 0..=100 [M the list
+    /// controls' f2 3 cycle; the volume sliders are scrolls ranged 0..0x14 (`Scroll_SendMessage` 0x221810
+    /// msg 0x27 from P_CNAVOPTIONS_Handler 0x214818:25/28, no wrap via msg 0x69) that `Scroll_Update`
+    /// 0x221b20:186-208 moves by 1 per press, and the page applies index·5 (0x214818:72-75) — 21 steps of 5].
     /// The game's single-select ◀▶ option row is the M_RADIO widget, class 9: `Radio_Init`
     /// (0x21f8e0) builds it from the page def, `Radio_SendMessage` (0x21fa50) pumps it
     /// (0x10 add option, 0x1d/0x1e/0x49 select+notify), `Radio_GetIndex` (0x220130) /
@@ -4250,7 +4259,7 @@ impl FrontEnd {
     pub fn opt_step(&mut self, row: &OptRow, dir: i32) {
         let v = self.opt_value(row.ctrl);
         let nv = match row.kind {
-            OptKind::Slider => (v + 10 * dir).clamp(0, 100),
+            OptKind::Slider => (v + SLIDER_STEP * dir).clamp(0, 100),
             OptKind::List if !row.items.is_empty() => {
                 let i = row.items.iter().position(|it| it.2 == v).unwrap_or(0) as i32;
                 let n = row.items.len() as i32;
@@ -6042,8 +6051,7 @@ impl FrontEnd {
                                 // The game's own reset list [M 0x214818:97-110]: music slider 0xe →
                                 // volume 70, sfx 0x14 → 100, subtitles per LanguageToLoad (NTSC-U's
                                 // language 0 → Off), split 0, speaker 1, widescreen 0, and
-                                // psiRestoreScreenPos. (Not default_opts — the Default profile's
-                                // music 80 is a different thing.)
+                                // psiRestoreScreenPos. (default_opts holds the same 70/100.)
                                 self.opts.insert(0x1000_0135, 70);
                                 self.opts.insert(0x1000_0134, 100);
                                 self.opts.insert(0x1000_0136, 0);

@@ -167,7 +167,7 @@ fn legal_values(row: &OptRow) -> Option<Vec<i32>> {
 
 /// The value the row would take: List — the nearest legal item value (ties → the lower
 /// value, so ON_OFF lands on a legal side either way); Slider — clamped 0..=100 like
-/// `opt_step`'s `(v + 10*dir).clamp(0, 100)`. The distance math widens to i64: the file's
+/// `opt_step`'s `(v + SLIDER_STEP*dir).clamp(0, 100)`. The distance math widens to i64: the file's
 /// value is user-controlled and `i32::MIN`'s `.abs()` would overflow (a debug panic).
 fn clamp_to_row(row: &OptRow, v: i32) -> Option<i32> {
     let legal = legal_values(row)?;

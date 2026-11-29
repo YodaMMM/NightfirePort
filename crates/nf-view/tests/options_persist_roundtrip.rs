@@ -150,8 +150,8 @@ fn sweep_page(mut fe: &mut FrontEnd) {
         let before = fe.opt_value(row.ctrl);
         assert!(act(fe, Action::Left));
         if row.kind == OptKind::Slider {
-            // Two steps: one Left from the music default (80) would land exactly on the
-            // driver's own boot volume (70) — the roundtrip must not pass on that accident.
+            // Two steps, so the slider leaves the driver's own boot volume (70) by more than
+            // one step — the roundtrip must not pass on a value the driver already holds.
             assert!(act(fe, Action::Left));
         }
         assert_ne!(
