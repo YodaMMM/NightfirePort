@@ -46,4 +46,8 @@ AmbushWait UPDATE (uses `seen`, correct).
 - `-p nf-game --test ai_live --test attack_mode_c4_live --test vision_bit_census --test astronaut_guards_live`: all pass.
   `astronaut_guards_live::astronaut_hit_and_death_variants_fire` returns early (no initially present
   astronaut in the fixture), so it pinned nothing; its stale `impact_resume` assert was removed.
-- nf-view binaries: see the branch report message.
+- nf-view (movies): door_guards_locked_door_07000014_live 6/6, drake_fight_live 3/3,
+  walkreal_07000011_live 4/4, walkreal_07000014_live 9/9 (1 ignored) pass.
+- walkreal_0700001b_live: RED with this branch (16 pass, 3 fail: `walk_arrival_to_drakes_defeat_on_real_health`
+  and its `_agent` / `_00agent` copies, "console 1 latched by the real shot" at :1994); the same
+  binary is 19/19 on the parent commit. Stream shift from the astronaut hit change; not re-tuned.
