@@ -58,3 +58,29 @@ fn the_zip_line_rides_down_the_slope_at_the_games_speed_through_the_three_plates
     assert!(sim.bond.grounded, "Bond lands: {:?}", sim.bond.pos);
     assert!((sim.bond.pos[0] - low[0]).abs() < 1.5, "he drops at the low end: {:?}", sim.bond.pos);
 }
+
+/// audit-movement-1129: the zip line posts no music event. `Player_Wire` 0x197658 calls
+/// `Music_Event(0xD, 1)` every tick on a hand-over-hand wire [M jal 0x1de328 @0x1976b4], but
+/// `Player_Zipline` 0x197f50 has no call to 0x1de328 at all [M its 648 bytes scanned] — it only
+/// sets and clears the wire's switch channel. On 07000008 the CastleD updater jumps section 6 on
+/// e[13], so the port's old shared wire arm changed the music on the ride.
+#[test]
+fn the_zip_line_ride_posts_no_music_event() {
+    let Some(iso) = iso() else { eprintln!("NF_ISO not set, skipping"); return };
+    let mut scene = nf_view::load(&iso, "07000008.bin", false).expect("load");
+    let sim = scene.sim.as_mut().unwrap();
+    sim.bond = nf_game::player::Bond::stand_at(&sim.world, [133.4, 49.5, -101.2], 1.57);
+    for _ in 0..120 { sim.step_bond(Input::default(), false, false, false); }
+    sim.step_bond(Input { jump: true, ..Default::default() }, false, false, false);
+    assert_eq!(sim.bond.substate, SS_ZIPLINE, "the jump grabs the zip line");
+    let ch = sim.wires.first().unwrap().channel;
+    let req0 = sim.drones.music.last_request;
+    for t in 0..60 {
+        sim.step_bond(Input::default(), false, false, false);
+        assert_eq!(sim.bond.substate, SS_ZIPLINE);
+        assert_eq!(sim.drones.music.events[0xd], 0, "tick {t}: no Music_Event(0xD) on the zip line");
+        assert_ne!(sim.drones.music.last_request, 6, "tick {t}: the ride must not request CastleD section 6");
+        if ch != 0 { assert!(sim.drones.channels.on(ch as u32), "the ride holds the wire's channel"); }
+    }
+    assert_eq!(sim.drones.music.last_request, req0, "the zip line ride leaves the music request alone");
+}

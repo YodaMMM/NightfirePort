@@ -3579,7 +3579,13 @@ impl Sim {
             let on_creep = self.bond.substate == nf_game::player::SS_CREEP;
             self.creeping = on_wire || on_creep;
             if on_wire {
-                self.drones.music.event(0xd, 1);
+                // `Music_Event(0xD, 1)` is the hand-over-hand wire's alone: `Player_Wire` calls it
+                // [M jal 0x1de328 @0x1976b4], `Player_Zipline` 0x197f50 never does [M no jal to
+                // 0x1de328 in its 648 bytes] — it only sets and clears the wire's channel. The
+                // zip line must not move the music (07000008's CastleD jumps section 6 on e[13]).
+                if self.bond.substate == nf_game::player::SS_WIRE {
+                    self.drones.music.event(0xd, 1);
+                }
                 if let Some(ch) = self.bond.wire.and_then(|wi| self.wires.get(wi)).map(|w| w.channel).filter(|c| *c != 0) {
                     self.drones.channels.set(ch as u32, 1, self.drones.frame);
                     self.wire_channel = ch;

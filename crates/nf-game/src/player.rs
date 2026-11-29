@@ -1938,7 +1938,10 @@ impl Bond {
         // `Player_Move`: aim mode zeroes forward (and the pad's turn action, which the caller leaves out of `turn`:
         // with a mouse the view turns past the aim box's edge, D-002).
         let (fwd, turn) = if input.aiming { (0.0, input.turn) } else { (input.forward.clamp(-1.0, 1.0), input.turn) };
-        let strafe = input.strafe.clamp(-1.0, 1.0);
+        // `Player_Move` 0x191dd0: `if (BL+0x942 == 7 && BL+0x951 != 0) strafe = 0` — after a
+        // crawl exit (saved substate 7, the 0x78-tick regrab hold) the strafe action is dead
+        // until the hold runs out [M 0x191dd0:69-71].
+        let strafe = if self.saved_sub == SS_CREEP as u16 && self.regrab != 0 { 0.0 } else { input.strafe.clamp(-1.0, 1.0) };
         let target_f = if fwd > 0.0 { 0.1 * fwd * fwd + 0.005 } else if fwd < 0.0 { -0.075 * fwd * fwd - 0.005 } else { 0.0 };
         let target_s = 0.075 * strafe;
         let axis = |last: f32, target: f32| -> f32 {
@@ -3579,6 +3582,30 @@ mod tests {
         // Sister: stopping takes ~11 ticks, not one.
         for _ in 0..5 { b.tick(&w, &Input::default()); }
         assert!(b.local[0] != 0.0);
+    }
+
+    /// audit-movement-1129: after a crawl exit (saved substate 7 with the 0x78-tick regrab hold
+    /// running) `Player_Move` zeroes the strafe action [M 0x191dd0:69-71 `BL+0x942 == 7 &&
+    /// BL+0x951 != 0`]; forward still walks, and the strafe comes back once the hold runs out.
+    /// Sister: the same hold after a ladder dismount (saved substate 1) leaves the strafe alone.
+    #[test]
+    fn a_crawl_exit_holds_the_strafe_until_the_regrab_hold_ends() {
+        let w = room();
+        let left = Input { strafe: 1.0, forward: 1.0, ..Default::default() };
+        let mut b = Bond::stand_at(&w, [-5.0, 0.0, -10.0], 0.0);
+        b.saved_sub = SS_CREEP as u16;
+        b.regrab = 0x78;
+        let x0 = b.pos[0];
+        for _ in 0..60 { b.tick(&w, &left); }
+        assert_eq!(b.pos[0], x0, "no strafe inside the crawl-exit hold: {:?}", b.pos);
+        assert!(b.pos[2] > -10.0 + 3.0, "forward still walks: {:?}", b.pos);
+        for _ in 0..120 { b.tick(&w, &left); }
+        assert!(b.pos[0] > x0 + 1.0, "the strafe returns after the hold: {:?}", b.pos);
+        let mut c = Bond::stand_at(&w, [-5.0, 0.0, -10.0], 0.0);
+        c.saved_sub = SS_CLIMB as u16;
+        c.regrab = 60;
+        for _ in 0..30 { c.tick(&w, &left); }
+        assert!(c.pos[0] > x0 + 0.5, "a ladder dismount's hold keeps the strafe: {:?}", c.pos);
     }
 
     /// The accuracy moving term's quad (onfoot-moving-accuracy): the walk lanes the game stores
