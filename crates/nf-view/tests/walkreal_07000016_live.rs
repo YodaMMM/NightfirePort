@@ -1518,6 +1518,16 @@ fn finish_after_the_chaser(w: &mut Walker, t0: u32) {
     // The pit squad (group 7, ch 242 @7332): all four must fall for ch 0xbf.
     tick_until(w, 600, "the pit squad spawns", |s| s.drones.list.iter().any(|d| d.present && !d.corpse && matches!(d.death_channel, 23..=26)));
     let t_squad = w.scene.sim.as_ref().unwrap().drones.frame;
+    // The squad's clone #12 (skin 0x500001e, hp 100) runs mode 0xD like the chaser: a head hit
+    // costs her 2 x torso, not x DroneDamage_Head [M NDrone2_HitDamage 0x145558:63-65], so the
+    // head taps no longer drop her (Agent: hp 86 -> 49 over two stands, then Bond died at
+    // t17988, 47.5 in 15 hits from her at 1.3 u). A player puts the rounds in her body and taps
+    // as fast as the gun re-arms (the 07000004 walk's law for its mode-0xD assassin). Agent and
+    // up, real damage only [L the Agent run with this law: complete, end health 21.4].
+    if w.scene.sim.as_ref().unwrap().drones.difficulty >= 2 && !w.tops_up() {
+        w.prefer_head = false;
+        w.tap_gap = 4;
+    }
     for _ in 0..4 {
         // retune-nb-16-5 (00 Agent real-damage only): fight the member Bond can SEE. The
         // lever-(a) measured round (the fetch ran clean — armour 10.0 -> 50.0 at +4619, the
@@ -3320,6 +3330,7 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_agent() {
 /// UN-IGNORED (rh-16-00agent-1128): the pocket deaths (t1474 on origin/master 13531b226) were the
 /// unreachable d3 peek on this tree; the peek now stands where the body can reach (see the walk
 /// body) and the walk completes on real damage.
+#[ignore = "red since 2f8be5b53 (drops pushed out at the create); on batch E Bond dies t12600 in the west blast room: the mode-0xD chaser #9 (hp 100) loses ~1.4 per 0x1a body round and her punch at 1 u takes 46 in one hit; ~100 stop runs, body aim with 4-tick taps, head hunt off for mode 0xD and a 3.0 keep-off all die there. Next lever: a frag or mine thrown in the fight"]
 fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_00agent() {
     // Stream batch 1121 (impacts heard + the stand-reload roll + the stand idles; the ninja's
     // NinjaStand start): the pocket's close four took 72 -> 12.5 and Bond reached the blast

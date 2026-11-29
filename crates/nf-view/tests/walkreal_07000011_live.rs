@@ -935,7 +935,11 @@ fn walk_spawn_to_the_lower_floor_load_point_real_damage_00agent() {
     walker::set_post_intro_wait(90);
     // Stream batch 1126: lever 1/90 [L the lever sweep on the joined tree; no stop dies t603].
     // Sight scope fix 1126: lever 100/30 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(100, 30, || walker::with_real_damage_head_hunting(||
+    // Pickup push-out at the drop create (2f8be5b53): 100/30 alone died t8255 at (23.11, 23.80,
+    // -0.55) to #36 / #20 on the stairwell. Plus a 60-tick stop at tick 300 [L the 90-run sweep
+    // on batch E: 100/30 + 300/30, 300/60, 300/90 complete; also 2000/60, 6000/30, 7000/30-90,
+    // 7500/30; every single-stop replacement dies].
+    walker::with_pauses(&[(100, 30), (300, 60)], || walker::with_real_damage_head_hunting(||
         walker::with_real_damage_unseen_fights(||
             walker::with_real_damage(||
                 walk_spawn_to_the_lower_floor_load_point_at(3)))))
