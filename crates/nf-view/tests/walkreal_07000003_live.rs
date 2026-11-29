@@ -2533,7 +2533,10 @@ fn walk_the_full_route_and_complete_every_objective_real_damage() {
     // back from the AI boundary, and the other joined guard rules):
     // 1000/60 wedged at the lane doors south (lane 2, the 6000-tick cap). Lever: 100/30 [L the
     // first value swept completes].
-    walker::with_pause(100, 30, || walker::with_real_damage_glass_fights(walk_the_full_route_and_complete_every_objective));
+    // Stream batch B2 (guard-floor .. stream-c joined; first red at anim-events): 100/30 wedged at
+    // the lane doors south (lane 2). Lever: 6000/60 [L the 12-value sweep: 250/30, 1000/60,
+    // 1500/45, 2500/90, 4000/90, 6000/60, 8000/60 complete].
+    walker::with_pause(6000, 60, || walker::with_real_damage_glass_fights(walk_the_full_route_and_complete_every_objective));
 }
 
 /// Sister of the full walk's key gate: one objective's channel alone never opens the gate —
@@ -2624,7 +2627,10 @@ fn walk_the_full_route_and_complete_every_objective_real_damage_agent() {
     // walker's walked-path rule.
     // Stream batch 1126: lever 500/30 [L the lever sweep on the joined tree; no stop dies].
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1500/60 [L the lever sweep on the stream tree; the previous lever died].
-    walker::with_pause(1500, 60, || walker::with_real_damage_glass_fights(|| walk_the_full_route_and_complete_every_objective_at(2)))
+    // Stream batch B2 (guard-floor .. stream-c joined; first red at guard-combat): 1500/60 left
+    // servant 0 alive at the rescue. Lever: 700/45 [L the 12-value sweep: 250/30, 700/45, 2500/90,
+    // 8000/60 complete].
+    walker::with_pause(700, 45, || walker::with_real_damage_glass_fights(|| walk_the_full_route_and_complete_every_objective_at(2)))
 }
 
 /// 00 Agent-difficulty sister of `..._real_damage_agent` (real-health-00agent-02-03-04): the

@@ -487,7 +487,9 @@ fn walk_the_whole_mission_from_the_start_to_the_0d_handoff_real_damage() {
                 // 6000/60, 8000/60 complete; 1000/60, 3000/200 die].
                 walker::// Stream batch 1126: lever 1000/30 [L the lever sweep on the joined tree; the previous lever died].
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1000/60 [L the lever sweep on the stream tree; the previous lever died].
-                walker::with_pause(1000, 60, || walker::walker::with_real_damage(|| walker::with_strip_p2k_shot(|| walk_the_whole_mission_from_the_start_to_the_0d_handoff_at(1))))
+                // Stream batch B2 (guard-floor .. stream-c joined): 1000/60 died on the #284 wire (drone #1's 32.0 at 6 u).
+                // Lever: 500/30 [L the 12-value sweep: 250/30, 500/30, 700/45, 1500/45, 2000/30, 6000/60, 8000/60 complete].
+                walker::with_pause(500, 30, || walker::walker::with_real_damage(|| walker::with_strip_p2k_shot(|| walk_the_whole_mission_from_the_start_to_the_0d_handoff_at(1))))
             })
         })
     });

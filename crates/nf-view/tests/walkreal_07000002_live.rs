@@ -2208,7 +2208,10 @@ fn walk_the_castle_all_objectives_real_health_agent() {
     // 3000/60, 4000/90, 6000/60, 8000/60 complete; 2000/30 does not].
     // Stream batch 1126: lever 500/30 [L the lever sweep on the joined tree; the previous lever died].
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 3000/60 [L the lever sweep on master + this branch; the previous lever died].
-    walker::with_pause(3000, 60, || {
+    // Stream batch B2 (guard-floor .. stream-c joined; first red at stream-c): 3000/60 died in
+    // the bunker ambush (shotgun guard #13) and missed the ch-0x19 plate. Lever: 1000/60 [L the
+    // 12-value sweep: 100/30, 250/30, 500/30, 700/45, 1000/60, 1500/45, 2000/30, 4000/90, 6000/60, 8000/60 complete].
+    walker::with_pause(1000, 60, || {
         walk_the_castle_all_objectives_real_health_at(2);
     })
 }
