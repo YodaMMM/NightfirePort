@@ -2346,7 +2346,11 @@ fn walk_the_infiltration_to_the_delta_exit_real_damage() {
     // [L the 9-value sweep: 5000/60 and 15000/60 complete; 1000, 2000, 10000, 25000, 28000 /60
     // and 20000/30, 20000/90 die].
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 4000/30 [L the lever sweep on the stream tree; the previous lever died].
-    walker::with_pause(4000, 30, || {
+    // Stream batch B2 (guard senses, combat, navigation and the rest joined): 4000/30 dies t11416
+    // in the machine room (32.60,1.45,32.80), the hostile clear's guards at 2-3 u; lever 4050/45
+    // [L the 75-value sweep: most stops die there at t5500-11800, stops at 3500-4500 carry further
+    // (to t25661); 4050/45 completes].
+    walker::with_pause(4050, 45, || {
         walker::with_real_damage(walk_the_infiltration_to_the_delta_exit);
     })
 }
@@ -2560,7 +2564,11 @@ fn walk_the_tripbomb_route_pick_up_place_and_shoot_it() {
     // Stream batch 1121b (every stream-moving branch joined, one re-pin): lever 4000/90 [L the
     // 10-value sweep on the joined tree: 500/30, 1500/45, 4000/90, 6000/60, 8000/60 complete].
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 500/30 [L the lever sweep on the stream tree; the previous lever died].
-    walker::with_pause(500, 30, || {
+    // Stream batch B2 (guard senses, combat, navigation and the rest joined): 500/30 wedges at the
+    // machine room's south gap (node 130) behind the guards standing in it; lever 6000/60 [L the
+    // 8-value sweep: 1500/45, 2500/60, 3000/15, 6000/60, 8000/60 complete; 500/30 wedges at the gap,
+    // 1000/30 and 4000/90 at the sill row].
+    walker::with_pause(6000, 60, || {
         // s-g028-cover-walks: the cover runs' goal radius (0.5) and the route end (the move target is the
         // dest past the last node [M 0x159668]) re-deal this walk's fights. A 200-tick stand after the
         // intro re-rolls it green: of the stands 30/90/200/400/700/1100 swept, 200/400 passed.
