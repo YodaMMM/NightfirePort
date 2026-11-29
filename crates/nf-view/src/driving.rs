@@ -792,7 +792,7 @@ impl DrivingState {
             let pitch = ((v.pitch * *rate as f32 / 48_000.0) * 4096.0).clamp(0.0, 0x3fff as f32) as u32;
             let vol = v.volume.clamp(0.0, 1.0);
             if vol > 0.0 && !e.playing[k] {
-                cmds.push(nf_audio::Cmd::Play { voice: 0xd000 + k as u32, pcm: pcm.clone(), pitch, left: vol, right: vol, delay: 0.0, reverb: false });
+                cmds.push(nf_audio::Cmd::Play { voice: 0xd000 + k as u32, pcm: pcm.clone(), pitch, left: vol, right: vol, delay: 0.0, reverb: false, tail: Default::default() });
                 e.playing[k] = true;
             } else if vol > 0.0 {
                 cmds.push(nf_audio::Cmd::Set { voice: 0xd000 + k as u32, pitch, left: vol, right: vol });

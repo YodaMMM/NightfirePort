@@ -6,7 +6,7 @@
 //! `SFXSetupListener` in ACTION.ELF). The SPU stand-in is [`crate::Output`]: a 3-D sound uses a front voice (left,
 //! right) and a rear voice whose right volume is phase-inverted (`0x7FFF − s`).
 
-use crate::{Cmd, Output, Pcm};
+use crate::{Cmd, Output, Pcm, PlayTail};
 use nf_formats::soundbank::{Bank, Effect, SubTrack};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -224,6 +224,13 @@ pub struct Driver {
     /// name (`predecode_in_background`). Its results only pre-fill the two first-use caches above;
     /// every lookup still decodes on a miss, so the voices play the same PCM either way.
     predecoded: Option<std::sync::mpsc::Receiver<Predecoded>>,
+    /// Per hardware voice: freed by the end test on the frame clock (`unlock`, no key-off) and not
+    /// keyed off since. The next key-on carries it (`PlayTail::after_end`): only such a re-use may
+    /// let the mixer play the old occupant out. A steal or a stop keys off (the kill pass) and
+    /// clears it [M SFX.IRX `KillSFX` 0x1ea4].
+    clock_freed: Vec<bool>,
+    /// A remove-all ran since the last update: the update keys off every detached tail.
+    stop_tails: bool,
     /// The global pause (`SFXPaused` on the IOP — the batch's op 9/0xa state): the items live at the
     /// pause are held [M sound.md §8]. The EE keeps the batch flowing while paused; the port's host
     /// stops ticking under a menu, so the pause reaches the output through `set_paused` at once.
@@ -264,7 +271,8 @@ impl Driver {
             fade: 10000, fade_music_volume: 10000, fade_status: 0, fade_rate: 30, fade_music: 1, fade_start: 0,
             ducker_current: 100, ducker_volume: 100, ducker_duration: 1, ducker_start: 0, timer_ms: 0, nis_quitten: false, nis_playing: false,
             key_on_frame_delay: 0, paused: false, clock: Default::default(), log_frame: 0, line_ledger: None,
-            listener_pos: [0; 3], listener_dir: [0, 1000, 0], listener_norm: [-1000, 0, 0], active: Vec::new(), streams: None, stream_pcm: HashMap::new(), predecoded: None }
+            listener_pos: [0; 3], listener_dir: [0, 1000, 0], listener_norm: [-1000, 0, 0], active: Vec::new(), streams: None, stream_pcm: HashMap::new(), predecoded: None,
+            clock_freed: vec![false; HW_VOICES], stop_tails: false }
     }
 
     /// `STREAMS.LUT` / `STREAMS.BIN` (`SFXInitialiseAudioStreamSystem`).
@@ -577,10 +585,14 @@ impl Driver {
         let vol = (sub.volume + ((r2 * sub.volume_rnd) >> 10)).clamp(0, 100);
         let pitch = base + (base * (sub.pitch + ((r1 * sub.pitch_rnd) >> 10))) / 0x3000;
         let pan = (sub.pan + ((r3 * sub.pan_rnd) >> 10)).clamp(-100, 100);
+        let (front, rear) = (free[0] as u32, is3d.then(|| free[1] as u32));
+        let tail = |after_end| PlayTail { after_end, nis: self.items[i].started_when_nis, pause_in_nis: fx.pause_in_nis != 0 };
+        let (tail_f, tail_r) = (tail(self.clock_freed[front as usize]), tail(rear.is_some_and(|r| self.clock_freed[r as usize])));
+        self.clock_freed[front as usize] = false;
+        if let Some(r) = rear { self.clock_freed[r as usize] = false; }
         let it = &mut self.items[i];
         (it.base_volume[ch], it.pitch[ch], it.pan[ch]) = (vol, pitch, pan);
         if ch == 0 { it.sample_hash = pcm_hash(&pcm); }
-        let (front, rear) = (free[0] as u32, is3d.then(|| free[1] as u32));
         let v = Voice { front, rear, looping: looped, playing: true, pitch: pitch.max(0) as u32, stream: streamed, fresh: true };
         self.voices[front as usize] = Some(v);
         it.vh[ch] = Some(front as usize);
@@ -602,12 +614,12 @@ impl Driver {
             self.items[i].expect_frames = (pcm.data.len() as f64 / step / crate::CLOCK_FRAME as f64).ceil() as u32;
             if !hold { self.items[i].keyed_at = Some((self.items[i].counter, self.log_frame)); }
         }
-        let front_cmd = Cmd::Play { voice: front, pcm: pcm.clone(), pitch: pitch.max(0) as u32, left: l, right: r, delay: 0.0, reverb };
+        let front_cmd = Cmd::Play { voice: front, pcm: pcm.clone(), pitch: pitch.max(0) as u32, left: l, right: r, delay: 0.0, reverb, tail: tail_f };
         if hold { self.items[i].held.push(front_cmd) } else { out.push(front_cmd) }
         if let Some(rv) = rear {
             self.voices[rv as usize] = Some(Voice { front: rv, rear: None, looping: looped, playing: true, pitch: pitch.max(0) as u32, stream: streamed, fresh: true });
             // Mode ≠ 0: the rear voices are keyed on after `DelayThread(500)` (µs); mode 0 keys them with the front.
-            let rear_cmd = Cmd::Play { voice: rv, pcm, pitch: pitch.max(0) as u32, left: b, right: if self.mode == 0 { b } else { -b }, delay: if self.mode == 0 { 0.0 } else { 0.0005 }, reverb };
+            let rear_cmd = Cmd::Play { voice: rv, pcm, pitch: pitch.max(0) as u32, left: b, right: if self.mode == 0 { b } else { -b }, delay: if self.mode == 0 { 0.0 } else { 0.0005 }, reverb, tail: tail_r };
             if hold { self.items[i].held.push(rear_cmd) } else { out.push(rear_cmd) }
         }
         true
@@ -693,6 +705,9 @@ impl Driver {
 
     /// `SFXRemove(handle, id)`: marked, killed in the next update's kill pass.
     pub fn remove(&mut self, handle: u32, id: Option<u32>) {
+        // A remove-all (`Sound_Kill` / `SFXReset`, the level's reset) ends every sound, the
+        // tails the mixer still plays out included.
+        if handle == 0 && id.is_none() { self.stop_tails = true; }
         for it in &mut self.items { if (handle == 0 || it.handle == handle) && id.is_none_or(|i| it.id == i) { it.delete = true; it.why = "remove"; } }
     }
 
@@ -705,8 +720,20 @@ impl Driver {
 
     fn unlock(&mut self, i: usize, ch: usize, out: &mut Vec<Cmd>) {
         if let Some(v) = self.items[i].vh[ch].take() {
-            if let Some(x) = self.voices[v].take() { if let Some(r) = x.rear { self.voices[r as usize] = None; let _ = out; } }
+            if let Some(x) = self.voices[v].take() {
+                self.clock_freed[v] = true;
+                if let Some(r) = x.rear { self.voices[r as usize] = None; self.clock_freed[r as usize] = true; let _ = out; }
+            }
         }
+    }
+
+    /// The global state detached tails follow (`Cmd::Tails`): the sfx level `combine` applies to
+    /// every non-music sound (master, mute, fade, under water) as the final-volume factor (the
+    /// level is squared, `combine`'s tail), the global pause and the NIS hold.
+    fn tails_cmd(&self) -> Cmd {
+        let mut f = (self.master * self.mute_sfx) as f32 / 100.0 * self.fade as f32 / 10000.0;
+        if self.underwater { f *= 0.5; }
+        Cmd::Tails { gain: (f * f).max(0.0), hold: self.paused, nis_hold: self.nis_playing }
     }
 
     /// `SFXPreCache(id, frames)` (RPC cmd 0x26, IOP 0x39f4): `SFXKeyOnFrameDelay = frames + 5` then `SFXStart(id, 0)`.
@@ -925,7 +952,8 @@ impl Driver {
                     if let Some(v) = self.items[k].vh[ch].take() {
                         if let Some(x) = self.voices[v].take() {
                             out.push(Cmd::Stop { voice: x.front });
-                            if let Some(r) = x.rear { out.push(Cmd::Stop { voice: r }); self.voices[r as usize] = None; }
+                            self.clock_freed[x.front as usize] = false;
+                            if let Some(r) = x.rear { out.push(Cmd::Stop { voice: r }); self.voices[r as usize] = None; self.clock_freed[r as usize] = false; }
                         }
                     }
                 }
@@ -933,6 +961,12 @@ impl Driver {
             } else { k += 1; }
         }
         self.active = self.items.iter().map(|it| (it.id, it.handle)).collect();
+        // Detached tails (the mixer's one-shots that outlived the frame clock's end): the skip's /
+        // NIS end's fade-kill reaches those of NIS-started sounds like the items above, a
+        // remove-all reaches every one, and they follow the global level and pause.
+        if self.nis_quitten { out.push(Cmd::StopTails { nis_only: true }); }
+        if std::mem::take(&mut self.stop_tails) { out.push(Cmd::StopTails { nis_only: false }); }
+        out.push(self.tails_cmd());
         reverb_depth
     }
 
@@ -999,6 +1033,8 @@ impl Driver {
         } else {
             for it in &mut self.items { it.gpaused = false; }
         }
+        // The pause edge reaches the detached tails at once too (no update runs under the menu).
+        out.push(self.tails_cmd());
     }
 
     /// The pause state (tests; the host's re-apply after a level reload swaps the driver).
@@ -1450,6 +1486,216 @@ mod tests {
         // Sister: the line's own end (the output's flag after its key-on) ends it.
         d.update(&mut Vec::new(), &[0]);
         assert!(!d.ids().contains(&8), "its own end reaps it");
+    }
+
+    /// The game frees a voice only when the SPU reports it done (`HasSampleEnded` SFX.IRX 0x6ac:
+    /// a sample's ENVX silence bit from `PS2_SendKeyONKeyOff` 0xd544 via `PS2_CheckKeyOn2` 0xda1c,
+    /// a stream's state 10 from `SFXUpdateStreams` 0xa1a0 on the hardware play position
+    /// `psiStreamGetPlayPos` 0x143f4) [M]. The port's driver ends voices on the 60 Hz frame clock.
+    /// Here the device falls behind the logic: a long frame whose catch-up ticks run with no mix in
+    /// between, so the clock ends the streamed line while the mixer has played only its first
+    /// frames, and the next start re-uses the line's voice. Before, that key-on replaced the line
+    /// mid-sample (the line cut off, its voice stolen); now the line plays to its last sample beside
+    /// the new sound on the re-used voice. Sister: with no lag the line ends on its own.
+    #[test]
+    fn a_line_the_mixer_has_not_finished_survives_its_voice_being_re_used() {
+        let (b, sbf, lut, bin) = sample_and_stream();
+        let mut d = Driver::new();
+        d.load_bank(4, b, sbf);
+        d.load_streams(lut, Arc::new(bin));
+        d.set_listener([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let mut s = crate::Shared::default();
+        let mut m = crate::Mixer::new(48_000, 2);
+        let batch = |d: &mut Driver, s: &mut crate::Shared, out: Vec<Cmd>| {
+            let mut out = out;
+            let ended = d.clock.advance();
+            d.update(&mut out, &ended);
+            d.clock.apply(&out);
+            s.queue(out.clone());
+            out
+        };
+        // The line (id 8, streamed, 2-D) keys on.
+        let mut out = Vec::new();
+        assert_eq!(d.start(&mut out, 8, None, 3, None), 0);
+        let out = batch(&mut d, &mut s, out);
+        let Some(Cmd::Play { voice: line_voice, pcm: line, pitch, .. }) = out.iter().find(|c| matches!(c, Cmd::Play { .. })).cloned() else { panic!("the line keys on: {out:?}") };
+        let step = pitch as f64 * m.step_scale;
+        let mut buf = vec![0.0f32; crate::CLOCK_FRAME * 2];
+        m.mix(&mut s, &mut buf);
+        // The long frame: the logic runs its catch-up ticks with no mix in between, until the frame
+        // clock ends the line and the driver frees its voice.
+        let mut ticks = 0;
+        while d.ids().contains(&8) && ticks < 600 { batch(&mut d, &mut s, Vec::new()); ticks += 1; }
+        assert!(!d.ids().contains(&8), "the frame clock ended the line");
+        let pos_at_free = m.voices.iter().find(|v| Arc::ptr_eq(&v.pcm, &line)).map(|v| v.pos).expect("the mixer still holds the line");
+        assert!((pos_at_free as usize) < line.data.len() / 2, "the mixer is behind: {pos_at_free} of {}", line.data.len());
+        // The next start re-uses the line's voice.
+        let mut out = Vec::new();
+        assert_eq!(d.start(&mut out, 7, Some([5.0, 0.0, 0.0]), 1, None), 0);
+        let out = batch(&mut d, &mut s, out);
+        assert!(out.iter().any(|c| matches!(c, Cmd::Play { voice, .. } if *voice == line_voice)), "the new sound keys on the line's voice: {out:?}");
+        // The mixer catches up in small blocks: the line must play to its last sample.
+        let mut small = vec![0.0f32; 64 * 2];
+        let mut last = pos_at_free;
+        for _ in 0..(line.data.len() as f64 / step / 64.0) as usize + 50 {
+            m.mix(&mut s, &mut small);
+            match m.voices.iter().find(|v| Arc::ptr_eq(&v.pcm, &line)) { Some(v) => last = v.pos, None => break }
+        }
+        assert!(s.cmds.is_empty(), "the mixer took the new sound's key-on");
+        assert!(last + step * 64.0 >= line.data.len() as f64, "the line played to its end: cut at {last:.0} of {}", line.data.len());
+        assert!(!m.voices.iter().any(|v| Arc::ptr_eq(&v.pcm, &line)), "and then left the mixer");
+        // Sister: no lag. The mixer keeps pace (one 800-sample mix per tick) and the line ends on
+        // its own before any re-use, so nothing is detached.
+        let mut d = Driver::new();
+        let (b, sbf, lut, bin) = sample_and_stream();
+        d.load_bank(4, b, sbf);
+        d.load_streams(lut, Arc::new(bin));
+        let (mut s, mut m) = (crate::Shared::default(), crate::Mixer::new(48_000, 2));
+        let mut out = Vec::new();
+        d.start(&mut out, 8, None, 3, None);
+        batch(&mut d, &mut s, out);
+        let mut t = 0;
+        while d.ids().contains(&8) && t < 600 { m.mix(&mut s, &mut buf); batch(&mut d, &mut s, Vec::new()); t += 1; }
+        m.mix(&mut s, &mut buf);
+        assert!(m.voices.is_empty(), "in step, the line's voice is gone when the driver frees it");
+    }
+
+    /// The lag set-up the detached-tail tests share: the driver, the shared queue and the mixer
+    /// with the streamed line (id 8) keyed on, mixed once, then the catch-up ticks with no mix until
+    /// the frame clock frees it (`nis`: the line starts while an NIS plays). Returns the line's
+    /// voice and PCM.
+    fn lagged_line(nis: bool) -> (Driver, crate::Shared, crate::Mixer, u32, Arc<Pcm>) {
+        let (b, sbf, lut, bin) = sample_and_stream();
+        let mut d = Driver::new();
+        d.load_bank(4, b, sbf);
+        d.load_streams(lut, Arc::new(bin));
+        d.set_listener([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        d.set_nis_playing(nis);
+        let (mut s, mut m) = (crate::Shared::default(), crate::Mixer::new(48_000, 2));
+        let mut out = Vec::new();
+        assert_eq!(d.start(&mut out, 8, None, 3, None), 0);
+        let out = lag_batch(&mut d, &mut s, out);
+        let Some(Cmd::Play { voice, pcm, .. }) = out.iter().find(|c| matches!(c, Cmd::Play { .. })).cloned() else { panic!("{out:?}") };
+        m.mix(&mut s, &mut vec![0.0f32; crate::CLOCK_FRAME * 2]);
+        let mut t = 0;
+        while d.ids().contains(&8) && t < 600 { lag_batch(&mut d, &mut s, Vec::new()); t += 1; }
+        assert!(!d.ids().contains(&8), "the frame clock ended the line");
+        (d, s, m, voice, pcm)
+    }
+
+    /// One driver batch onto the shared queue (no mix): the frame clock's ends, the update, the clock.
+    fn lag_batch(d: &mut Driver, s: &mut crate::Shared, mut out: Vec<Cmd>) -> Vec<Cmd> {
+        let ended = d.clock.advance();
+        d.update(&mut out, &ended);
+        d.clock.apply(&out);
+        s.queue(out.clone());
+        out
+    }
+
+    fn line_pos(m: &crate::Mixer, line: &Arc<Pcm>) -> Option<f64> { m.voices.iter().find(|v| Arc::ptr_eq(&v.pcm, line)).map(|v| v.pos) }
+
+    /// A detached line obeys the skip: the NIS's quit fade-kills the sounds started while it
+    /// played (`SFXUpdate` §6 step 3: `NisQuitten && StartedWhenNisPlaying → FadeAndKill`) [M], so
+    /// the line's tail is keyed off with them and leaves the mixer within its release. Sister: a
+    /// tail of a sound started outside the NIS is not touched by the skip, but a remove-all (the
+    /// level's reset, `Sound_Kill`) stops it.
+    #[test]
+    fn a_detached_line_stops_on_a_cutscene_skip() {
+        let (mut d, mut s, mut m, voice, line) = lagged_line(true);
+        let mut out = Vec::new();
+        d.set_nis_playing(false);
+        assert_eq!(d.start(&mut out, 7, Some([5.0, 0.0, 0.0]), 1, None), 0);
+        let out = lag_batch(&mut d, &mut s, out);
+        assert!(out.iter().any(|c| matches!(c, Cmd::Play { voice: v, tail, .. } if *v == voice && tail.after_end)), "re-used after its clock end: {out:?}");
+        let mut buf = vec![0.0f32; 64 * 2];
+        m.mix(&mut s, &mut buf);
+        let at = line_pos(&m, &line).expect("the line plays on, detached");
+        // The skip.
+        d.set_nis_quitten(true);
+        lag_batch(&mut d, &mut s, Vec::new());
+        for _ in 0..8 { m.mix(&mut s, &mut buf); }
+        assert!(line_pos(&m, &line).is_none(), "the skip stopped the detached line (it was at {at:.0} of {})", line.data.len());
+
+        // Sister: a non-NIS line's tail survives the skip, and the remove-all stops it.
+        let (mut d, mut s, mut m, _, line) = lagged_line(false);
+        let mut out = Vec::new();
+        d.start(&mut out, 7, Some([5.0, 0.0, 0.0]), 1, None);
+        lag_batch(&mut d, &mut s, out);
+        m.mix(&mut s, &mut buf);
+        d.set_nis_quitten(true);
+        lag_batch(&mut d, &mut s, Vec::new());
+        for _ in 0..8 { m.mix(&mut s, &mut buf); }
+        assert!(line_pos(&m, &line).is_some(), "the skip leaves a non-NIS tail");
+        d.set_nis_quitten(false);
+        d.remove(0, None);
+        lag_batch(&mut d, &mut s, Vec::new());
+        for _ in 0..8 { m.mix(&mut s, &mut buf); }
+        assert!(line_pos(&m, &line).is_none(), "the remove-all stopped it");
+    }
+
+    /// A detached line obeys the global pause (`SFXPause`: pitch 0 on every sound [M sound.md §8]):
+    /// it holds its place while paused and goes on after; and the global level reaches it (a
+    /// mute silences it). Sister: a steal or a stop is never detached — the kill pass keys the
+    /// victim off (`KillSFX` 0x1ea4) and the re-use's key-on carries no clock end, so the old
+    /// sample is cut like the SPU's key-on cuts it.
+    #[test]
+    fn a_detached_line_pauses_and_a_stopped_voice_is_never_detached() {
+        let (mut d, mut s, mut m, voice, line) = lagged_line(false);
+        let mut out = Vec::new();
+        d.start(&mut out, 7, Some([5.0, 0.0, 0.0]), 1, None);
+        lag_batch(&mut d, &mut s, out);
+        let mut buf = vec![0.0f32; 64 * 2];
+        m.mix(&mut s, &mut buf);
+        let mut out = Vec::new();
+        d.set_paused(true, &mut out);
+        s.queue(out);
+        m.mix(&mut s, &mut buf);
+        let held = line_pos(&m, &line).expect("detached");
+        for _ in 0..20 { m.mix(&mut s, &mut buf); }
+        assert_eq!(line_pos(&m, &line), Some(held), "paused, the tail holds its place");
+        let mut out = Vec::new();
+        d.set_paused(false, &mut out);
+        s.queue(out);
+        m.mix(&mut s, &mut buf);
+        assert!(line_pos(&m, &line).unwrap() > held, "unpaused, it goes on");
+        // The global level: a mute (mute_sfx 0) takes the tail to silence.
+        d.mute_sfx = 0;
+        lag_batch(&mut d, &mut s, Vec::new());
+        let mut loud = vec![0.0f32; 64 * 2];
+        m.mix(&mut s, &mut loud);
+        assert!(loud.iter().all(|x| *x == 0.0), "muted, the tail is silent");
+
+        // Sister: an explicit stop during the lag keys the line off; the re-use is not a clock end.
+        let (b, sbf, lut, bin) = sample_and_stream();
+        let mut d = Driver::new();
+        d.load_bank(4, b, sbf);
+        d.load_streams(lut, Arc::new(bin));
+        d.set_listener([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let (mut s, mut m) = (crate::Shared::default(), crate::Mixer::new(48_000, 2));
+        let mut out = Vec::new();
+        d.start(&mut out, 8, None, 3, None);
+        let out = lag_batch(&mut d, &mut s, out);
+        let Some(Cmd::Play { voice: lv, pcm: line, .. }) = out.iter().find(|c| matches!(c, Cmd::Play { .. })).cloned() else { panic!() };
+        m.mix(&mut s, &mut vec![0.0f32; crate::CLOCK_FRAME * 2]);
+        d.remove(3, None);
+        let out = lag_batch(&mut d, &mut s, Vec::new());
+        assert!(out.iter().any(|c| matches!(c, Cmd::Stop { voice } if *voice == lv)), "the stop keys the line off");
+        let mut out = Vec::new();
+        d.start(&mut out, 7, Some([5.0, 0.0, 0.0]), 1, None);
+        let out = lag_batch(&mut d, &mut s, out);
+        assert!(out.iter().any(|c| matches!(c, Cmd::Play { voice, tail, .. } if *voice == lv && !tail.after_end)), "re-used after a key-off: {out:?}");
+        for _ in 0..8 { m.mix(&mut s, &mut buf); }
+        assert!(line_pos(&m, &line).is_none(), "the stopped line is cut, not detached");
+        let _ = voice;
+        // The mixer alone: a key-on without the clock-end flag replaces an unfinished one-shot.
+        let mut s = crate::Shared::default();
+        let mut m = crate::Mixer::new(48_000, 2);
+        let pcm = Arc::new(Pcm { data: vec![100; 48_000], loop_start: None });
+        s.queue([Cmd::Play { voice: 2, pcm: pcm.clone(), pitch: 0x1000, left: 1.0, right: 1.0, delay: 0.0, reverb: false, tail: PlayTail::default() }]);
+        m.mix(&mut s, &mut buf);
+        s.queue([Cmd::Play { voice: 2, pcm: Arc::new(Pcm { data: vec![1; 100], loop_start: None }), pitch: 0x1000, left: 1.0, right: 1.0, delay: 0.0, reverb: false, tail: PlayTail::default() }]);
+        m.mix(&mut s, &mut buf);
+        assert!(line_pos(&m, &pcm).is_none(), "no clock end: the key-on cuts the old sample");
     }
 
     /// A start whose id no loaded bank holds returns 1 and starts nothing — the game's lookup
