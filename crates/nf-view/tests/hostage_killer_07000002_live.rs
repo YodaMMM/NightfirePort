@@ -49,6 +49,15 @@ fn the_killer_pairs_both_ways_and_his_execution_kills_the_hostage() {
     assert!(died.is_some(), "the execution anim's done-msg 5 sends msg 0xb → HostageDie — hostage state {:#x}, killer {:#x}",
         sim.drones.list[hi].state, sim.drones.list[ki].state);
     // Case 5 then sets Attack 0x56 (whose ENTER routes on at once — so the state LOG holds it).
+    // The hostage's death message rides the execution anim's event 0xE [M 0x13b750:78-85], so she
+    // is down while the killer is still in state 9; his done-msg 5 lands when the anim ends [L
+    // audits/live-1129-hostage/near.txt: 0x0b in (550,560], the killer leaves 9 in (650,660]].
+    drop(sim);
+    for _ in 0..300u32 {
+        if w.scene.sim.as_ref().unwrap().drones.list[ki].log.iter().any(|(_, s)| *s == state::ATTACK) { break; }
+        w.wait(1);
+    }
+    let sim = w.scene.sim.as_ref().unwrap();
     assert!(sim.drones.list[ki].log.iter().any(|(_, s)| *s == state::ATTACK), "case 5 then attacks [M 0x15c940 case 5]");
 }
 
