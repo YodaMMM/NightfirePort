@@ -379,7 +379,9 @@ fn the_07000016_real_walk_reaches_the_kiko_death_button_and_the_cinema_clears_th
         let sim = w2.scene.sim.as_ref().unwrap();
         assert!(!sim.drones.channels.on(0x8d), "sister: the gate is off on the teleport reach (#616 not crossed) [D]");
         let sim = w2.scene.sim.as_mut().unwrap();
-        sim.bond.pos = [7.02, 1.2, -154.0];
+        // The button's front (the walkreal lane's stand): the switch answers only through its show's panel entity, whose facing test refuses a
+        // stand behind it [M SP_Activate 0x1dc338:50-61] (switch_reach_live).
+        sim.bond.pos = [6.3, 1.2, -155.45];
         sim.bond.vel = [0.0; 3];
     }
     w2.wait(10);

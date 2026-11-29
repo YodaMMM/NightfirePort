@@ -11,7 +11,7 @@
 //! - **Switch** (placement type **0x29** → `Switch_Create` 0x1adcc0, class 0x39): param 0 = the
 //!   switch channel, 2 = auto-toggle delay, 3 = the rest value, 4 = busy tracking, 5 = the gate
 //!   channel. `Switch_Activate` 0x1b02a8 (reached from `SP_Activate` 0x1dc338 through the
-//!   switch's owner link, or from the game's own use dispatch): toggles the channel when the
+//!   switch's owner link, the only route: the class walk has no 0x39 case): toggles the channel when the
 //!   gate is on (or absent), the stored value matches the channel, and the switch's script is
 //!   idle. `Switch_Update` 0x1adea8 flips the stored value back after `param2` frames (none of
 //!   the Tower switches set it). A class-3 activator can never toggle ch 0x61 [M 0x1b02a8].
@@ -430,7 +430,6 @@ impl UseObjects {
         w: &dyn crate::nis::World, body: V3,
     ) -> bool {
         let p = [head[0] + look[0], head[1] + look[1], head[2] + look[2]];
-        let near = |q: V3| (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2) <= 1.0;
         let mut used = false;
         // SP_Activate 0x1dc338: mask & 4, the gate channel, and the out-channel gate when
         // mask & 1; then `ext+0x2C = 1` — the SP's own update plays it and holds its out.
@@ -483,9 +482,13 @@ impl UseObjects {
                     && crate::usepick::picks(p, (c, r), &m, w.use_shape(h))
             });
             if !hit { continue; }
-            // `Switch_Activate` 0x1b02a8's gate chain — identical to the direct walk below
-            // (the game's two routes share it). The value gate also debounces the double
-            // dispatch: after the toggle the direct walk's value match fails.
+            // `Switch_Activate` 0x1b02a8's gate chain. This is the game's only route to a switch:
+            // `Switch_Create` 0x1adcc0 leaves the switch object without a glist (`obj+0xD8 = 0`),
+            // so the use sphere never hits the switch itself, and `Player_Activate` 0x1a5170's
+            // class walk has no 0x39 case [M 0x1a5170:126-175]. The port's old extra walk (any
+            // switch whose placement origin sat within 1.0 of the use point, from any side) is
+            // removed: every SP-level switch is reached from its front through this route
+            // (switch_reach_live).
             let s = &mut self.switches[sidx];
             if s.busy && s.latch != 0 { continue; }
             // The inhibit gate: usable while the gate channel is OFF [M 0x1b02a8:22].
@@ -515,45 +518,6 @@ impl UseObjects {
                 }
             }
             used = true;
-        }
-        // Switch_Activate 0x1b02a8: gate on, value matches the channel, idle; a class-3
-        // activator never toggles ch 0x61 — the port's use path is always the player (class 3),
-        // so the alarm channel is excluded here exactly as the game's check does.
-        for s in self.switches.iter_mut() {
-            if s.busy && s.latch != 0 { continue; }
-            // The inhibit gate: usable while the gate channel is OFF [M 0x1b02a8:22].
-            if s.gate != 0 && ch.on(s.gate as u32) { continue; }
-            if s.ch == 0 { continue; } // [M 0x1b02a8:24 — a channel-less switch never activates]
-            if s.ch == 0x61 { continue; }
-            // The script-idle gate [M 0x1b02a8:23 `SP_GetState(inst+0x0C) == 0`, SP_GetState
-            // 0x1dc900:13-20 = `SCRIPTINFO+0x9c == 0` → toggle allowed only while the embedded
-            // script is NOT running its delay-0 update path — i.e. held (delay ≠ 0) or not yet
-            // loaded (SP_GetState's null-SCRIPTINFO arm returns false = allowed)].
-            if let Some(idx) = s.sp {
-                let busy_running = scripts.players.get(idx)
-                    .and_then(|p| p.info[p.cur].as_ref())
-                    .is_some_and(|sc| sc.delay == 0);
-                if busy_running { continue; }
-            }
-            let cur = ch.v.get(s.ch as usize).copied().unwrap_or(0);
-            if s.value != cur { continue; }
-            if near(s.pos) {
-                let v = if cur != 0 { 0u8 } else { 1u8 };
-                ch.set(s.ch as u32, v, frame);
-                s.value = v;
-                // The toggle's mirror mismatch bumps +0x18 next Update [M 0x1adea8:20-23]; the
-                // port syncs the mirror here, so it bumps the latch at the same point — and
-                // unpauses the embedded player here, where the game's next Switch_Update mirror
-                // arm does it (0x1adea8:23 `SP_UnPause`; SP_UnPause 0x1dca58:10-14).
-                s.latch = s.latch.saturating_add(1);
-                if let Some(idx) = s.sp {
-                    if let Some(p) = scripts.players.get_mut(idx) {
-                        p.activated = true;
-                        if let Some(sc) = p.info[p.cur].as_mut() { sc.delay = 0; }
-                    }
-                }
-                used = true;
-            }
         }
         // PCQWorm_Activate 0x1b0840: only when param 2 != 0 (the Tower PCs: 0 → E does nothing).
         // The pick is the game's sphere-vs-sphere [M 0x1a5170]: the view sphere (r 1.0) against the
@@ -618,29 +582,54 @@ mod tests {
     }
 
     /// The switch: E toggles its channel when the gate allows and the value matches
-    /// [M 0x1b02a8]. The alarm pulls (ch 0x7C/0x7D) are player-usable — that is how the alarm
-    /// raises — while a switch whose channel IS 0x61 refuses the class-3 player activator.
+    /// [M 0x1b02a8]. The alarm pulls (ch 0x7C/0x7D) are player-usable (that is how the alarm
+    /// raises), while a switch whose channel IS 0x61 refuses the class-3 player activator.
+    /// A switch is reached only through its embedded SP's entity [M 0x1a5170:121-122 + 0x1dc338:44-61;
+    /// the class walk 0x1a5170:126-175 has no 0x39 case; Switch_Create 0x1adcc0 leaves obj+0xD8 = 0]:
+    /// E at a switch's placement origin with no entity in reach does nothing. Fails on the old
+    /// tree, whose extra walk toggled any switch within 1.0 of the use point.
     #[test]
     fn switch_toggles_channel_and_skips_alarm() {
         let ps = [
             placement(0x29, [0.0, 0.0, 0.0], &[(0, 9), (1, 0), (2, 0), (3, 0), (4, 1), (5, 0), (6, 0)]),
-            placement(0x29, [5.0, 0.0, 0.0], &[(0, 0x7c), (1, 0), (2, 0), (3, 0), (4, 1), (5, 0), (6, 0)]),
-            placement(0x29, [10.0, 0.0, 0.0], &[(0, 0x61), (1, 0), (2, 0), (3, 0), (4, 1), (5, 0), (6, 0)]),
         ];
         let mut u = UseObjects::create(&ps);
         let mut scripts = crate::nis::Scripts::default();
         let mut ch = chans(&[]);
-        // E on the keycard lock (ch 9) — the direct walk keeps its placement-origin reach
-        // (not ported here).
-        assert!(u.player_activate(&mut scripts, &mut ch, [0.0, 1.6, 0.0], [0.0, -1.0, 0.0], 1, &TestWorld, [0.0, 0.0, 0.0]));
-        assert!(ch.on(9), "the switch toggles ch 9 [M 0x1b02a8]");
-        assert!(!ch.on(0x7c), "the alarm pull is out of reach here");
-        // E at the alarm pull (ch 0x7C): the player CAN raise the alarm with it.
-        assert!(u.player_activate(&mut scripts, &mut ch, [5.0, 1.6, 0.0], [0.0, -1.0, 0.0], 2, &TestWorld, [5.0, 0.0, 0.0]));
-        assert!(ch.on(0x7c), "the alarm pull toggles ch 0x7C for the player [M 0x1b02a8]");
+        // E right on the switch's placement origin, from above and from below: no route.
+        assert!(!u.player_activate(&mut scripts, &mut ch, [0.0, 1.6, 0.0], [0.0, -1.0, 0.0], 1, &TestWorld, [0.0, 0.0, 0.0]));
+        assert!(!u.player_activate(&mut scripts, &mut ch, [0.0, -0.4, 0.5], [0.0, 0.0, -1.0], 2, &TestWorld, [0.0, -1.0, 0.5]));
+        assert!(!ch.on(9), "no SP entity: the placement origin is not a use target [M 0x1a5170]");
+        // The alarm pull (ch 0x7C) through its SP: the player CAN raise the alarm with it.
+        let (mut u2, mut s2) = sp_switch(0x7c, 0, false);
+        let mut ch2 = chans(&[]);
+        assert!(press_sp_switch(&mut u2, &mut s2, &mut ch2, 1));
+        assert!(ch2.on(0x7c), "the alarm pull toggles ch 0x7C for the player [M 0x1b02a8]");
         // A switch whose channel IS 0x61 refuses the class-3 player [M 0x1b02a8's first gate].
-        assert!(!u.player_activate(&mut scripts, &mut ch, [10.0, 1.6, 0.0], [0.0, -1.0, 0.0], 3, &TestWorld, [10.0, 0.0, 0.0]));
-        assert!(!ch.on(0x61), "the player cannot toggle a ch-0x61 switch");
+        let (mut u3, mut s3) = sp_switch(0x61, 0, false);
+        let mut ch3 = chans(&[]);
+        assert!(!press_sp_switch(&mut u3, &mut s3, &mut ch3, 1));
+        assert!(!ch3.on(0x61), "the player cannot toggle a ch-0x61 switch");
+    }
+
+    /// A switch on `ch` whose embedded SP carries the panel entity at (5,0,0) facing +z (TestWorld
+    /// 0x11), its show parked (delay -1, the real laser shows' event-3 hold), so the idle gate
+    /// [M 0x1b02a8:23] allows.
+    fn sp_switch(ch_: u8, gate: u8, busy: bool) -> (UseObjects, crate::nis::Scripts) {
+        let (sp, objs) = sp_with_entity(0, 0, 1, 0x11);
+        let mut u = UseObjects::default();
+        u.switches.push(SwitchObj { pos: [0.0, 0.0, 0.0], ch: ch_, gate, rest: 0, busy,
+            auto_delay: 0, value: 0, latch: 0, auto_ct: 0, placement: 0, sp: Some(0), ssys_item: 0 });
+        let mut scripts = crate::nis::Scripts::default();
+        scripts.players = vec![sp];
+        scripts.objects = objs;
+        (u, scripts)
+    }
+
+    /// E in front of `sp_switch`'s panel, the show re-parked first.
+    fn press_sp_switch(u: &mut UseObjects, s: &mut crate::nis::Scripts, ch: &mut Channels, frame: u32) -> bool {
+        if let Some(sc) = s.players[0].info[0].as_mut() { sc.delay = -1; }
+        u.player_activate(s, ch, [5.0, 0.3, 0.9], [0.0, 0.0, -1.0], frame, &TestWorld, [5.0, 0.0, 0.9])
     }
 
     /// SP E-activation through the REAL target — the mode-64 preload's class-0 entity
@@ -865,30 +854,18 @@ mod tests {
     /// [M 0x1b02a8:22]. Fail-first: the old port required the channel ON.
     #[test]
     fn switch_inhibit_gate_blocks_only_while_on() {
-        let mut u = UseObjects::default();
-        u.switches.push(SwitchObj { pos: [0.0, 0.5, -0.5], ch: 9, gate: 7, rest: 0, busy: false,
-            auto_delay: 0, value: 0, latch: 0, auto_ct: 0, placement: 0, sp: None, ssys_item: 0 });
         // Gate channel OFF: the switch activates.
-        let mut scripts = crate::nis::Scripts::default();
+        let (mut u, mut scripts) = sp_switch(9, 7, false);
         let mut ch = Channels::default();
-        let used = u.player_activate(&mut scripts, &mut ch, [0.0, 0.5, -0.5], [0.0, 0.0, 1.0], 1, &TestWorld, [0.0, 0.0, -0.5]);
-        assert!(used && ch.on(9), "gate channel OFF → the switch activates");
+        assert!(press_sp_switch(&mut u, &mut scripts, &mut ch, 1) && ch.on(9), "gate channel OFF → the switch activates");
         // Sister: the same switch with its gate channel ON never activates.
-        let mut u2 = UseObjects::default();
-        u2.switches.push(SwitchObj { pos: [0.0, 0.5, -0.5], ch: 9, gate: 7, rest: 0, busy: false,
-            auto_delay: 0, value: 0, latch: 0, auto_ct: 0, placement: 0, sp: None, ssys_item: 0 });
-        let mut scripts2 = crate::nis::Scripts::default();
+        let (mut u2, mut scripts2) = sp_switch(9, 7, false);
         let mut ch2 = chans(&[7]);
-        let used2 = u2.player_activate(&mut scripts2, &mut ch2, [0.0, 0.5, -0.5], [0.0, 0.0, 1.0], 1, &TestWorld, [0.0, 0.0, -0.5]);
-        assert!(!used2 && !ch2.on(9), "gate channel ON → blocked");
+        assert!(!press_sp_switch(&mut u2, &mut scripts2, &mut ch2, 1) && !ch2.on(9), "gate channel ON → blocked");
         // Sister 2: gate 0 always allows.
-        let mut u3 = UseObjects::default();
-        u3.switches.push(SwitchObj { pos: [0.0, 0.5, -0.5], ch: 9, gate: 0, rest: 0, busy: false,
-            auto_delay: 0, value: 0, latch: 0, auto_ct: 0, placement: 0, sp: None, ssys_item: 0 });
-        let mut scripts3 = crate::nis::Scripts::default();
+        let (mut u3, mut scripts3) = sp_switch(9, 0, false);
         let mut ch3 = Channels::default();
-        assert!(u3.player_activate(&mut scripts3, &mut ch3, [0.0, 0.5, -0.5], [0.0, 0.0, 1.0], 1, &TestWorld, [0.0, 0.0, -0.5]),
-            "no gate → activates");
+        assert!(press_sp_switch(&mut u3, &mut scripts3, &mut ch3, 1), "no gate → activates");
     }
 
     /// docs/fields/switch.md +0x18: with param 4 (busy) set the switch is a ONE-SHOT — its latch
@@ -896,20 +873,15 @@ mod tests {
     /// 0x1b02a8:12-16]. Fail-first: the old port re-armed after a 60-tick cooldown.
     #[test]
     fn switch_busy_is_one_shot_never_rearms() {
-        let mut u = UseObjects::default();
-        u.switches.push(SwitchObj { pos: [0.0, 0.5, -0.5], ch: 9, gate: 0, rest: 0, busy: true,
-            auto_delay: 0, value: 0, latch: 0, auto_ct: 0, placement: 0, sp: None, ssys_item: 0 });
-        let mut scripts = crate::nis::Scripts::default();
+        let (mut u, mut scripts) = sp_switch(9, 0, true);
         let mut ch = Channels::default();
-        let head = [0.0, 0.5, -0.5]; let look = [0.0, 0.0, 1.0];
-        assert!(u.player_activate(&mut scripts, &mut ch, head, look, 1, &TestWorld, [0.0, 0.0, -0.5]), "first use activates");
+        assert!(press_sp_switch(&mut u, &mut scripts, &mut ch, 1), "first use activates");
         // Let the tick see the channel change (the game's mirror test bumps +0x18).
         u.tick(&[], &mut ch, 2, &mut scripts);
         assert_eq!(u.switches[0].latch, 1, "the channel change bumped the latch");
-        assert!(!u.player_activate(&mut scripts, &mut ch, head, look, 3, &TestWorld, [0.0, 0.0, -0.5]), "second use blocked");
+        assert!(!press_sp_switch(&mut u, &mut scripts, &mut ch, 3), "second use blocked");
         // After 61 ticks the game is still dead (the latch never resets).
         for f in 4..70 { u.tick(&[], &mut ch, f, &mut scripts); }
-        assert!(!u.player_activate(&mut scripts, &mut ch, head, look, 70, &TestWorld, [0.0, 0.0, -0.5]),
-            "a busy switch never re-arms");
+        assert!(!press_sp_switch(&mut u, &mut scripts, &mut ch, 70), "a busy switch never re-arms");
     }
 }
