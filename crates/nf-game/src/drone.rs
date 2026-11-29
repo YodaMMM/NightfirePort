@@ -2151,6 +2151,10 @@ pub struct Drone {
     /// The per-tick cached `switch_channels[chat_channel]` — the Drones::tick read, the same shape
     /// as `wait_channel_on` (the game reads the array directly in the UPDATE [M 0x1612e0:40]).
     pub chat_channel_on: bool,
+    /// The per-tick cached `switch_channels[10]`: `NDrone2_DSTATE_SpaceDrake` 0x16dee0 reads the
+    /// fixed channel 10 in its UPDATE (→ DeleteMe) and its bullet arm [M 0x16dee0:30, :51], not a
+    /// per-drone channel byte.
+    pub ch10_on: bool,
 }
 
 /// Normalise a vector (the grenade throw direction helper).
@@ -2395,7 +2399,7 @@ impl Drone {
             // copy: a fresh team != 2 drone holds the player, team 2 holds none — `type_setup`
             // refines it the moment the team byte resolves.
             opp_bond: true,
-            corpse: false, death_pending: false, hit_by_player: false, hit_by_drone: None, fail_reason: None, alert_status: 0, alert_status_prev: 0, alert_status_frame: 0, interro_armed: false, interro_min_dist: 0.0, interro_step: 0, interro_latch: None, assist_src: None, assist_ended: false, armed_peer_dist: f32::MAX, wait_channel: 0, wait_channel_on: false, route_blocked: false, chat_channel: 0, chat_channel_on: false,
+            corpse: false, death_pending: false, hit_by_player: false, hit_by_drone: None, fail_reason: None, alert_status: 0, alert_status_prev: 0, alert_status_frame: 0, interro_armed: false, interro_min_dist: 0.0, interro_step: 0, interro_latch: None, assist_src: None, assist_ended: false, armed_peer_dist: f32::MAX, wait_channel: 0, wait_channel_on: false, route_blocked: false, chat_channel: 0, chat_channel_on: false, ch10_on: false,
             alert_pending: 0,
             mission_wait_channel: 0,
             armed_peer_exit_dist: f32::MAX, lead_hide_latch: false,
@@ -3958,6 +3962,10 @@ impl Drone {
             UNSURRENDER_ANIM | DRAW_WEAPON => (0, false),
             AIM_CROUCH | AIM_STAND_RELOAD | AIM_CROUCH_RELOAD | COMBAT_OUT_OF_RANGE | COMBAT_NO_SIGHT | COMBAT_WAIT
                 | GO_TO_GOAL | DRONE_STUCK => (0, false),
+            // StandFiddle 0x1687c0 cases 6/8 → HandleImpact(SM+4, 0), 7/9/0x17-0x19 → (SM+4, 1): the
+            // fiddling guard takes the hit and resumes the fiddle [M 0x1687c0:31-49]. Without the arm
+            // the blast fell to GLOBAL (no case 9) and did nothing.
+            state::STAND_FIDDLE => (0, false),
             // HostageKiller 0x15c728 cases 6/8 → HandleImpact(0x56, 0): a shot captor ATTACKS (review
             // 2026-10-21 — the branch read "current"); HostageKillerAttack 0x15c940 passes its own state
             // (SM+4). The 7/9/0x17/0x18/0x19 group arms pass allow 1, raised in `on_explosion` below.
@@ -4174,6 +4182,12 @@ impl Drone {
             | HOSTAGE_KILLER | HOSTAGE_KILLER_ATTACK
             // EnemyMission's 7/9/0x17/0x18/0x19 group is (0x56, 1) like Idle's [M 0x15e1e8:87-95].
             | state::ENEMY_MISSION
+            // The search / noise / return-to-post states' group arm passes allow = 1 as well:
+            // SearchArea (0x56, 1) [M 0x165bf0:38-52], HeardNoiseAware / Suspect / Alert (0x56, 1)
+            // [M 0x16af20:37-51, 0x16b0e0:91-104 + :162, 0x16b540:62-76], GoToGoalPosition (SM+4, 1)
+            // [M 0x165640:159-177], StandFiddle (SM+4, 1) [M 0x1687c0:31-49] — a surviving guard
+            // staggers (0x54) before resuming.
+            | SEARCH_AREA | HEARD_NOISE_AWARE | HEARD_NOISE_SUSPECT | HEARD_NOISE_ALERT | GO_TO_GOAL | state::STAND_FIDDLE
             // escort-lead-substates (835): the ally family's group arm (resume, 1).
             | ALLY_LEAD_INIT | ALLY_LEAD | PLAYER_IN_WAY | LEAD_HIDE | ALLY_LEAD_WAIT | LEAD_MISSION_WAIT | LEAD_BOND_COMBAT
             | ALLY_LEAD_DONE | FOLLOW_INIT | FOLLOW | FOLLOW_WAIT | FOLLOW_DONE | GO_TO_GOAL_ALLY);
@@ -4319,6 +4333,13 @@ impl Drone {
     /// (unhandled → GLOBAL → dropped). `KnockedOut_Anim` (0x172a30 case 8/9) routes any bullet to Death_Anim — it
     /// arrives only via a scripted Message, since the bullet scan skips corpses.
     fn on_impact(&mut self, d: &Data, rng: &mut Rng, frame: u32, s: u8, punch: bool) -> bool {
+        // `NDrone2_DSTATE_SpaceDrake` 0x16dee0 case 8: `DroneFunc_HandleImpact(…, 0, 0)` only while
+        // switch_channels[10] is up; with the channel down the bullet is swallowed (return 1, no
+        // damage) [M 0x16dee0:50-56].
+        if s == state::SPACE_DRAKE && !punch {
+            if !self.ch10_on { return true; }
+            return self.on_bullet_resume(d, rng, frame, 0, false);
+        }
         // The stun families: a bullet (msg 8/9) → Death_Anim 0x44 [M 0x172bb0/0x1631c0/0x163350 case 8/9
         // → `Drone_SM_SetState(0x44)`; the taser family 0x162b98/0x162eb0/0x1630b8 case 8/9 the same;
         // the dart family 0x163430/0x163570/0x163700 case 8/9 the same, tranq-gun]. msg 6 (punch):
@@ -8650,10 +8671,11 @@ impl Drone {
                 true
             }
             (SPACE_DRAKE, msg::UPDATE) => {
-                // [M 0x16dee0 case 3]: switch_channels[10] set → SetState(0xb4). Drake's wait
-                // channel IS 10 [D placement #186 p3 = 10], so the per-tick cached
-                // wait_channel_on (Drones::tick) is that channel's live value.
-                if self.wait_channel_on { self.set_state(crate::kiko::DELETE_ME); }
+                // [M 0x16dee0 case 3]: switch_channels[10] set → SetState(0xb4). The game reads the
+                // fixed channel 10 (the fight gate), not the drone's wait channel: #140 carries none,
+                // so the old `wait_channel_on` read never fired and the hub Drake stayed through
+                // the fight.
+                if self.ch10_on { self.set_state(crate::kiko::DELETE_ME); }
                 else { self.set_stand_idle(d, rng, frame, false); } // channel off → SetStandIdleAnim(1) [M 0x16dee0:28-33, :47-48]
                 true
             }
@@ -8672,11 +8694,8 @@ impl Drone {
                 self.set_stand_idle(d, rng, frame, true);
                 true
             }
-            (SPACE_DRAKE, msg::BULLET) => {
-                // [M 0x16dee0 case 8]: DroneFunc_HandleImpact only while switch_channels[10] is on.
-                if self.wait_channel_on { self.on_bullet(d, rng, frame, s); }
-                true
-            }
+            // Case 8 (bullets) is `on_impact`'s SPACE_DRAKE arm: `handle` routes msg 8 there ahead
+            // of this match.
             // `NDrone2_DSTATE_ReturnToPatrolPath` 0x172810 (state 0x15; the tranq Tower band's
             // sighted wake target — reached from the stun recovery via the +0x118 resume slot
             // [M 0x1469b8:355, 0x163700]). Case 1 [M :12-14]: `ReFindMissionPath` 0x153a30 (the
@@ -8697,6 +8716,13 @@ impl Drone {
             (INIT_PATROL, msg::ENTER) => {
                 let patrols = (self.prop(d, 0x24) || self.prop(d, 0x25)) && self.assign_path(d, 4);
                 self.set_state(if patrols { PATROL } else { IDLE });
+                true
+            }
+            // Idle ENTER's first arm [M 0x15bf18:18-24]: on 0700001b a voice-set 0x14 drone (+0xD8 —
+            // placement #140, the station's Drake [D]) goes straight to SpaceDrake 0xc2, ahead of
+            // the vision bits and the mission-path check.
+            (IDLE, msg::ENTER) if d.level == 0x0700_001b && self.voice_type == 0x14 => {
+                self.set_state(SPACE_DRAKE);
                 true
             }
             (IDLE | ALERT | PATROL, msg::ENTER) => {
@@ -23292,6 +23318,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             // The chat pair's listen channel (+0x13D), cached for the 0x36 UPDATE the same way [M
             // 0x1612e0:40 reads switch_channels[+0x13D] every tick].
             dr.chat_channel_on = dr.chat_channel != 0 && self.channels.on(dr.chat_channel as u32);
+            dr.ch10_on = self.channels.on(10);
             { let _p = crate::prof::scope("drone: drawn gate");
               // level-0a-civilian-slide-cels — the game's own gate: the drone's linked cel
               // (`obj_cel`, obj+0x20, relinked every tick like `control_handle_cel_change`
@@ -26264,7 +26291,7 @@ mod tests {
             // copy: a fresh team != 2 drone holds the player, team 2 holds none — `type_setup`
             // refines it the moment the team byte resolves.
             opp_bond: true,
-            corpse: false, death_pending: false, hit_by_player: false, hit_by_drone: None, fail_reason: None, alert_status: 0, alert_status_prev: 0, alert_status_frame: 0, interro_armed: false, interro_min_dist: 0.0, interro_step: 0, interro_latch: None, assist_src: None, assist_ended: false, armed_peer_dist: f32::MAX, wait_channel: 0, wait_channel_on: false, route_blocked: false, chat_channel: 0, chat_channel_on: false, death_channel: 0, special_death: 0, special_spot: pos, special_yaw: 0.0,
+            corpse: false, death_pending: false, hit_by_player: false, hit_by_drone: None, fail_reason: None, alert_status: 0, alert_status_prev: 0, alert_status_frame: 0, interro_armed: false, interro_min_dist: 0.0, interro_step: 0, interro_latch: None, assist_src: None, assist_ended: false, armed_peer_dist: f32::MAX, wait_channel: 0, wait_channel_on: false, route_blocked: false, chat_channel: 0, chat_channel_on: false, ch10_on: false, death_channel: 0, special_death: 0, special_spot: pos, special_yaw: 0.0,
             alert_pending: 0,
             armed_peer_exit_dist: f32::MAX, lead_hide_latch: false,
             peer_latch: u32::MAX,
@@ -28547,5 +28574,122 @@ mod blast_audit_tests {
             drones.spawn_blast(d, [0.5, 0.0, 0.0], 8.0, 100.0, usize::MAX, 0x34, [100.0; 3], 2, 0x0600_0052, 8.0, 0);
             assert!(drones.list[0].blast.is_some(), "another owner's blast is delivered");
         });
+    }
+}
+
+#[cfg(test)]
+mod guard_idle_tests {
+    //! The non-combat guard states (Idle / SpaceDrake / the search and noise states / GoToGoal /
+    //! StandFiddle) against `NDrone2_StateFuncs` 0x29b300's DSTATE bodies [M each test].
+    use super::tests::drone_at;
+    use super::*;
+
+    macro_rules! empty_data {
+        ($level:expr, $keep:ident, $dname:ident) => {
+            empty_data!($level, $keep, $dname, nf_formats::drone::PropertyTables { descs: Vec::new(), masks: Vec::new(), types: Vec::new() });
+        };
+        ($level:expr, $keep:ident, $dname:ident, $props:expr) => {
+            let $keep = (
+                CollisionWorld::empty(),
+                nf_formats::drone::DroneAnimData { states: Vec::new(), info: Vec::new(), tables: Vec::new() },
+                $props,
+                std::collections::HashMap::<u32, nf_formats::anim::Script>::new(),
+                nf_formats::weapon::WeaponData { records: Vec::new(), ammo_cap: Vec::new(), ammo_raw: Vec::new() },
+                nf_formats::tuning::Tuning::default(),
+                std::collections::HashMap::<u32, nf_formats::anim::Sequence>::new(),
+                std::collections::HashMap::<u32, nf_formats::character::Skin>::new(),
+                std::collections::HashMap::<u8, nf_formats::character::Skeleton>::new(),
+                crate::nav::Network::default(),
+                Vec::<crate::cover::CoverNode>::new(),
+                nf_formats::hitbox::CollisionBones { human: Vec::new(), astronaut: Vec::new() },
+                Vec::<crate::aivolume::AiVolume>::new(),
+                std::collections::HashMap::<u32, crate::pickup::Model>::new(),
+                Vec::<crate::aipoint::AiPoint>::new(),
+            );
+            let $dname = Data { tables: &$keep.1, props: &$keep.2, scripts: &$keep.3, weapons: &$keep.4, world: &$keep.0, level: $level,
+                sequences: &$keep.6, skins: &$keep.7, skeletons: &$keep.8, nav: &$keep.9, covers: &$keep.10, tuning: &$keep.5,
+                hitboxes: &$keep.11, volumes: &$keep.12, sfx: None, models: &$keep.13, surfaces: None, voices: None,
+                difficulty: 2, ai_points: &$keep.14 };
+        };
+    }
+
+    /// `NDrone2_DSTATE_Idle` 0x15bf18 ENTER: on 0700001b a voice-set 0x14 drone (the station hub's
+    /// Drake, placement #140) goes to SpaceDrake 0xc2 [M :18-24]. SpaceDrake 0x16dee0: ENTER sets
+    /// health 10.0 [M :17]; bullets do nothing while switch_channels[10] is down [M :50-56];
+    /// UPDATE with channel 10 up → DeleteMe 0xb4 [M :29-33]. On the old code Idle never left for
+    /// 0xc2: the hub Drake ran a guard's Idle (sight, attack) and stayed through the fight.
+    #[test]
+    fn the_station_drake_waits_in_space_drake_and_leaves_on_the_fight_gate() {
+        empty_data!(0x0700_001b, keep, d);
+        let mut rng = Rng::new(0x5eed);
+        let mut dr = drone_at([0.0, 1.0, 0.0]);
+        dr.health = 100.0;
+        dr.voice_type = 0x14;
+        dr.state = state::IDLE;
+        dr.send(&d, &mut rng, 1, msg::ENTER);
+        assert_eq!(dr.state, state::SPACE_DRAKE, "Idle ENTER → 0xc2 on 0700001b for +0xD8 == 0x14 [M 0x15bf18:19-24]");
+        assert_eq!(dr.health, 10.0, "SpaceDrake ENTER: +0xAC = 10.0 [M 0x16dee0:17]");
+        dr.last_damage = 5.0;
+        dr.send(&d, &mut rng, 2, msg::BULLET);
+        assert_eq!(dr.health, 10.0, "channel 10 down: the bullet is swallowed [M 0x16dee0:51-56]");
+        assert_eq!(dr.state, state::SPACE_DRAKE);
+        dr.send(&d, &mut rng, 3, msg::UPDATE);
+        assert_eq!(dr.state, state::SPACE_DRAKE, "channel 10 down: he stays");
+        dr.ch10_on = true;
+        dr.send(&d, &mut rng, 4, msg::UPDATE);
+        assert!(dr.delete_me && !dr.present, "channel 10 up → DeleteMe 0xb4 [M 0x16dee0:30-31]");
+
+        // Sisters: another voice set on 0700001b, and voice 0x14 on another level, stay Idle.
+        let mut g = drone_at([0.0, 1.0, 0.0]);
+        g.health = 100.0;
+        g.voice_type = 0x18;
+        g.state = state::IDLE;
+        g.send(&d, &mut rng, 1, msg::ENTER);
+        assert_eq!(g.state, state::IDLE, "voice 0x18 (the astronauts) keeps Idle");
+        empty_data!(0x0700_0001, keep2, d2);
+        let mut h = drone_at([0.0, 1.0, 0.0]);
+        h.health = 100.0;
+        h.voice_type = 0x14;
+        h.state = state::IDLE;
+        h.send(&d2, &mut rng, 1, msg::ENTER);
+        assert_eq!(h.state, state::IDLE, "the redirect is 0700001b only [M 0x15bf18:19]");
+    }
+
+    /// The search / noise / return-to-post states pass allow = 1 for a blast (case 9): a guard
+    /// who survives it staggers (ExplosiveImpact 0x54) before going on [M SearchArea 0x165bf0:38-52,
+    /// HeardNoiseAware 0x16af20:37-51, HeardNoiseSuspect 0x16b0e0:91-104 + :162, HeardNoiseAlert
+    /// 0x16b540:62-76, GoToGoalPosition 0x165640:159-177]. On the old code these took the allow-0
+    /// arm: hostile at once (or, GoToGoal, nothing but the damage), never the stagger.
+    #[test]
+    fn a_blast_staggers_searching_and_returning_guards() {
+        empty_data!(0x0700_0005, keep, d);
+        for (s, resume) in [(state::SEARCH_AREA, state::ATTACK), (state::HEARD_NOISE_AWARE, state::ATTACK),
+                (state::HEARD_NOISE_SUSPECT, state::ATTACK), (state::HEARD_NOISE_ALERT, state::ATTACK),
+                (state::GO_TO_GOAL, state::GO_TO_GOAL)] {
+            let mut rng = Rng::new(0x5eed);
+            let mut dr = drone_at([0.0, 1.0, 0.0]);
+            dr.health = 100.0;
+            dr.state = s;
+            dr.last_damage = 5.0;
+            dr.send(&d, &mut rng, 2, msg::EXPLOSION);
+            assert_eq!(dr.state, state::EXPLOSIVE_IMPACT, "state {s:#x}: the blast staggers (0x54)");
+            assert_eq!(dr.impact_resume, resume, "state {s:#x}: the stamped resume");
+        }
+    }
+
+    /// `NDrone2_DSTATE_StandFiddle` 0x1687c0 cases 6-9/0x17-0x19 → HandleImpact(SM+4, allow) [M
+    /// :31-49]: a blast staggers the fiddling guard, who then resumes the fiddle. On the old code
+    /// the state had no impact arm and the blast fell to GLOBAL (no case 9): no damage at all.
+    #[test]
+    fn a_blast_hits_a_fiddling_guard() {
+        empty_data!(0x0700_0005, keep, d);
+        let mut rng = Rng::new(0x5eed);
+        let mut dr = drone_at([0.0, 1.0, 0.0]);
+        dr.health = 100.0;
+        dr.state = state::STAND_FIDDLE;
+        dr.last_damage = 5.0;
+        dr.send(&d, &mut rng, 2, msg::EXPLOSION);
+        assert_eq!(dr.state, state::EXPLOSIVE_IMPACT, "the blast staggers the fiddler [M 0x1687c0:39-49]");
+        assert_eq!(dr.impact_resume, state::STAND_FIDDLE, "resume = SM+4, the fiddle [M 0x1687c0:47-48]");
     }
 }
