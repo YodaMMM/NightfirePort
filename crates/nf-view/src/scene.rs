@@ -2939,6 +2939,9 @@ impl Sim {
         let toggled = watch && fire_new;
         if (input.mode_switch || toggled)
                 && self.gun.switch_state == 0 && self.gun.reload_state == 0 && !self.gun.fire_state && !fire_busy
+                // `anim+0xf4 == 0` also refuses the aim raise / lower (states 0xF / 0x10 — the
+                // port's `view_aim_anim`) [M 0x1a24c8: the mode block's view-state gate].
+                && self.view_aim_anim.is_none()
                 && !(aiming && self.weapons.flags(self.gun.weapon as usize) & 0x40 != 0)
             {
                 if let Some(w) = self.weapons.records.get(self.gun.weapon as usize) {
@@ -2962,13 +2965,21 @@ impl Sim {
                         if cur >= 1 && cur <= 0x47 { self.gun.prev_weapon = cur; }
                         if cur >= 0x4a && cur <= 0x5e { self.gun.prev_gadget = if cur == 0x55 { 0x54 } else { cur }; }
                         self.gun.switch_request = new;
-                        // fix-fire-modes3 [M 0x1a24c8:213-228]: a LANDED twin switch resets the zoom —
-                        // `BLData+0x8D4 = 1.0` unconditionally, then `+0x8D8 = weapon_data[twin]+0x88`
-                        // (the twin's own zoom cap) with `+0x8D4` clamped to it. The port's cap follows
-                        // the equipped record per tick already (the zoom block reads +0x88 of the held
-                        // weapon), so the reset is `zoom`/`zoom_target` = 1.0.
-                        self.zoom = 1.0;
-                        self.zoom_target = 1.0;
+                        // A LANDED twin switch re-seeds the zoom TARGET only [M Player_Weapon 0x1a24c8:
+                        // 246-260]: `BLData+0x8D4 = 1.0`, then — with PlayerSetting+6 (boot default 1)
+                        // and the aim bit set — `+0x8D4 = the remembered zoom of the HELD record's base`
+                        // (`BL+0x1B4 + base·0xC`; only +0x63 was written, +0x62 is still the old weapon),
+                        // `+0x8D8 = +0x88` with the target clamped to it. The current magnification
+                        // `+0x8D0` is not written: `Player_Zoom` eases it toward the target. Aimed, a
+                        // non-scoped twin pair (the Militek MGL 0x2A/0x2B, 0x18/0x19 — no +0x68 & 0x40,
+                        // so the press is allowed while aiming, and the variant swap's view state 8 keeps
+                        // the aim bit for them [M 0x1a24c8:66-99]) keeps its zoom; unaimed, the zoom eases
+                        // out. The port used to snap both floats to 1.0.
+                        self.zoom_target = nf_game::gun::twin_switch_zoom_target(
+                            self.aiming,
+                            self.zoom_saved.get(self.weapons.base(cur as usize) as usize).copied().unwrap_or(1.0),
+                            self.weapons.zoom(cur as usize),
+                        );
                         self.zoom_wheel = false;
                     }
                     if let Some(m) = sw.new_mode {
@@ -3015,7 +3026,11 @@ impl Sim {
         // `Player_WeaponChange`'s own refusals [M 0x1a6f80:24-58]: the substates {2, 10, 12, 13, 16}; the
         // held ids 0x47 (hands — on a ladder or wire the weapon comes back with the dismount, not the
         // cycle) and 0x5D/0x5E; and the aim bit (no cycling with the gun raised).
-        let cycle_ok = can_request && !self.aiming && !matches!(self.gun.weapon, 0x47 | 0x5d | 0x5e)
+        // The view-state refusals include the aim raise / lower (states 0xF / 0x10 — the port's
+        // `view_aim_anim`) [M 0x1a6f80:30-47, the case list 0xe/0xf]: a cycle press while the
+        // gun comes up or goes down is dropped, as is one while the lower plays with the aim bit
+        // already clear.
+        let cycle_ok = can_request && !self.aiming && self.view_aim_anim.is_none() && !matches!(self.gun.weapon, 0x47 | 0x5d | 0x5e)
             && !matches!(self.bond.substate, 2 | 10 | 12 | 13 | 0x10);
         if can_request {
             let owned = self.drones.inventory.owned.clone();

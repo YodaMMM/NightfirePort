@@ -424,6 +424,14 @@ pub fn zoom_tick(cur: &mut f32, target: &mut f32, max: f32, axis: f32) -> Option
 /// [M Player_Weapon 0x1a24c8:170-182].
 pub fn initial_saved_zoom(max: f32) -> f32 { max.max(0.0).sqrt() }
 
+/// The zoom target a landed twin switch writes (`BLData+0x8D4`) [M Player_Weapon 0x1a24c8:246-260]:
+/// 1.0, or with the aim bit set (and PlayerSetting+6, boot default 1) the held record's remembered
+/// zoom `saved`, clamped to its cap `max` (+0x88). The current magnification is left alone.
+pub fn twin_switch_zoom_target(aiming: bool, saved: f32, max: f32) -> f32 {
+    let t = if aiming { saved } else { 1.0 };
+    if max < t { max } else { t }
+}
+
 /// The fields of a `weapon_data` record the trigger uses.
 #[derive(Clone, Copy, Debug)]
 pub struct GunParams {

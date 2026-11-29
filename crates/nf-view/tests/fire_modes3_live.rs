@@ -537,7 +537,7 @@ fn crossbow_mode_press_is_inert_and_fires_single() {
 
 /// The sniper family (Winter Tactical 0x1E ↔ 0x1F): the mode press lands the Armor-Piercing twin
 /// (damage 40 → 60 [L +0x0C]), the zoom cap is the record's +0x88 (10.0 [L]) and a landed mode
-/// press RESETS the zoom to 1.0 [M Player_Weapon 0x1a24c8:213-228].
+/// press with the aim down sets the zoom TARGET to 1.0 [M Player_Weapon 0x1a24c8:246-260].
 #[test]
 fn sniper_mode_press_resets_zoom_and_swaps_damage() {
     let Some(iso) = iso() else { eprintln!("NF_ISO not set — skipping"); return };
@@ -566,10 +566,88 @@ fn sniper_mode_press_resets_zoom_and_swaps_damage() {
     let w = mode_press(&mut scene);
     assert_eq!(w, 0x1f, "the mode press landed the Armor-Piercing twin 0x1F");
     let zoom_after = { let sim = scene.sim.as_ref().unwrap(); sim.zoom };
-    assert_eq!(zoom_after, 1.0, "the landed mode press reset the zoom to 1.0 [M 0x1a24c8:216]");
+    assert_eq!(zoom_after, 1.0, "aim down, the landed mode press leaves the zoom target at 1.0 and the zoom has eased there [M 0x1a24c8:246-260, 0x1a1a70]");
     // Sister: the Armor-Piercing twin's own cap is also 10.0 [L 0x1F +0x88].
     let cap1f = { let sim = scene.sim.as_ref().unwrap(); sim.weapons.zoom(0x1f as usize) };
     assert_eq!(cap1f, 10.0, "the twin's zoom cap [L]");
+}
+
+/// The Militek MGL (0x2A ↔ 0x2B) has a zoom (+0x88 = 2.0 [D]) and no scope bit (+0x68 & 0x40 clear
+/// [D]), so the mode press works WHILE aiming. A landed twin switch writes only the zoom TARGET:
+/// with the aim bit set it is the held base's remembered zoom (sqrt(2) at level start) clamped to
+/// +0x88, and the current magnification `BLData+0x8D0` is not touched [M Player_Weapon 0x1a24c8:
+/// 246-260; Player_Zoom 0x1a1a70]. The aim survives the variant swap (view state 8 is not in the
+/// non-scoped clear set [M 0x1a24c8:66-99]), so the aimed view stays zoomed through the press.
+#[test]
+fn aimed_twin_switch_keeps_the_zoom() {
+    let Some(iso) = iso() else { eprintln!("NF_ISO not set — skipping"); return };
+    let mut scene = load(&iso);
+    tick(&mut scene, 30);
+    assert!(give(&mut scene, 0x2a, 6), "give the MGL");
+    assert!(draw(&mut scene, 0x2a), "draw the MGL");
+    {
+        let sim = scene.sim.as_ref().unwrap();
+        assert_eq!(sim.weapons.zoom(0x2a), 2.0, "the MGL's zoom cap [D 0x2A +0x88]");
+        assert_eq!(sim.weapons.flags(0x2a) & 0x40, 0, "the MGL has no scope bit [D]");
+    }
+    let aim = Input { aiming: true, ..Default::default() };
+    for _ in 0..90 { scene.sim.as_mut().unwrap().step_bond(aim, false, false, false); }
+    let before = { let sim = scene.sim.as_ref().unwrap(); assert!(sim.aiming, "the aim bit is up"); sim.zoom };
+    assert!((before - 2f32.sqrt()).abs() < 1e-3, "aimed at the remembered zoom sqrt(2) (zoom {before})");
+    arm_record(&mut scene, 0x2b, 6);
+    scene.sim.as_mut().unwrap().step_bond(Input { aiming: true, mode_switch: true, ..Default::default() }, false, false, false);
+    assert_eq!(scene.sim.as_ref().unwrap().gun.switch_request, 0x2b, "the aimed mode press requested the delay twin");
+    let mut min_zoom = f32::MAX;
+    for _ in 0..200 {
+        scene.sim.as_mut().unwrap().step_bond(aim, false, false, false);
+        let sim = scene.sim.as_ref().unwrap();
+        min_zoom = min_zoom.min(sim.zoom);
+        if sim.gun.weapon == 0x2b && sim.gun.switch_state == 0 { break; }
+    }
+    let sim = scene.sim.as_ref().unwrap();
+    assert_eq!(sim.gun.weapon, 0x2b, "the twin landed");
+    assert!(sim.aiming, "the aim bit survived the variant swap");
+    assert!(min_zoom > 1.4, "the zoom never dropped through the press (lowest {min_zoom}, before {before})");
+    // Sister: the aim fall still eases the zoom out to 1.0.
+    for _ in 0..60 { scene.sim.as_mut().unwrap().step_bond(Default::default(), false, false, false); }
+    assert_eq!(scene.sim.as_ref().unwrap().zoom, 1.0, "the aim fall returns the zoom to 1.0");
+}
+
+/// While the sniper's aim raise plays (view state 0xF — the port's `view_aim_anim`), the game's
+/// view-state gates drop both the mode press [M Player_Weapon 0x1a24c8: `anim+0xf4 == 0`] and the
+/// weapon-cycle press [M Player_WeaponChange 0x1a6f80:30-47, states 0xF/0x10 refused]. After the
+/// raise the cycle stays refused by the aim bit; with the aim down and the gun idle both work.
+#[test]
+fn switch_and_mode_presses_are_dropped_during_the_aim_raise() {
+    let Some(iso) = iso() else { eprintln!("NF_ISO not set — skipping"); return };
+    let mut scene = load(&iso);
+    tick(&mut scene, 30);
+    assert!(give(&mut scene, 0x1e, 10), "give the Tactical Sniper");
+    assert!(draw(&mut scene, 0x1e), "draw the Tactical Sniper");
+    arm_record(&mut scene, 0x1f, 10);
+    assert_ne!(scene.sim.as_ref().unwrap().weapons.raise_script(0x1e), 0, "the sniper has an aim raise [D +0xB8]");
+    // Raise the gun, then press while the raise plays.
+    let aim = Input { aiming: true, ..Default::default() };
+    let mut raising = false;
+    for _ in 0..4 {
+        scene.sim.as_mut().unwrap().step_bond(aim, false, false, false);
+        if scene.sim.as_ref().unwrap().view_aim_anim.is_some() { raising = true; break; }
+    }
+    assert!(raising, "the aim raise is playing");
+    scene.sim.as_mut().unwrap().step_bond(Input { aiming: true, mode_switch: true, ..Default::default() }, false, false, false);
+    scene.sim.as_mut().unwrap().step_bond(aim, false, false, false);
+    scene.sim.as_mut().unwrap().step_bond(Input { aiming: true, weapon_cycle: 1, ..Default::default() }, false, false, false);
+    {
+        let sim = scene.sim.as_ref().unwrap();
+        assert!(sim.view_aim_anim.is_some() || sim.aiming, "still raising (or raised) after the presses");
+        assert_eq!(sim.gun.switch_request, 0x1e, "the presses during the raise were dropped");
+        assert_eq!(sim.gun.switch_state, 0, "no switch started");
+    }
+    // Sister: the aim down and the gun idle, the mode press lands the twin.
+    for _ in 0..60 { scene.sim.as_mut().unwrap().step_bond(Default::default(), false, false, false); }
+    assert!(scene.sim.as_ref().unwrap().view_aim_anim.is_none(), "the lower finished");
+    let w = mode_press(&mut scene);
+    assert_eq!(w, 0x1f, "idle, the mode press lands the Armor-Piercing twin");
 }
 
 /// The Torpedo Launcher (0x30): a homing round with NO rocket camera (+0x6C = 0x20200 — the homing
