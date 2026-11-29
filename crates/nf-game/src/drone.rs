@@ -1263,7 +1263,8 @@ pub struct Drone {
     /// `+0x4FC` alert bits others can see (0x10 attacking, 1 shouted, …; observers get the source's bits << 16),
     /// `+0x524` frame the attack began, `+0x4F8 & 0x20000` already alerted by another drone, `+0x4F8 & 0x2000` may notice.
     pub alert_bits: u32,
-    /// `+0x22C`: Bond's visibility factor from the AI volumes he stands in (`Drone_ProcessOpponents`).
+    /// `+0x22C`: the opponent's visibility factor from the AI volumes holding it (`Drone_ProcessOpponents`
+    /// 0x1390c0): Bond's (crouch ×0.75) for a Bond opponent, the picked drone's or copter's for a team-2 one.
     pub light: f32,
     pub attack_frame: u32,
     pub alerted_by_drone: bool,
@@ -21550,6 +21551,21 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             // — its opponent is the drone-list walk's pick (docs/systems/ally-heard-noise.md §1).
             let (team2_picks, team2_cursors) = self.team2_opponent_picks(d);
             let view_bones = self.bond_view_bones;
+            // `+0x22C` per drone [M 0x1390c0:44-91]: the walk reads the opponent pointer `+0x170`
+            // as the PREVIOUS control pass left it (FindOpponent runs after InitComms). Bond →
+            // his factor (with the crouch ×0.75); any other opponent (a team-2 drone's guard or
+            // copter pick) → the product of the zone-0 boxes holding THAT object's obj+0x30, no
+            // crouch term (the class-2 `+0x52C` copy at :50-52 is always overwritten by the
+            // :59-82 arm); no opponent → `+0x22C` is not written (the stale value stands). The old
+            // port gave every drone Bond's factor, so an ally's view of a guard in a shadow box
+            // followed where Bond stood.
+            let opp_light: Vec<Option<f32>> = self.list.iter().map(|x| {
+                if let Some(o) = x.opp_drone {
+                    self.list.get(o).map(|t| crate::aivolume::visibility_factor(d.volumes, t.pos, false))
+                } else if let Some(k) = x.opp_copter {
+                    self.copters.iter().find(|c| c.placement == k).map(|c| crate::aivolume::visibility_factor(d.volumes, c.pos(), false))
+                } else if x.team == 2 { None } else { Some(light) }
+            }).collect();
             for (i, dr) in self.list.iter_mut().enumerate().filter(|(_, x)| x.present) {
                 // `Drone_GetOpponentInfo` 0x138f68:16-18 returns at once unless `+0x4F8 & 0x100`
                 // (the port's `enabled`; `NDrone2_Enable` 0x149dd0 clears it with the 0xffe7fe5f
@@ -21558,7 +21574,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                 // the stale distance in its engage-range pick (0x58 vs 0x67). The aim point stays
                 // live (the `opp_target` fold is SetOpponentAimPos', not this function's).
                 if dr.enabled { dr.opponent_info(player); dr.set_opponent_aim_pos(player, view_bones.as_ref()); } else { dr.opp_target = player.target; }
-                dr.light = light; dr.player_pos = player.pos; if vision_open { dr.seen = false; } dr.bond_armed = armed; dr.stat_ok = stat_ok;
+                if let Some(l) = opp_light[i] { dr.light = l; } dr.player_pos = player.pos; if vision_open { dr.seen = false; } dr.bond_armed = armed; dr.stat_ok = stat_ok;
                 // A disabled team-2 drone ran no `FindOpponent` (ControlSTANDARD 0x1490f0:140-143)
                 // and no `GetOpponentInfo` (0x138f68:16-18): pick, cursor, distance and bearing
                 // all keep their last values.
@@ -29229,5 +29245,59 @@ mod guard_idle_tests {
         dr.send(&d, &mut rng, 2, msg::EXPLOSION);
         assert_eq!(dr.state, state::EXPLOSIVE_IMPACT, "the blast staggers the fiddler [M 0x1687c0:39-49]");
         assert_eq!(dr.impact_resume, state::STAND_FIDDLE, "resume = SM+4, the fiddle [M 0x1687c0:47-48]");
+    }
+}
+
+#[cfg(test)]
+mod ai_volume_opponent_tests {
+    use super::tests::drone_at;
+    use super::*;
+
+    /// `Drone_ProcessOpponents` 0x1390c0:44-91: a drone whose opponent is another drone gets the
+    /// zone-0 factor at THAT drone's position (the :59-82 walk over `+0x170`'s obj+0x30), not
+    /// Bond's. An ally aiming at a guard who stands in a 0.5 shadow box reads 0.5 while Bond stands
+    /// in the open (the old code wrote Bond's 1.0), and keeps 0.5 when Bond steps into a 0.25 box
+    /// (the old code wrote 0.25). A guard on Bond reads Bond's factor in both.
+    #[test]
+    fn an_ally_reads_its_target_guards_shadow_box_not_bonds() {
+        let world = CollisionWorld::empty();
+        let tables = nf_formats::drone::DroneAnimData { states: Vec::new(), info: Vec::new(), tables: Vec::new() };
+        let props = nf_formats::drone::PropertyTables { descs: Vec::new(), masks: Vec::new(), types: Vec::new() };
+        let scripts = std::collections::HashMap::new();
+        let weapons = nf_formats::weapon::WeaponData { records: Vec::new(), ammo_cap: Vec::new(), ammo_raw: Vec::new() };
+        let seqs = std::collections::HashMap::new();
+        let skins = std::collections::HashMap::new();
+        let skeletons = std::collections::HashMap::new();
+        let nav = crate::nav::Network::default();
+        let covers = Vec::new();
+        let mut tuning = nf_formats::tuning::Tuning::default();
+        crate::tuning::read_tuning_vars(&mut tuning, 0x0700_0016);
+        let hitboxes = nf_formats::hitbox::CollisionBones { human: Vec::new(), astronaut: Vec::new() };
+        let bx = |c: V3, f: f32| crate::aivolume::AiVolume { m: crate::aivolume::matrix([0.0; 3], c), half: [2.0; 3], factor: f, kind: 0, placement: 0, src: None };
+        let volumes = vec![bx([20.0, 0.0, 20.0], 0.5), bx([-40.0, 0.0, -40.0], 0.25)];
+        let models = std::collections::HashMap::new();
+        let ai_points = Vec::new();
+        let d = Data { tables: &tables, props: &props, scripts: &scripts, weapons: &weapons, world: &world, level: 0x0700_0016,
+            sequences: &seqs, skins: &skins, skeletons: &skeletons, nav: &nav, covers: &covers, tuning: &tuning,
+            hitboxes: &hitboxes, volumes: &volumes, sfx: None, models: &models, surfaces: None, voices: None,
+            difficulty: 2, ai_points: &ai_points };
+        let mut ally = drone_at([0.0, 0.0, 0.0]);
+        ally.present = true;
+        ally.team = 2;
+        ally.opp_drone = Some(1);
+        let mut guard = drone_at([20.0, 0.0, 20.0]);
+        guard.present = true;
+        let mut drones = Drones::new(vec![ally, guard], Rng::new(0x5eed));
+        let mut player = Player::default();
+        player.pos = [-80.0, 0.0, -80.0];
+        drones.list[0].opp_drone = Some(1);
+        drones.tick_inner(&d, &player);
+        assert_eq!(drones.list[0].light, 0.5, "the target guard's box [M 0x1390c0:59-82]");
+        assert_eq!(drones.list[1].light, 1.0, "the guard on Bond: Bond in the open");
+        player.pos = [-40.0, 0.0, -40.0];
+        drones.list[0].opp_drone = Some(1);
+        drones.tick_inner(&d, &player);
+        assert_eq!(drones.list[0].light, 0.5, "Bond's box does not reach the ally's view of the guard");
+        assert_eq!(drones.list[1].light, 0.25, "the guard on Bond reads Bond's box [M 0x1390c0:19-39, :55-57]");
     }
 }
