@@ -523,16 +523,36 @@ fn qclaw_reels_to_the_crane_pulley() {
         let (turn, look) = aim_at(&w, target);
         w.scene.sim.as_mut().unwrap().step_bond(nf_game::player::Input { turn, look, ..Default::default() }, false, false, false);
     }
-    let mut hung = false;
+    // qclaw-bolt: the reel up to #259 runs past the crane's top, and the game's reel ends there:
+    // once the 15-tick hold (BL+0x15E) is out, a reel tick whose feet flag is set (the collision
+    // pass's `Player_FeetOnPoint` down-ray finds the crane beam under Bond) goes to phase 4 and
+    // back to the walk [M Player_SSGrapple 0x192860:51-52, :85-90 → :65, :68-72; the flag from
+    // Player_CollisionHandler 0x1949a8:75-77]. So the claw puts Bond ON the crane beside the
+    // pulley — standing — rather than hanging under it. The old expectation (a phase-2 hang) was the
+    // port's missing feet exit.
+    let mut latched = false;
+    let mut outcome = None;
     for _ in 0..1200 {
         let (turn, look) = aim_at(&w, target);
         w.scene.sim.as_mut().unwrap().step_bond(nf_game::player::Input { turn, look, ..Default::default() }, true, false, false);
         let sim = w.scene.sim.as_ref().unwrap();
-        if sim.bond.grapple.as_ref().map(|g| g.phase) == Some(2) { hung = true; break; }
+        latched |= sim.bond.grapple.is_some();
+        if sim.bond.grapple.as_ref().map(|g| g.phase) == Some(2) { outcome = Some("hang"); break; }
+        if latched && sim.bond.grapple.is_none() { outcome = Some("feet"); break; }
     }
-    assert!(hung, "the claw hangs Bond at the pulley [D #259; M 0x192860], phase {:?} pos {:?}",
-        w.scene.sim.as_ref().unwrap().bond.grapple.as_ref().map(|g| g.phase),
-        w.scene.sim.as_ref().unwrap().bond.pos);
+    assert!(latched, "the claw latches the pulley [D #259; M Bullet_Delete 0x12e660:50-55]");
+    if outcome == Some("feet") {
+        for _ in 0..60 { w.scene.sim.as_mut().unwrap().step_bond(Default::default(), false, false, false); }
+    }
+    let sim = w.scene.sim.as_ref().unwrap();
+    let p = sim.bond.pos;
+    let d = ((p[0] - target[0]).powi(2) + (p[1] - target[1]).powi(2) + (p[2] - target[2]).powi(2)).sqrt();
+    eprintln!("[0d] the pulley reel ended by {outcome:?} at {p:?} grounded {}", sim.bond.grounded);
+    assert!(outcome.is_some() && d < 3.5 && p[1] > 13.5,
+        "the claw carries Bond up to the pulley [D #259; M 0x192860] — {outcome:?} at {p:?}");
+    if outcome == Some("feet") {
+        assert!(sim.bond.grounded, "the feet exit leaves Bond standing on the crane, got {p:?}");
+    }
 }
 
 fn aim_at(w: &Walker, target: [f32; 3]) -> (f32, f32) {

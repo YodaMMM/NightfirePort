@@ -550,6 +550,33 @@ fn claw_aim_and_fire(w: &mut Walker, point: [f32; 3], ticks: u32) -> bool {
 /// 515-528], the reel [M Player_SSGrapple 0x192860:79-121] lifts Bond through the duct's open
 /// strip and hangs over the east vent lane; the drift south (fire held) and the release land him
 /// on the lane (2.40).
+/// The route lid over the mouths' shaft (SP #274): stand under it, look up at the lid's use
+/// sphere and press the use key until the SP's replay runs; then wait out the script's open
+/// (stream 0 runs 0x02000750 to key 60 and swaps in 0x02000751 at key 61 [D 0x06000A3B s0]).
+fn open_the_mouths_lid(w: &mut Walker) {
+    let lid = [45.286327f32, 2.3715038, 42.876984]; // the lid's use sphere centre [D the SP's entity pick]
+    let _ = w.try_walk_to(Wp::new(45.2, -0.6, 42.95).r(0.15), "under the mouths' lid");
+    let spi = w.scene.sim.as_ref().unwrap().drones.scripts.players.iter().position(|p| p.placement == 274).expect("the lid SP #274 [D]");
+    let mut opened = false;
+    for k in 0..120 {
+        let b = &w.scene.sim.as_ref().unwrap().bond;
+        let h = b.head();
+        let (dx, dy, dz) = (lid[0] - h[0], lid[1] - h[1], lid[2] - h[2]);
+        let yaw = dx.atan2(dz);
+        let look = dy.atan2((dx * dx + dz * dz).sqrt()) / std::f32::consts::FRAC_PI_2;
+        let inp = nf_game::player::Input {
+            turn: wrap_pi(yaw - b.yaw).clamp(-0.08, 0.08),
+            look: (look - b.pitch).clamp(-0.08, 0.08),
+            ..Default::default()
+        };
+        w.tick(inp, k > 30 && k % 6 == 0);
+        if w.scene.sim.as_ref().unwrap().drones.scripts.players[spi].state != 1 { opened = true; break; }
+    }
+    assert!(opened, "the use key opens the mouths' lid SP #274 [M SP_Activate 0x1dc338]");
+    for _ in 0..90 { w.tick(nf_game::player::Input::default(), false); }
+    eprintln!("[014] the mouths' lid opened; SP #274 state {}", w.scene.sim.as_ref().unwrap().drones.scripts.players[spi].state);
+}
+
 fn claw_up_from_the_mouths_arm(w: &mut Walker) {
     // The stance sits between the trench grating's slats (z 42.39 and 43.39 take the bolt 1.66 up
     // [the walled-pick stance scan]).
@@ -560,6 +587,15 @@ fn claw_up_from_the_mouths_arm(w: &mut Walker) {
     // low draw. The re-plan is the player's own: a low hang lets go, drops back into the arm and
     // fires again (each shot a fresh draw), up to eight tries.
     let mp = [45.30f32, 4.79, 42.86]; // [D grapple #626; the level table]
+    // THE LID FIRST. The shaft over the mouths' arm is shut by the route lid SP #274
+    // "Vent_StoreRoom_Graphic" (kind 0xD9, script 0x06000A3B [D placement]): the preload leaves its
+    // key-1 prop 0x02000750 lying across the shaft at y 2.35-2.40 [M SP_LoadScript 0x1dbc08:46-54;
+    // D 0x06000A3B s0 t1], and the claw's bolt stops on it — the live trench shot held its rope end
+    // at y 2.342 with no latch [L PCSX2 2026-11-29, live-1129-qclaw run.txt; M the claw's
+    // surface-pass skip, Bullet_CollisionHandler 0x12ce80:145-160]. The player opens it the way the
+    // route lids open: the use key on the lid (mask 4 → `SP_Activate` 0x1dc338 → the replay, SP_Update
+    // 0x1dbda8 state 1), looking up at it from the trench.
+    open_the_mouths_lid(w);
     let mut hung = false;
     for attempt in 0..8 {
         // The stance sits between the grating's slats; a re-walk ends within 0.06 of it (a
@@ -600,12 +636,22 @@ fn claw_up_from_the_mouths_arm(w: &mut Walker) {
         let p = b.pos;
         b.grapple.is_none() && b.grounded && p[1] > 1.8 && p[1] < 3.6 && p[2] < 48.4 && p[0] > 44.0 && p[0] < 47.0
     };
-    // The hang from this side already sits over the lane's open strip (z 42.3..43.5 [D the
-    // down-ray grid]) — no drift: the straight release drops onto the lane.
-    {
-        let p = w.scene.sim.as_ref().unwrap().bond.pos;
-        assert!(p[2] > 42.3 && p[2] < 43.5, "the hang sits over the lane's open strip, got {p:?}");
+    // With the lid open the hang sits over the open shaft (the lid's own span, x 44.54-46.03,
+    // z 42.16-43.60 [D the lid prop's posed box]), so a straight release drops Bond back into the
+    // trench. The player drifts on the rope (fire held — the hang's own drift [M Player_Move
+    // 0x191dd0 through Player_SSGrapple]) south past the shaft's edge over the lane, then lets go.
+    // [the drift sweep: z 41.8 and 44.0 land on the lane at y 2.95; x 44.2 / 46.4 fall back into the trench]
+    let target: [f32; 2] = [45.29, 41.8];
+    for _ in 0..120 {
+        let b = &w.scene.sim.as_ref().unwrap().bond;
+        let (ex, ez) = (target[0] - b.pos[0], target[1] - b.pos[2]);
+        if ex.abs() < 0.06 && ez.abs() < 0.06 { break; }
+        let (s, c) = (b.yaw.sin(), b.yaw.cos());
+        // The hang drift's lanes: pos.x += c·strafe + s·forward, pos.z += −s·strafe + c·forward.
+        let (vs, vf) = (c * ex - s * ez, s * ex + c * ez);
+        w.tick_fire(nf_game::player::Input { strafe: (vs * 8.0).clamp(-1.0, 1.0), forward: (vf * 8.0).clamp(-1.0, 1.0), ..Default::default() });
     }
+    eprintln!("[014] drifted on the rope to {:?}", w.scene.sim.as_ref().unwrap().bond.pos);
     // The release: the first no-fire tick detaches [M 0x192860:56-66].
     let mut lane = false;
     for _ in 0..400 {

@@ -393,8 +393,14 @@ fn the_vent_route_reaches_the_storeroom() {
     }
     assert!(scene.sim.as_ref().unwrap().bond.grapple.is_some(), "the claw latches from the ledge [M 0x195da0]");
     tick(&mut scene, 200, Default::default(), true, false);
+    // qclaw-bolt: from this ledge the reel ends on the feet exit — the feet reach the bridge roof
+    // after the 15-tick hold and Bond stands there [M Player_SSGrapple 0x192860:85-90; the reel
+    // survey's 07000011 icon-0 row]. The old step off the hang (south 30 ticks) is the hang's; a
+    // standing Bond already sits back from the grill, and the same step would put him on its edge
+    // (the open grill then swallowed him at y 51.98). A hang (no feet exit) keeps the old step.
+    let standing = scene.sim.as_ref().unwrap().bond.grapple.is_none();
     { let sim = scene.sim.as_mut().unwrap(); sim.bond.yaw = std::f32::consts::PI; sim.bond.pitch = 0.0; }
-    tick(&mut scene, 30, nf_game::player::Input { forward: 1.0, ..Default::default() }, false, false);
+    if !standing { tick(&mut scene, 30, nf_game::player::Input { forward: 1.0, ..Default::default() }, false, false); }
     tick(&mut scene, 40, Default::default(), false, false);
     assert!(scene.sim.as_ref().unwrap().bond.pos[1] > 53.0, "Bond stands on the bridge roof");
     let grill = |s: &nf_view::scene::Scene, k: usize| s.sim.as_ref().unwrap().drones.sss.list[k].pos();

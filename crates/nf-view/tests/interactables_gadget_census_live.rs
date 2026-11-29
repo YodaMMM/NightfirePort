@@ -223,7 +223,20 @@ fn census(archive: &str) -> Tally {
             match sim.bond.grapple.as_ref() {
                 Some(g) if len(sub(g.point, gp)) < 3.0 => { ok = true; break; }
                 Some(g) => tried.push(format!("({:.1},{:.1},{:.1}) latched another point ({:.1},{:.1},{:.1})", c[0], c[1], c[2], g.point[0], g.point[1], g.point[2])),
-                None => tried.push(format!("({:.1},{:.1},{:.1}) no latch", c[0], c[1], c[2])),
+                None => {
+                    // qclaw-bolt: a stance whose line to the point meets SOLID geometry (the kind every
+                    // round stops on — the flight trace's non-pass hit [M Collide_Update 0x1ea398:216-229])
+                    // short of the hook is not a claw spot at all: no aim from there reaches the point.
+                    // 0700000c point 0 (61.1, 12.3, -143.5): both arms see a down-facing cel-77
+                    // ceiling (surface 6) at y 8.65 under the hook.
+                    let h = sim.bond.head();
+                    let solid = sim.world.segment_flight_scoped(sim.world.find_cel(h), h, gp, true)
+                        .filter(|&t| t * len(sub(gp, h)) < len(sub(gp, h)) - 0.7);
+                    match solid {
+                        Some(t) => tried.push(format!("({:.1},{:.1},{:.1}) solid world at y {:.2} between: not a claw spot", c[0], c[1], c[2], h[1] + t * (gp[1] - h[1]))),
+                        None => tried.push(format!("({:.1},{:.1},{:.1}) no latch", c[0], c[1], c[2])),
+                    }
+                }
             }
             sim.bond.grapple = None;
             sim.bond.substate = nf_game::player::SS_WALK;

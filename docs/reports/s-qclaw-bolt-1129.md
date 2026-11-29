@@ -95,25 +95,47 @@ What this branch now ports from it:
   that. The tests now wait for the raise. Their latch windows cover the 20-frame release plus
   the flight.
 
-### Still red, and why
-- **07000014: no shaft entry by the claw from the trench (8 walk tests).** The port's claw now
-  misses #626 from every try, as the live shot did.
-  - The thing the live bolt met at y 2.34 is most likely the route lid SP #274
-    "Vent_StoreRoom_Graphic" (kind 0xD9, script 0x06000A3B, at (45.29, 2.37, 42.16)). Its key-1
-    prop 0x02000750 is a lid that the script replays open on the use key. No dynamic collision for
-    it exists in the port near the shaft, so the port stops on the lane's 0x40 surface instead.
-  - The level's own way into the shaft is not found yet. Is the lid opened from above, or is
-    there another route?
-  - qclaw_icon_gate_live and interactables_07000014's positive sister (the SkyBridge point fired
-    from the trench under icon 2) fail the same way: the claw stops on the 0x40 grating above
-    the trench.
-- **gadget census, 0700000c point 0 (61.1, 12.3, -143.5).** From both arms the bolt meets a
-  solid, down-facing cel-77 ceiling at y 8.65 (surface 6). Every bullet stops there too. The old
-  instant pick cleared it only because it cast a different ray.
-- **interactables_0700000d qclaw_reels_to_the_crane_pulley.** The latch works. The reel ends on
-  the feet exit at (214.13, 14.61, -234.23): the feet ray finds a surface under Bond beside the
-  pulley after the 15-tick hold [M 0x192860:85-90]. The test expects the hang.
-- **interactables_07000011 the_vent_route_reaches_the_storeroom.** The latch works. The later
-  storeroom drop fails, with Bond at (-1.72, 51.98, 23.40).
-- **walkreal_07000005 the_door_band_exit_chains_to_07000006_walked_real_damage.** It dies from the
-  stream shift, as before.
+## Pass 3: the lid, the feet exit and the census
+
+- **07000014: the shaft entry, solved the lid way.** The route lid SP #274 "Vent_StoreRoom_Graphic"
+  (kind 0xD9, script 0x06000A3B [D]) leaves its key-1 prop 0x02000750 across the shaft at
+  y 2.35-2.40 (x 44.54-46.03, z 42.16-43.60). That prop is already in the port's dynamic collision
+  set, and the claw's surface-pass skip stops the bolt on it, as the live shot stopped at 2.342.
+  - The use key opens it [M SP_Activate 0x1dc338 → the SP_Update 0x1dbda8 replay]. The walk now
+    stands under the lid, looks up and presses the use key. Then it fires at #626 through the open
+    shaft.
+  - The latch lands. The hang sits over the open shaft, so the walk drifts south on the rope to
+    z 41.8 and lets go onto the vent lane at y 2.95. A drift sweep tried four targets: z 41.8 and
+    z 44.0 land on the lane, x 44.2 and x 46.4 fall back into the trench.
+  - The low-hang retry stays.
+  - All nine walkreal_07000014 tests pass, the two real-damage walks included.
+  - The live check for this route is `audits/live-1129-qclaw/check_lid.py`, outside the repo.
+- **07000014: the SkyBridge point fired from under icon 2.** The lid SP #328 sits over that shaft.
+  qclaw_icon_gate_live and the interactables_07000014 duct-wall test now open it with the use key
+  first.
+- **0700000d crane pulley #259.** The latch works. The reel then ends on the feet exit with Bond
+  standing on the crane beside the pulley [M Player_SSGrapple 0x192860:51-52, :85-90 → :65,
+  :68-72; the flag from Player_CollisionHandler 0x1949a8:75-77]. The test now pins that: Bond
+  reaches within 3.5 of the pulley, above y 13.5, and stands grounded when the reel ends on the
+  feet exit.
+- **07000011 vent route.** From LEDGE_11 the reel ends on the feet exit on the bridge roof. The
+  old step off the hang (south for 30 ticks) then put Bond on the grill's edge, and the opened grill
+  swallowed him at y 51.98. The step now runs only after a hang.
+- **Gadget census, 0700000c point 0.** A stance whose line to the hook meets solid geometry (the
+  flight trace's non-pass hit, the kind every round stops on) short of the hook is listed as "not a
+  claw spot". Both of that point's arms see the cel-77 ceiling at y 8.65 (surface 6, facing down).
+- **walkreal_07000005 the_door_band_exit_chains_to_07000006_walked_real_damage.** A stream shift;
+  left for the batch re-pin.
+
+### Tests (pass 3)
+- nf-game lib (`grapple`, `hook`, `reel_dragged`, `pass_surface`, `claw_bolt`): 13/13.
+- Green:
+  - gadget_grapple_live, gadget_grapple_user_spot, grapple_hook_live, grapple_reel_survey_live and
+    grapple_skybridge_07000012_live.
+  - qclaw_live, qclaw_icon_gate_live, qclaw_ride_07000012_live and qclaw_vent_0a_live.
+  - fix_wallhug_prompt_live, interact_07000005_live and interact_0700000c_live.
+  - interactables 0d (11/11), 11 (17/17), 14 (10/10) and 41 (18/18).
+  - interactables_gadget_census_live (21/21) and panels_07000014_live (2/2).
+  - walkreal 0c 6/6, 0d 2/2, 11 4/4, 12 4/4 and 14 9/9.
+- Red: walkreal_07000005 16/17, the real-damage door-band exit death from the stream shift (left
+  for the batch re-pin).

@@ -25,6 +25,27 @@ fn press_at(at: [f32; 3]) -> (u8, bool) {
         if sim.gun.weapon == 0x50 && sim.gun.switch_state == 0 { break; }
     }
     assert_eq!(sim.gun.weapon, 0x50, "the Q-Claw is drawn");
+    // qclaw-bolt: the trench's route lid SP #328 ("Vent_StoreRoom_Graphic", script 0x06000A3B [D])
+    // lies across the shaft under the point; the claw's bolt stops on its prop (the claw skips the
+    // surface pass [M Bullet_CollisionHandler 0x12ce80:145-160]; the live #626 twin held its rope at
+    // y 2.342 under the same lid kind [L live-1129-qclaw run.txt]). Open it with the use key first,
+    // looking up at it, as the route does. Inside the icon's arm only — the sister stance outside
+    // stays a plain press.
+    if let Some(spi) = sim.drones.scripts.players.iter().position(|p| p.placement == 328) {
+        let lid = [45.28291f32, 2.3715038, 62.940994]; // the lid's use sphere [D the SP's entity pick]
+        let near = ((at[0] - lid[0]).powi(2) + (at[2] - lid[2]).powi(2)).sqrt() < 1.5;
+        for k in 0..90 {
+            if !near { break; }
+            let h = sim.bond.head();
+            let (dx, dy, dz) = (lid[0] - h[0], lid[1] - h[1], lid[2] - h[2]);
+            sim.bond.yaw = dx.atan2(dz);
+            sim.bond.pitch = dy.atan2((dx * dx + dz * dz).sqrt()) / std::f32::consts::FRAC_PI_2;
+            sim.step_bond(Default::default(), false, false, k % 6 == 0);
+            if sim.drones.scripts.players[spi].state != 1 { break; }
+        }
+        if near { assert!(sim.drones.scripts.players[spi].state != 1, "the use key opens the lid SP #328 [M SP_Activate 0x1dc338]"); }
+        for _ in 0..90 { if !near { break; } sim.step_bond(Default::default(), false, false, false); }
+    }
     let h = sim.bond.head();
     let (dx, dy, dz) = (POINT[0] - h[0], POINT[1] - h[1], POINT[2] - h[2]);
     sim.bond.yaw = dx.atan2(dz);
