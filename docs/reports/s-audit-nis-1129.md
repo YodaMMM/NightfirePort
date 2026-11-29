@@ -60,3 +60,11 @@ Unproven: the hit-list sort order (taken as ascending squared distance; only one
 and the refine step `Collide_Intersect` runs after the pick. The creepwall's own collision quad lies
 0.28 from the hand-back point, inside the 2.0 sphere, so the refine also meets it. A live check of
 the 05 ledge scene's hand-back (crawl or standing) would settle it.
+
+## Tests run
+
+- `nis_enable_attach_05_live`: 3/3 pass (2 fail on the old tree).
+- `walkreal_07000005_live` 17/17, `interactables_07000005_live` 6/6, `walkreal_0700004a_live` 4/4.
+- `walkreal_07000016_live` 18/19: `walk_the_chasers_defeat_completes_the_mission_on_real_damage_00agent`
+  fails the same way on origin/master (real-damage death in the chaser fight); 16 has no wire or
+  creepwall, so this branch does not touch it.
