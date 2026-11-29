@@ -41,7 +41,7 @@ s/audit-gadgets-1129.
     `GrappleState::point`.
 
 ## Live check
-`C:/Users/Yoda/NightfirePort-work/audits/live-1129-qclaw/check.md` and `check.py`: the game's
+A ready PCSX2 check (kept outside the repository) measures the game's
 version of the 14 shot (flight frames, the freeze, BL+0x140, the hang height). No spot in the
 claw's firing area lets the default aim cover #626, so the script raises the view with the right
 stick and only reads BL+0x8A8.
