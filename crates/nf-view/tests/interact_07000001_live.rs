@@ -363,7 +363,7 @@ fn e_use_on_the_monitor_takes_the_camera_feed() {
     let st = s.drones.monitors.list[0].state;
     // No fallback: the E pulses face the console and Monitor_Activate must fire [M 0x1b0058].
     assert_eq!(st, 2, "the E press activates the monitor (state 2) [M 0x1b0058]");
-    assert!(s.drones.channels.on(0), "the viewed tick writes the sensor's monitor channel (p8 = 0) [M 0x1afcc8 — switch_channels[sensor+0x5C] = 1; D the level's sensor p8 = 0]");
+    assert!(!s.drones.channels.on(0), "the sensor's monitor-view word is 0 here [D the level's sensor p8 = 0], and a zero word writes nothing [M 0x1afcc8:150-153 `if (uVar2 != 0) switch_channels[uVar2] = 1`]");
     assert!(s.drones.sensors.list.iter().any(|sn| sn.unhidden), "the watched sensor unhides [M 0x1afcc8]");
 }
 

@@ -37,6 +37,36 @@ pub struct Monitor {
     pub state: u8,
     /// The watched sensor's index into `Sensors::list` while state 2.
     pub watched: Option<usize>,
+    /// obj+0x80, the world sphere centre (the glist's local centre through the object matrix
+    /// [M Control_BuildWorldSph 0x133070:19-29]): where the destroyed console's blast sits
+    /// [M 0x1afcc8:44-46 `Explode_Create(…, obj+0x80, …)`].
+    pub sph_c: V3,
+    /// obj+0x8C, the glist sphere radius (scale 1.0 at create [M 0x133070:31]). The destroyed
+    /// console's blast takes it as its radius and r·6 as its script scale [M 0x1afcc8:44-46].
+    pub radius: f32,
+}
+
+/// The destroyed console's `Explode_Create(r·6, r, 0.5, obj, obj+0x80, …, 0x6000027, 200, 200, 0,
+/// 0)` [M 0x1afcc8:44-46; disasm 0x1afdb8-0x1afdf8: FPR 12 = obj+0x8C × 6.0, FPR 13 = obj+0x8C, FPR 14 =
+/// 0.5], with `Explode_Create`'s own `radius < 0.5 → damage = 0` and no `Camera_Shake` there
+/// [M 0x17cbd0:60-65].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MonitorBlast {
+    pub pos: V3,
+    pub radius: f32,
+    pub damage: f32,
+    pub scale: f32,
+}
+
+/// The blast script the console's death plays [M 0x1afcc8:46].
+pub const BLAST_SCRIPT: u32 = 0x0600_0027;
+
+impl Monitor {
+    /// The death blast of this console (see `MonitorBlast`).
+    pub fn blast(&self) -> MonitorBlast {
+        let r = self.radius;
+        MonitorBlast { pos: self.sph_c, radius: r, damage: if r < 0.5 { 0.0 } else { 0.5 }, scale: r * 6.0 }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -65,6 +95,8 @@ impl Monitors {
                 health: if param(1) == 0 { 1.0 } else { 0.0 },
                 state: 0,
                 watched: None,
+                sph_c: crate::props::object_centre(level, m, p),
+                radius: crate::props::object_radius(level, m, p),
             });
         }
         Monitors { list }
@@ -138,7 +170,15 @@ impl Monitors {
                     }
                     if let Some(si) = m.watched {
                         if let Some(s) = sensors.list.get_mut(si) {
-                            channels.set(s.monitor_ch as u32, 1, frame);
+                            // `uVar2 = *(u16 *)(sensor_ext+0x5C); if (uVar2 != 0)
+                            // switch_channels[uVar2] = 1;` [M 0x1afcc8:150-153]: a zero word (every
+                            // disc camera's param 8 [D census]) writes nothing, and a non-zero one is
+                            // a bare store with no switch_channels_time stamp.
+                            let c = s.monitor_ch as usize;
+                            if c != 0 && c < channels.v.len() {
+                                channels.v[c] = 1;
+                                if let Some(w) = &mut channels.writes { w.push((c as u8, 1, frame, 0)); }
+                            }
                             s.unhidden = true;
                         }
                     }
@@ -154,7 +194,7 @@ impl Monitors {
     /// Returns the destroyed monitor's position when this shot destroyed one — the blast sits at
     /// THAT monitor's obj+0x80 [M Monitor_Update 0x1afcc8:44-46], not at whichever monitor died
     /// first. Immune monitors (param 1 != 0, health 0) never die [M 0x1b08b0:16-21].
-    pub fn bullet_hit(&mut self, a: V3, b: V3, damage: f32) -> Option<V3> {
+    pub fn bullet_hit(&mut self, a: V3, b: V3, damage: f32) -> Option<MonitorBlast> {
         for m in &mut self.list {
             if m.state == 3 || m.health <= 0.0 { continue; }
             // The use-sphere stand-in (crate::props::seg_box's rule): the segment's AABB against
@@ -166,7 +206,7 @@ impl Monitors {
                 if m.health < 0.0 {
                     m.state = 3;
                     m.watched = None;
-                    return Some(m.pos);
+                    return Some(m.blast());
                 }
             }
         }
@@ -179,7 +219,7 @@ mod tests {
     use super::*;
 
     fn monitor() -> Monitor {
-        Monitor { placement: 0, pos: [0.0, 6.0, 0.0], group: 1, health: 1.0, state: 0, watched: None }
+        Monitor { placement: 0, pos: [0.0, 6.0, 0.0], group: 1, health: 1.0, state: 0, watched: None, sph_c: [0.0, 6.0, 0.0], radius: 0.583 }
     }
 
     #[test]
@@ -198,7 +238,12 @@ mod tests {
         assert_eq!(mons.list[0].state, 2);
         let mut ch = Channels::default();
         mons.tick(&mut sensors, &mut ch, 10);
-        assert!(ch.on(0), "the viewed tick writes the sensor's monitor-view channel [M 0x1afcc8]");
+        assert!(!ch.on(0), "a zero monitor-view word writes nothing [M 0x1afcc8:150-153 `if (uVar2 != 0)`]");
+        // A non-zero word latches every viewed tick, a bare store with no time stamp.
+        sensors.list[0].monitor_ch = 0x21;
+        ch.time[0x21] = 0;
+        mons.tick(&mut sensors, &mut ch, 11);
+        assert!(ch.on(0x21) && ch.time[0x21] == 0, "the sensor's +0x5C channel latches, unstamped [M 0x1afcc8:150-153]");
         assert!(sensors.list[0].unhidden, "the sensor's +0x60 unhide sets while viewed [M 0x1afcc8]");
     }
 
@@ -213,7 +258,7 @@ mod tests {
         assert!(mons.activate(0, &sensors) == false, "no same-group sensor → the activate refuses");
         // A 1.0-health console dies to one 25-damage bullet [M Monitor_ApplyDamage].
         let mut mons = Monitors { list: vec![monitor()] };
-        assert_eq!(mons.bullet_hit([-1.0, 6.0, 0.0], [1.0, 6.0, 0.0], 25.0), Some([0.0, 6.0, 0.0]));
+        assert_eq!(mons.bullet_hit([-1.0, 6.0, 0.0], [1.0, 6.0, 0.0], 25.0).map(|b| b.pos), Some([0.0, 6.0, 0.0]));
         assert_eq!(mons.list[0].state, 3, "state 3 [M Monitor_ApplyDamage]");
         // The sister miss.
         let mut mons = Monitors { list: vec![monitor()] };
