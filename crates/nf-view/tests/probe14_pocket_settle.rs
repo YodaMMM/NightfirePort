@@ -79,3 +79,39 @@ fn probe14_pocket_settle() {
     assert!(grounded, "LEG B: with NF_HOLD_SKIP=1 the pocket must ground (the game's dead tail gives no hold [M 0x109da0:431-447]; the skip lets the fall complete and the feet band grounds), got hover at {pos:?}");
     assert!((pos[1] - 0.6335).abs() < 0.1, "LEG B: the rest sits on the pocket floor (the float branch measured (33.9712, 0.6335, 30.9501) [L]), got {pos:?}");
 }
+
+/// The landing pocket's rest, pinned against the floor under Bond rather than an absolute y.
+/// The recorded spot (33.84, 0.82, 30.95), crouched (cc 0.55), over the flat floor at y 0:
+/// the game grounds while the feet ray's hit distance − 0.1 ≤ cc [M Player_FeetOnPoint
+/// 0x194188:106], so the root rests at floor + cc + 0.1 and stays grounded every tick. The
+/// game's one-sided push has no spine fallback [M Intersect_CylGeom 0x109da0], so nothing lifts
+/// him off that rest. Red under the old two-sided push (`NF_CYL_OLD=1`): the fallback holds him
+/// one ulp above the band and grounded flickers (hist 0x5).
+#[test]
+fn probe14_pocket_rests_on_the_floor_band() {
+    let Some(iso) = iso() else { panic!("NF_ISO not set") };
+    for difficulty in [0u32, 3] {
+        let mut scene = nf_view::load_with_carry_difficulty(&iso, "07000014.bin", false, None, difficulty).unwrap();
+        for _ in 0..30 { scene.sim.as_mut().unwrap().step_bond(nf_game::player::Input::default(), false, false, false); }
+        {
+            let sim = scene.sim.as_mut().unwrap();
+            sim.bond.pos = [33.84, 0.82, 30.95];
+            sim.bond.prev_pos = sim.bond.pos;
+            sim.bond.vel = [0.0, 0.0, 0.0];
+        }
+        let mut airborne_ticks = Vec::new();
+        for i in 0..600u32 {
+            scene.sim.as_mut().unwrap().step_bond(nf_game::player::Input::default(), false, false, false);
+            if i >= 60 && !scene.sim.as_ref().unwrap().bond.grounded { airborne_ticks.push(i); }
+        }
+        let sim = scene.sim.as_ref().unwrap();
+        let p = sim.bond.pos;
+        let (t, n) = sim.world.segment_hit_scoped(sim.bond.cel, p, [p[0], p[1] - 3.0, p[2]]).expect("a floor under the pocket");
+        let floor_y = p[1] - t * 3.0;
+        let over = p[1] - floor_y;
+        eprintln!("[pocket-band] d{difficulty} pos {p:?} cc {} floor y {floor_y} n {n:?} over {over} airborne {}", sim.bond.cc, airborne_ticks.len());
+        assert!(airborne_ticks.is_empty(), "d{difficulty}: Bond must stay grounded at the pocket after settling, airborne on {} ticks (first {:?})", airborne_ticks.len(), airborne_ticks.first());
+        assert!(n[1] > 0.99 && floor_y.abs() < 0.01, "d{difficulty}: the pocket floor is the flat y 0 face, got y {floor_y} n {n:?}");
+        assert!((over - (sim.bond.cc + 0.1)).abs() < 0.002, "d{difficulty}: the root rests at floor + cc + 0.1 (the feet band), got {over} over the floor with cc {}", sim.bond.cc);
+    }
+}
