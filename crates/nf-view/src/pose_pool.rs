@@ -66,8 +66,10 @@ fn worker(p: &'static Pool, slot: usize) {
             seen = *g;
         }
         p.active.fetch_add(1, SeqCst);
-        if p.closed.load(SeqCst) || p.gen.load(SeqCst) != seen { p.active.fetch_sub(1, SeqCst); continue; }
-        let job = *p.job.lock().unwrap();
+        // Leaves `active` on every path, a panic in `f` included (the caller's wait would spin forever).
+        let _leave = Leave(&p.active);
+        if p.closed.load(SeqCst) || p.gen.load(SeqCst) != seen { continue; }
+        let job = *p.job.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(f) = job {
             let n = p.n.load(SeqCst);
             loop {
@@ -76,7 +78,6 @@ fn worker(p: &'static Pool, slot: usize) {
                 f(i, slot);
             }
         }
-        p.active.fetch_sub(1, SeqCst);
     }
 }
 
@@ -94,23 +95,72 @@ pub fn run<'a>(n: usize, f: &'a (dyn Fn(usize, usize) + Sync + 'a)) {
     // thread, so the lock is uncontended there. `f` never calls `run` (no re-entry).
     static RUN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    // Closes the job and waits for the workers on every way out, a panic in `f` on this thread included: an
+    // unwinding caller frees what `f` borrows, so no worker may still be running it (a use after free, an
+    // access violation rather than a panic report).
+    let _close = Close(p);
     // SAFETY: the reference is published only between here and the wait below; `closed` turns
     // true before the wait, a worker checks it (SeqCst, after announcing itself in `active`)
     // before reading the job, and the wait holds until every announced worker has left `f`.
     let erased: &'static Job = unsafe { std::mem::transmute::<&'a (dyn Fn(usize, usize) + Sync + 'a), &'static Job>(f) };
-    *p.job.lock().unwrap() = Some(erased);
+    *p.job.lock().unwrap_or_else(|e| e.into_inner()) = Some(erased);
     p.n.store(n, SeqCst);
     p.next.store(0, SeqCst);
     p.closed.store(false, SeqCst);
     let gen = p.gen.fetch_add(1, SeqCst) + 1;
-    { let mut g = p.park.lock().unwrap(); *g = gen; }
+    { let mut g = p.park.lock().unwrap_or_else(|e| e.into_inner()); *g = gen; }
     p.wake.notify_all();
     loop {
         let i = p.next.fetch_add(1, SeqCst);
         if i >= n { break; }
         f(i, 0);
     }
-    p.closed.store(true, SeqCst);
-    while p.active.load(SeqCst) != 0 { std::hint::spin_loop(); }
-    *p.job.lock().unwrap() = None;
+}
+
+/// Drop guard: the caller's end of a job (see `run`).
+struct Close(&'static Pool);
+impl Drop for Close {
+    fn drop(&mut self) {
+        let p = self.0;
+        // No item is claimed after this (a worker past its entry check stops at its next claim).
+        p.next.store(usize::MAX / 2, SeqCst);
+        p.closed.store(true, SeqCst);
+        while p.active.load(SeqCst) != 0 { std::hint::spin_loop(); }
+        *p.job.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Drop guard: a worker's exit from a job.
+struct Leave<'a>(&'a AtomicUsize);
+impl Drop for Leave<'_> { fn drop(&mut self) { self.0.fetch_sub(1, SeqCst); } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A panic in `f` on the calling thread must still close the job and wait for the workers before the
+    /// borrowed data goes: the old code left the job published (a dangling reference the workers kept
+    /// calling while the caller unwound).
+    #[test]
+    fn a_panicking_item_closes_the_job_before_unwinding() {
+        let p = pool();
+        let data: Vec<u64> = (0..4096).collect();
+        let ran = AtomicUsize::new(0);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let f = |i: usize, slot: usize| {
+                if slot == 0 && i > 0 { panic!("item {i} on the caller"); }
+                ran.fetch_add(data[i] as usize & 1, SeqCst);
+                std::thread::sleep(std::time::Duration::from_micros(50));
+            };
+            run(data.len(), &f);
+        }));
+        assert!(r.is_err(), "the panic reaches the caller");
+        assert!(p.job.lock().unwrap_or_else(|e| e.into_inner()).is_none(), "the job is withdrawn");
+        assert!(p.closed.load(SeqCst), "the job is closed");
+        assert_eq!(p.active.load(SeqCst), 0, "no worker is still inside the job");
+        // The pool still works afterwards.
+        let n = AtomicUsize::new(0);
+        run(64, &|_, _| { n.fetch_add(1, SeqCst); });
+        assert_eq!(n.load(SeqCst), 64);
+    }
 }

@@ -21,6 +21,7 @@ mod imp {
         fn GlobalLock(mem: *mut c_void) -> *mut c_void;
         fn GlobalUnlock(mem: *mut c_void) -> i32;
         fn GlobalFree(mem: *mut c_void) -> *mut c_void;
+        fn GlobalSize(mem: *mut c_void) -> usize;
     }
     const CF_UNICODETEXT: u32 = 13;
     const GMEM_MOVEABLE: u32 = 2;
@@ -29,7 +30,7 @@ mod imp {
 
     pub fn get() -> Option<String> {
         // SAFETY: the standard open/get/lock/unlock/close sequence; the locked buffer is read only
-        // up to its NUL (capped), and every path closes the clipboard.
+        // up to its NUL, its size or MAX_CHARS, and every path closes the clipboard.
         unsafe {
             if OpenClipboard(null_mut()) == 0 {
                 return None;
@@ -39,8 +40,10 @@ mod imp {
             if !h.is_null() {
                 let p = GlobalLock(h) as *const u16;
                 if !p.is_null() {
+                    // Within the block: text another program put there need not end in a NUL.
+                    let cap = MAX_CHARS.min(GlobalSize(h) / 2);
                     let mut n = 0;
-                    while n < MAX_CHARS && *p.add(n) != 0 {
+                    while n < cap && *p.add(n) != 0 {
                         n += 1;
                     }
                     out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));

@@ -3,8 +3,13 @@
 //! [`install`] sets an unhandled-exception filter that writes the exception code, the faulting module and offset,
 //! the access kind and target for an access violation, and the module+offset of each stack frame to
 //! `<config dir>/nf-crash.log` and to the game log, then lets the fault carry on (the process still ends with
-//! the same exit code). The filter allocates nothing: it formats into a stack buffer and writes with plain
-//! Win32 calls. Elsewhere it is a no-op.
+//! the same exit code). Both name the last startup step (startup.rs). The filter allocates nothing: it formats
+//! into a stack buffer and writes with plain Win32 calls. Elsewhere it is a no-op.
+//!
+//! A vectored handler also writes one short line for each of the first few faults of a run as they happen,
+//! before any handler runs: a DLL that replaces the unhandled filter without chaining to it, or ends the
+//! process itself from its own handler, would otherwise leave nothing. A fault that some code then handles
+//! (drivers probe memory under their own handlers) leaves such a line too, so the line says first-chance.
 
 /// Installs the filter (call first thing in `main`). `mode` names the program's role in the log line.
 pub fn install(mode: &'static str) {
@@ -29,6 +34,9 @@ pub fn set_log_handle(h: usize) {
     #[cfg(not(windows))]
     let _ = h;
 }
+
+/// The crash text's last line: where the start had got to.
+pub fn write_step(out: &mut impl core::fmt::Write, step: &str) { let _ = writeln!(out, "  last startup step: {step}"); }
 
 /// The crash file's path (`<config dir>/nf-crash.log`).
 pub fn crash_log_path() -> Option<std::path::PathBuf> { crate::settings::config_dir().map(|d| d.join("nf-crash.log")) }
@@ -118,6 +126,8 @@ mod win {
         fn GetFileType(h: *mut c_void) -> u32;
         fn GetCurrentThreadId() -> u32;
         fn RtlCaptureStackBackTrace(skip: u32, n: u32, frames: *mut *mut c_void, hash: *mut u32) -> u16;
+        fn AddVectoredExceptionHandler(first: u32, handler: Filter) -> *mut c_void;
+        fn Sleep(ms: u32);
     }
 
     /// The crash file's NUL-terminated wide path and the header line, both built at install (the filter only reads them).
@@ -136,7 +146,47 @@ mod win {
             let _ = PATH.set(p.as_os_str().encode_wide().chain([0]).collect());
         }
         let _ = HEADER.set(format!("NightfirePort {} ({mode})", crate::bugreport::version_line()));
+        // SAFETY: registers a handler that only reads the record and writes to our own handles; never removed.
+        unsafe { AddVectoredExceptionHandler(1, Some(vectored)) };
         rearm();
+    }
+
+    /// First-chance lines written per run (`vectored`).
+    static FIRST_CHANCE: AtomicUsize = AtomicUsize::new(0);
+    const FIRST_CHANCE_MAX: usize = 4;
+
+    /// The game log's handle for a crash line: stderr when it is the file itself, else the tee beside a pipe.
+    unsafe fn log_handle() -> Option<*mut c_void> {
+        let e = GetStdHandle(STD_ERROR_HANDLE);
+        if !e.is_null() && e as isize != -1 && GetFileType(e) == FILE_TYPE_DISK { return Some(e); }
+        match LOG.load(SeqCst) { 0 => None, l => Some(l as *mut c_void) }
+    }
+
+    /// Only the fatal-class codes (a C++ throw or a breakpoint is routine in driver code). Not a stack overflow:
+    /// this handler would run on the overflowed stack.
+    fn first_chance_worthy(code: u32) -> bool { matches!(code, 0xC000_0005 | 0xC000_0006 | 0xC000_001D | 0xC000_0096) }
+
+    unsafe extern "system" fn vectored(ep: *mut ExceptionPointers) -> i32 {
+        if ep.is_null() || (*ep).record.is_null() { return EXCEPTION_CONTINUE_SEARCH; }
+        let r = &*(*ep).record;
+        if !first_chance_worthy(r.code) || FIRST_CHANCE.fetch_add(1, SeqCst) >= FIRST_CHANCE_MAX { return EXCEPTION_CONTINUE_SEARCH; }
+        let mut buf = super::StackBuf::<768>::new();
+        let _ = core::fmt::Write::write_fmt(&mut buf, format_args!("first-chance exception {:#010x} at {:#x} ", r.code, r.address as usize));
+        if !module_of(r.address as usize, &mut buf) { let _ = core::fmt::Write::write_str(&mut buf, "(no module)"); }
+        if r.code == 0xC000_0005 && r.nparams >= 2 {
+            let _ = core::fmt::Write::write_fmt(&mut buf, format_args!(", {} {:#x}", match r.info[0] { 0 => "read of", 1 => "write to", 8 => "execute at", _ => "access to" }, r.info[1]));
+        }
+        let _ = core::fmt::Write::write_fmt(&mut buf, format_args!(", step \"{}\", thread {}\n", crate::startup::current_name(), GetCurrentThreadId()));
+        if let Some(h) = log_handle() { write_all(h, buf.as_bytes()); }
+        EXCEPTION_CONTINUE_SEARCH
+    }
+
+    /// A piped log reaches the file through the relay thread (stdio_guard.rs), which wakes as soon as a line
+    /// is written: give it a moment to copy the last lines before the crash text goes in after them. (Asking
+    /// the pipe how much is left is no use: on the relay's synchronous handle the query waits behind its
+    /// blocked read, which hung the filter.)
+    unsafe fn drain_relay() {
+        if LOG.load(SeqCst) != 0 { Sleep(50); }
     }
 
     pub fn rearm() {
@@ -185,14 +235,13 @@ mod win {
             let np = (r.nparams as usize).min(15);
             let _ = super::describe(&mut buf, header, r.code, r.address as usize, &r.info[..np], &frames[..n], &mut module_of);
             let _ = core::fmt::Write::write_fmt(&mut buf, format_args!("  thread {}\n", GetCurrentThreadId()));
+            super::write_step(&mut buf, crate::startup::current_name());
             if let Some(p) = PATH.get() {
                 let h = CreateFileW(p.as_ptr(), 0x4000_0000, 1, std::ptr::null_mut(), 2, 0x80, std::ptr::null_mut());
                 if !h.is_null() && h as isize != -1 { write_all(h, buf.as_bytes()); CloseHandle(h); }
             }
-            // The game log: stderr when it is the file itself, else the tee handle beside a pipe.
-            let e = GetStdHandle(STD_ERROR_HANDLE);
-            if !e.is_null() && e as isize != -1 && GetFileType(e) == FILE_TYPE_DISK { write_all(e, buf.as_bytes()); }
-            else if let l @ 1.. = LOG.load(SeqCst) { write_all(l as *mut c_void, buf.as_bytes()); }
+            drain_relay();
+            if let Some(h) = log_handle() { write_all(h, buf.as_bytes()); }
         }
         match PREV.load(SeqCst) {
             0 => EXCEPTION_CONTINUE_SEARCH,
@@ -209,6 +258,7 @@ mod win {
     pub fn format_for_test(addr: usize, frames: &[usize]) -> String {
         let mut buf = super::StackBuf::<16384>::new();
         let _ = super::describe(&mut buf, "test", 0xC000_0005, addr, &[1, 0x10], frames, &mut module_of);
+        super::write_step(&mut buf, crate::startup::current_name());
         String::from_utf8_lossy(buf.as_bytes()).into_owned()
     }
 }

@@ -25,7 +25,8 @@ pub fn launch(exe: &Path, iso: &Path, log: Option<&Path>, dev: bool, gpu: Option
     if dev { cmd.arg("--dev"); }
     if let Some(dir) = exe.parent() { cmd.current_dir(dir); }
     let gpu = gpu.filter(|_| std::env::var_os("WGPU_BACKEND").is_none());
-    if let Some(g) = gpu { cmd.env("WGPU_BACKEND", g); }
+    // Marked as the remembered one, not the player's own: the game may still move on from it (startup.rs).
+    if let Some(g) = gpu { cmd.env("WGPU_BACKEND", g).env("NF_GPU_REMEMBERED", "1"); }
     match log.and_then(|p| { if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); } std::fs::File::create(p).ok() }) {
         Some(mut f) => {
             use std::io::Write;

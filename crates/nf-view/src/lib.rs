@@ -35,6 +35,7 @@ pub mod menu_music;
 pub mod settings;
 pub mod stdio_guard;
 pub mod native_crash;
+pub mod startup;
 pub mod movie;
 pub mod mpnet;
 pub mod mpfx;
@@ -494,6 +495,7 @@ pub fn build_sound(scene: &mut scene::Scene) -> Option<nf_audio::sfx::Sound> {
         // frame-hitches: the level bank's samples and its effects' streams decode on a worker now,
         // not in the frame that first plays them (the same PCM; a miss before it ends decodes as before).
         driver.predecode_in_background();
+        startup::step(startup::Step::Audio);
         eprintln!("audio: opening the output device");
         let output = nf_audio::Output::open();
         eprintln!("audio: {}", if output.is_some() { "output open" } else { "no output (silent)" });
@@ -2434,13 +2436,34 @@ pub fn sound_tick(s: &mut nf_audio::sfx::Sound, sim: &mut scene::Sim) {
     });
 }
 
-/// The instance options every port instance starts from: wgpu's defaults, except that `WGPU_BACKEND`
-/// (`vulkan`, `dx12`, `gl`, comma-separated) limits the backends tried. Unset, nothing changes; set, a PC whose
-/// driver faults while one backend starts can run on another.
+/// The instance options every port instance starts from: wgpu's defaults, except for the backend set.
+/// `WGPU_BACKEND` (`vulkan`, `dx12`, `gl`, comma-separated) limits the backends tried, so a PC whose driver
+/// faults while one backend starts can run on another.
+///
+/// With nothing chosen the set is wgpu's primary APIs (Vulkan, DX12, Metal): the OpenGL backend is not started
+/// beside them on every start (on Windows it opens a hidden window and the driver's OpenGL ICD just to be
+/// listed, one more driver that can fault before the first frame). It is tried only when the primary APIs
+/// offer no adapter (`gl_fallback`). A windowed start's backend comes from `startup::choose_backend`.
 pub fn instance_desc() -> wgpu::InstanceDescriptor {
     let mut d = wgpu::InstanceDescriptor::new_without_display_handle();
-    d.backends = d.backends.with_env();
+    d.backends = match startup::decided() {
+        Some(Some(b)) => wgpu::Backends::from_comma_list(b),
+        Some(None) => wgpu::Backends::PRIMARY,
+        None => wgpu::Backends::PRIMARY.with_env(),
+    };
     d
+}
+
+/// The OpenGL instance tried when the primary backends offer no adapter and nothing chose the backends.
+fn gl_fallback(window: Option<&Arc<Window>>) -> Option<(wgpu::Instance, Option<wgpu::Surface<'static>>)> {
+    if instance_desc().backends != wgpu::Backends::PRIMARY { return None; }
+    eprintln!("gpu: no Vulkan/DX12/Metal adapter; trying OpenGL");
+    let mut d = instance_desc();
+    d.backends = wgpu::Backends::GL;
+    let inst = wgpu::Instance::new(d);
+    let surf = match window { Some(w) => Some(inst.create_surface(w.clone()).ok()?), None => None };
+    pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: surf.as_ref(), ..Default::default() })).ok()?;
+    Some((inst, surf))
 }
 
 /// Headless `wgpu::Instance` (no window), matching `gpu_instance`'s Vulkan indirect-validation opt-out.
@@ -2450,7 +2473,7 @@ pub fn gpu_instance_headless() -> wgpu::Instance {
     if std::env::var_os("NF_INDIRECT_VALIDATION").is_some() { return inst; }
     let info = |i: &wgpu::Instance| pollster::block_on(i.request_adapter(&wgpu::RequestAdapterOptions::default()))
         .ok().map(|a| { let i = a.get_info(); (i.backend, i.name, i.vendor, i.device) });
-    let Some(want) = info(&inst) else { return inst };
+    let Some(want) = info(&inst) else { return gl_fallback(None).map_or(inst, |(i, _)| i) };
     if want.0 != wgpu::Backend::Vulkan { return inst; }
     let mut d = instance_desc();
     d.backends = wgpu::Backends::VULKAN;
@@ -2471,16 +2494,18 @@ pub fn gpu_instance_headless() -> wgpu::Instance {
 /// the default instance picks (backend, name, vendor, device), else the default stands.
 /// `NF_INDIRECT_VALIDATION=1` keeps the check everywhere.
 pub fn gpu_instance(window: Option<&Arc<Window>>) -> (wgpu::Instance, Option<wgpu::Surface<'static>>) {
+    // A surface that cannot be made leaves `None`: the caller reports it (no panic in the driver's start).
     let default = || {
         let inst = wgpu::Instance::new(instance_desc());
-        let surf = window.map(|w| inst.create_surface(w.clone()).expect("create surface"));
+        let surf = window.and_then(|w| inst.create_surface(w.clone()).map_err(|e| eprintln!("gpu: surface: {e}")).ok());
         (inst, surf)
     };
     let (inst, surf) = default();
-    if std::env::var_os("NF_INDIRECT_VALIDATION").is_some() { return (inst, surf); }
     let info = |i: &wgpu::Instance, s: Option<&wgpu::Surface<'_>>| pollster::block_on(i.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: s, ..Default::default() }))
         .ok().map(|a| { let i = a.get_info(); (i.backend, i.name, i.vendor, i.device) });
-    let Some(want) = info(&inst, surf.as_ref()) else { return (inst, surf) };
+    if window.is_some() && surf.is_none() { return (inst, surf); }
+    let Some(want) = info(&inst, surf.as_ref()) else { return gl_fallback(window).unwrap_or((inst, surf)) };
+    if std::env::var_os("NF_INDIRECT_VALIDATION").is_some() { return (inst, surf); }
     if want.0 != wgpu::Backend::Vulkan { return (inst, surf); }
     drop(surf);
     let mut d = instance_desc();
@@ -2496,6 +2521,7 @@ pub fn gpu_instance(window: Option<&Arc<Window>>) -> (wgpu::Instance, Option<wgp
 }
 
 pub async fn device(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+    startup::step(startup::Step::GpuAdapter);
     let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: surface, ..Default::default() }).await?;
     // Player bug reports carry the GPU and its driver (bugreport.rs).
     let _ = bugreport::GPU_INFO.set({ let i = adapter.get_info(); format!("{} ({:?}; driver {} {})", i.name, i.backend, i.driver, i.driver_info) });
@@ -2507,6 +2533,7 @@ pub async fn device(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_
         | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
         | wgpu::Features::INDIRECT_FIRST_INSTANCE;
     let desc = wgpu::DeviceDescriptor { required_features: adapter.features() & want, required_limits: adapter.limits(), ..Default::default() };
+    startup::step(startup::Step::GpuDevice);
     eprintln!("gpu: requesting the device (features {:?})", desc.required_features);
     let (device, queue) = adapter.request_device(&desc).await?;
     eprintln!("gpu: device ready");
@@ -6931,6 +6958,7 @@ impl App {
                 frame_part(1, fp_sub - self.frame_start);
                 g.queue.submit([enc.finish()]);
                 g.queue.present(frame);
+                startup::started();
                 frame_part(2, fp_sub.elapsed());
                 if let Some(w) = self.devwin.as_mut() { w.tick(); }
                 if let Some(fps) = self.fps_cap.filter(|f| *f > 0.0) {
@@ -7395,16 +7423,27 @@ impl ApplicationHandler for App {
             .with_fullscreen(disp.fullscreen.then_some(winit::window::Fullscreen::Borderless(None)));
         // The saved windowed size (Alt+PageUp/PageDown presets or a dragged edge, kept on close).
         if let Some((w, h)) = disp.size { attrs = attrs.with_inner_size(winit::dpi::PhysicalSize::new(w, h)); }
+        startup::step(startup::Step::Window);
         eprintln!("start: creating the window");
-        let window = Arc::new(el.create_window(attrs).expect("create window"));
+        // A window, surface or device that cannot be made ends the start with a message, not a panic. The
+        // startup marker stays on its GPU step, so the next start tries the next backend (startup.rs).
+        let fail = |what: &str| -> ! {
+            let msg = format!("The game could not start: {what}");
+            eprintln!("start: {msg}");
+            launcher::platform::fatal(&msg);
+            std::process::exit(1);
+        };
+        let window = match el.create_window(attrs) { Ok(w) => Arc::new(w), Err(e) => { startup::abandon(); fail(&format!("no window ({e})")) } };
+        startup::step(startup::Step::GpuInstance);
         eprintln!("gpu: creating the instance and choosing an adapter");
         let (instance, surface) = gpu_instance(Some(&window));
-        let surface = surface.expect("create surface");
-        let (adapter, device, queue) = pollster::block_on(device(&instance, Some(&surface))).expect("GPU device");
+        let Some(surface) = surface else { fail("no graphics surface for the window") };
+        let (adapter, device, queue) = match pollster::block_on(device(&instance, Some(&surface))) { Ok(t) => t, Err(e) => fail(&format!("no graphics device ({e})")) };
         // A GPU validation error is reported, not fatal (wgpu's default handler panics).
         device.on_uncaptured_error(Arc::new(|e| eprintln!("GPU error: {e}")));
+        startup::step(startup::Step::GpuSurface);
         let size = window.inner_size();
-        let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).expect("surface config");
+        let Some(mut config) = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)) else { fail("the graphics device cannot draw to this window") };
         // The GS writes its colours straight to the framebuffer (no gamma step), and the shaders output those values as
         // they are — like the headless `--shot` path's Rgba8Unorm. An sRGB surface would encode them again and wash the
         // picture out, so use the plain (non-sRGB) variant of the surface's format.
@@ -7413,6 +7452,7 @@ impl ApplicationHandler for App {
         config.present_mode = if self.fps_cap.is_some() { wgpu::PresentMode::AutoNoVsync } else { wgpu::PresentMode::AutoVsync };
         surface.configure(&device, &config);
         let depth = gpu::depth_view(&device, config.width, config.height);
+        startup::step(startup::Step::GpuRenderer);
         let renderer = gpu::Renderer::new(&device, &queue, config.format, &self.scene, self.notex, self.nofog);
         // `--dev`: open the dev window beside the game (devwin.rs).
         if self.dev.is_some() && self.devwin.is_none() {
@@ -7424,6 +7464,7 @@ impl ApplicationHandler for App {
             }
         }
         self.gfx = Some(Gfx { window, instance, minimized: size.width == 0 || size.height == 0, surface, device, queue, config, depth, renderer, adapter });
+        startup::step(startup::Step::FirstFrame);
     }
 
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: winit::event::DeviceId, event: DeviceEvent) {
@@ -7844,6 +7885,7 @@ pub fn run() -> Result<()> {
         for (d, slot) in drv.hostile_draws() { eprintln!("[driving] hostile element {} {} ({}) slot {slot} at {:?}", d.element, d.name, d.model, d.matrix[3]); }
         return shot(&scene, &cam, out, None, ticks as f32, opts, args.iter().any(|a| a == "--no-tex"), args.iter().any(|a| a == "--no-fog"), None, None);
     }
+    startup::step(startup::Step::LoadDisc);
     eprintln!("start: loading {level} from the disc image");
     let scene = if dev { load_dev(&iso, &level, all)? }
         else if !give_ids.is_empty() { load_weapons(&iso, &level, all, &give_ids)? }
@@ -8429,6 +8471,10 @@ pub fn run() -> Result<()> {
         }
         return shot(&scene, &cam, args.get(i + 1).context("--shot needs a file name")?, choice, time, opts, notex, nofog, menu_frame.as_ref(), movie_frame.as_ref());
     }
+    // The windowed start: the graphics backend (a start that died in the driver last time moves on to the next
+    // one) and the startup marker (startup.rs).
+    startup::step(startup::Step::EventLoop);
+    let _ = startup::choose_backend();
     let event_loop = EventLoop::new()?;
     // Sound: built in `App::bare` (the level's bank in the driver, the default output device; silent without one).
     let mut scene = scene;
