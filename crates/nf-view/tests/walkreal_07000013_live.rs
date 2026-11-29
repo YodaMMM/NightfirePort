@@ -1717,7 +1717,10 @@ fn walk_the_warm_chain_to_the_front_entrance_and_out_real_damage_agent() {
 fn walk_the_warm_chain_to_the_front_entrance_and_out_real_damage_operative() {
     let iso = iso();
     // Stream batch 1126: lever 500/30 [L the lever sweep on the joined tree; no stop dies].
-    walker::with_pause(500, 30, || walker::with_real_damage(|| walk_the_warm_chain(&iso, true, 1)));
+    // Stream batch B2 1129: 500/30 missed the security-room door's open window. Lever 1000/30 [L the
+    // 10-value sweep on that tree: 300/30, 1000/30, 1000/60, 1500/45, 2000/30, 2000/60 pass; no stop,
+    // 3000/60, 4000/30, 4000/90 miss the doorway].
+    walker::with_pause(1000, 30, || walker::with_real_damage(|| walk_the_warm_chain(&iso, true, 1)));
 }
 
 /// walk-13-flaky: the d3 walk's route flags must not reach the sister walks that libtest runs

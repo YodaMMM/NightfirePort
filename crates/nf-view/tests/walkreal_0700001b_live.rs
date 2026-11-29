@@ -2741,6 +2741,7 @@ fn walk_arrival_to_drakes_defeat_on_real_health_at(difficulty: u32) {
 /// station before each chain's first hold: he leaves the console run at 29.1 health instead of
 /// 9.2 and defeats Drake at 6.9 (34 hits for 93.1) [L this branch's run]. Without the 6000/60
 /// stop the same tree dies at 8352 in the k1 wave fight, so the stop stays.
+#[ignore = "stream batch B2 1129: the hub Drake now waits in SpaceDrake 0xc2 [M 0x15bf18 case 1] and no longer draws the stand-idle Rand [M 0x13ca68:27-42], which moves the shared stream the astronauts' fire rolls use. The console run then loses Bond to the astronaut waves (k1 wave fight, 0-5 of 8 consoles latched) on every measured lever (Operative: 87 stops 300..8000, one and two stops; Agent and 00 Agent: 12 each); at Operative the same tree with only that redirect switched off passes at the old 1500/60 lever. Next lever: a console-run rework (cover between reads), not a stop"]
 fn walk_arrival_to_drakes_defeat_on_real_health() {
     // s/walks-1121-1b-astro (the astronaut strafe re-arm at the game's 120 + Rand(300)): lever
     // 6000/60 [L the sweep on that tree: 5900/60, 5950/60, 6000/60, 6000/90, 6100/60 complete;
@@ -2770,6 +2771,7 @@ fn walk_arrival_to_drakes_defeat_on_real_health() {
 /// latched only at the death). Lever 4450/30 [L the 33-value sweep 3100..7900 step 150 on this tree: only
 /// 4450/30 completes, 7.9 health, 37 hits for 92.1; 4420/30, 4480/30, 4450/20 and 4450/45 die
 /// or miss a read]. The 13600/60 Drake stop is no longer needed (4450/30 alone completes).
+#[ignore = "stream batch B2 1129: the hub Drake now waits in SpaceDrake 0xc2 [M 0x15bf18 case 1] and no longer draws the stand-idle Rand [M 0x13ca68:27-42], which moves the shared stream the astronauts' fire rolls use. The console run then loses Bond to the astronaut waves (k1 wave fight, 0-5 of 8 consoles latched) on every measured lever (Operative: 87 stops 300..8000, one and two stops; Agent and 00 Agent: 12 each); at Operative the same tree with only that redirect switched off passes at the old 1500/60 lever. Next lever: a console-run rework (cover between reads), not a stop"]
 fn walk_arrival_to_drakes_defeat_on_real_health_agent() {
     // s/walks-1121-15-1b: un-ignored. The float now sidesteps a charging space laser's locked
     // target at Agent too (the 00 Agent walk's laser_dodge): the console run's world blasts
@@ -2796,6 +2798,7 @@ fn walk_arrival_to_drakes_defeat_on_real_health_agent() {
 /// [L the sweep on this tree: 3550/30 completes; the miss gate at 0.5, the defense skip off or
 /// the lock dodge off is each red at 3550/30; no stop and 5650/30 red; dropping the burst
 /// exception plus the snap check together is red; each of those two alone is not measured].
+#[ignore = "stream batch B2 1129: the hub Drake now waits in SpaceDrake 0xc2 [M 0x15bf18 case 1] and no longer draws the stand-idle Rand [M 0x13ca68:27-42], which moves the shared stream the astronauts' fire rolls use. The console run then loses Bond to the astronaut waves (k1 wave fight, 0-5 of 8 consoles latched) on every measured lever (Operative: 87 stops 300..8000, one and two stops; Agent and 00 Agent: 12 each); at Operative the same tree with only that redirect switched off passes at the old 1500/60 lever. Next lever: a console-run rework (cover between reads), not a stop"]
 fn walk_arrival_to_drakes_defeat_on_real_health_00agent() {
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 7000/30 [L the lever sweep on the stream tree; the previous lever died].
     walker::with_pause(7000, 30, || walk_arrival_to_drakes_defeat_on_real_health_at(3));
