@@ -350,6 +350,47 @@ fn laser_web_stays_off_after_its_lock_lit_once() {
     assert!(!ch.on(0x1f) && ch.time[0x1f] == 0, "beam #607 never fires once its hide-lock latched (on {}, stamp {})", ch.on(0x1f), ch.time[0x1f]);
 }
 
+/// The ceiling guns stop targeting a disabled Bond. Crossing beam #607 raises ch 0x1F, OR #667
+/// raises ch 0x0F and the wall guns #640/#641 (facing 1, enable p4 = 0x0F [D]) drop and fire at
+/// him. `GT_Track` adds the player only while `BL+0x94a != 0` [M 0x17f9c8:124], the byte
+/// `Player_Disable` 0x195f70:16 zeroes (and the keypad page, `Lock_Update` case 3 [M 0x1ae3d8]).
+/// So while Bond is disabled the guns hold fire and lose him; enabled again they pick him up.
+#[test]
+fn ceiling_guns_hold_fire_while_bond_is_disabled() {
+    let mut w = load();
+    w.top_up_health = false;
+    w.wait(30);
+    w.walk_to(Wp::new(-3.9, 0.0, 15.5).r(1.2), "lobby south");
+    w.walk_to(Wp::new(-10.0, 0.4, 17.5).r(1.2), "through the laser wall");
+    let hp = |w: &Walker| w.scene.sim.as_ref().unwrap().drones.health.health;
+    let start = hp(&w);
+    let mut fired = false;
+    for _ in 0..600 {
+        w.wait(1);
+        if hp(&w) < start - 1.0 { fired = true; break; }
+    }
+    assert!(fired, "the wall guns fire at Bond after the crossing (health {start} -> {})", hp(&w));
+    let placed: Vec<usize> = w.scene.sim.as_ref().unwrap().drones.gt_turrets.iter()
+        .filter(|t| t.state == nf_game::gt::gt_state::COMBAT).map(|t| t.placement).collect();
+    assert!(placed.contains(&640), "wall gun #640 is in combat, got {placed:?}");
+    // Rounds already in the air may still land: let them settle, then measure.
+    w.scene.sim.as_mut().unwrap().disabled = true;
+    w.wait(30);
+    let held = hp(&w);
+    w.wait(180);
+    let sim = w.scene.sim.as_ref().unwrap();
+    assert_eq!(hp(&w), held, "no round reaches a disabled Bond [M 0x17f9c8:124]");
+    assert!(sim.drones.gt_turrets.iter().all(|t| t.target == 0), "the guns lose a disabled Bond");
+    // Sister: enabled again, the guns pick him up and fire.
+    w.scene.sim.as_mut().unwrap().disabled = false;
+    let mut again = false;
+    for _ in 0..300 {
+        w.wait(1);
+        if hp(&w) < held - 1.0 { again = true; break; }
+    }
+    assert!(again, "re-enabled, the wall guns fire again (health {held} -> {})", hp(&w));
+}
+
 /// The Q-Worm fires only at a free PC under the crosshair, inside the gadget's 2.0 reach
 /// [M Player_WeaponFiring 0x1a5460:531-545]. The target is `Check_Target` 0x1a7810's ray: the
 /// first object of the hit list must be the PC, its own mesh crossed [M Collide_Intersect
