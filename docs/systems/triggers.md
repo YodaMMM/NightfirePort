@@ -18,6 +18,9 @@ update **newest first** = reverse placement order (runtime-spawned drones go to 
 
 `Trigger_Calc`: Bond moments (channels 0x65–0x6E); hard-coded latches — 07000005: `ch[0xA4]` on → `ch[0x6F] = 1`
 (0x0700000B: 0x34 → 0x2D); clears the output channel of every Touch trigger, then runs those Touch triggers.
+Both the clear and the Touch/TouchOnce write skip an out-0 trigger (`if (out != 0)` [M 0x1b1900, 0x1b1a78:83]), so
+`ch[0]` is never written: 0x0700000A's fourteen out-0 `laser` emitter plates write nothing, and the unguarded ch-0
+readers (`SoundTrigger_Update`'s OFF test [M 0x1b2790:15]) stay quiet (the port wrote `ch[0]` until scripts-0a-0c).
 
 ## Trigger objects [M]
 
