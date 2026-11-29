@@ -950,5 +950,9 @@ fn walk_the_full_mission_start_to_finish_real_damage_00agent() {
     // audit-bullets-1129: the 1000/60 idle is gone. It was a re-roll for the old head-shot fight;
     // with her head at 2 x torso the walk arms first (see walk_the_full_mission_start_to_finish_at)
     // and the idle at tick 1000 now lands mid-fight under her Uzi.
-    walker::with_real_damage(|| walk_the_full_mission_start_to_finish_at(3));
+    // stream-b2-1129 (guard senses, combat, navigation and the other joined guard rules): Bond
+    // died at (-8.74,5.48,31.60) t2184 on the resupply leg, her at 60 after the first 60 rounds.
+    // Lever: a 60-tick stop at tick 100, before the arming walk [L the sweep on that tree: at
+    // tick 100, 10/45/60/90/120 complete and 20/30/180 die].
+    walker::with_pause(100, 60, || walker::with_real_damage(|| walk_the_full_mission_start_to_finish_at(3)));
 }

@@ -1471,7 +1471,12 @@ fn walk_the_castle_interior_to_the_party_real_damage_agent() {
     walker::set_post_intro_wait(150);
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 500/30 [L the lever sweep on the stream tree; the previous lever died].
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 2000/30 [L the lever sweep on master + this branch; the previous lever died].
-    walker::with_pause(2000, 30, || walker::with_real_damage(|| walk_the_castle_interior_to_the_party_at(2)));
+    // stream-b2-1129 (guard senses, combat, navigation and the other joined guard rules): the
+    // 2000/30 stop wedged Bond in the guardroom's south lane (37.45, 40.68, -13.45) after the
+    // 00 clear chased #27 through door (36.5, 40.0, -16.3). Lever 2000/60 [L the sweep on that
+    // tree: 2000/60 and 1500/30 complete; 2000/15, 2000/45, 2000/90, 1500/15, 1500/45, 2500/30,
+    // 500/30 die and 2000/30 plus a second stop at 3000-9000 wedges].
+    walker::with_pause(2000, 60, || walker::with_real_damage(|| walk_the_castle_interior_to_the_party_at(2)));
 }
 
 /// 00-Agent sister of `..._real_damage` (real-health-00agent-06): the same walked truck-spawn →
@@ -1509,7 +1514,12 @@ fn walk_the_castle_interior_to_the_party_real_damage_00agent() {
     // y 55.5 tower, #19 at 12.6 u). Lever: a 10-tick stop at tick 4650 between the two
     // [L 8 single middle stops 3000-7000 die; 24 random runs: 400/400 + 4650/10 + 8000/15 and
     // 300/400 + 1700/30 + 3500/150 + 8000/15 complete].
-    walker::with_pauses(&[(400, 400), (4650, 10), (8000, 15), (10600, 240)], || walker::with_real_damage(|| walk_the_castle_interior_to_the_party_at(3)));
+    // stream-b2-1129 (guard senses, combat, navigation and the other joined guard rules): the
+    // guardhouse's #3 took 60.5 near tick 3000 and Bond died on the strip at (9.92,42.04,-42.44)
+    // t6721. Lever: a 30-tick stop at tick 1500 on top of the four [L the sweep on that tree:
+    // end health 86.2; a stop at 6300-6460 x 120-320, 2000/60, 2500/30-90, 2800/30-90 and the
+    // first stop at 300-800 x 200-600 all die or wedge except 300/400 alone (end health 91.8)].
+    walker::with_pauses(&[(400, 400), (1500, 30), (4650, 10), (8000, 15), (10600, 240)], || walker::with_real_damage(|| walk_the_castle_interior_to_the_party_at(3)));
 }
 
 /// THE WELL ON REAL INPUT (level-06-well-drop): the proven route's own legs to the well
