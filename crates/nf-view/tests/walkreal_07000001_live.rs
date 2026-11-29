@@ -175,7 +175,12 @@ if !(difficulty >= 2) || w.scene.sim.as_ref().unwrap().drones.channels.on(0xf) {
         w.shield_boxes = true;
         w.keep_off = None;
         w.dmg.back_off = None;
-        w.walk_nav_to([-30.4, 6.4, 16.5], "the pocket lane mouth (d3)", 0.5);
+        // rh-01-00agent-1128: to the peek fight's hide east of the lane, not into the lane mouth
+        // (the mouth walk's return fire crept Bond down the lane into #12's 3-u band and the
+        // pocket killed him there, t15089 [L the run on this branch]); no return fire on the leg.
+        let rf_lane = w.dmg.return_fire;
+        w.dmg.return_fire = false;
+        w.walk_nav_to([-28.0, 6.4, 16.2], "the pocket lane hide (d3)", 0.5);
         let lane: Vec<usize> = {
             let sim = w.scene.sim.as_ref().unwrap();
             let bp = sim.bond.pos;
@@ -187,7 +192,48 @@ if !(difficulty >= 2) || w.scene.sim.as_ref().unwrap().drones.channels.on(0xf) {
             v.sort_by(|a, b| walker::dxz(sim.drones.list[*a].pos, bp).total_cmp(&walker::dxz(sim.drones.list[*b].pos, bp)));
             v
         };
+        // rh-01-00agent-1128: the lane by the PEEK (d3_peek_fight): from the mouth the pocket
+        // trade burned 116 health-plus-armour and left the captain #3 on 1 hp twice [L the runs
+        // on this branch]. The hide is the corridor east of the lane (no stand east of x -29.5
+        // reads a flight lane to the pocket [L the 2026-11-21 stand grid]); the peeks are the
+        // lane's own north end. The contact settles in the lane: his body holds the trigger.
+        // Two passes: the pocket's later starters (the SMG #4 at the lane's south end, the
+        // stairwell #2) come up the lane after the first three die, and from the lane mouth the
+        // contact stands between them and Bond (#4's rounds killed him, t15664 [L the run on
+        // this branch]).
+        let peeks = [[-30.4f32, 16.5], [-30.0, 16.5], [-30.8, 16.8], [-30.4, 17.0], [-29.6, 16.3], [-31.0, 16.2]];
+        let mut fought: Vec<usize> = Vec::new();
+        for pass in 0..2 {
+            let todo: Vec<usize> = if pass == 0 { lane.clone() } else {
+                let sim = w.scene.sim.as_ref().unwrap();
+                let hp = [-28.0f32, 6.0, 16.2];
+                (0..sim.drones.list.len()).filter(|&i| {
+                    let d = &sim.drones.list[i];
+                    i != ci && d.team == 1 && d.started && !d.corpse && d.enabled && d.health > 0.0
+                        && walker::dxz(d.pos, hp) < 14.0 && (d.pos[1] - hp[1]).abs() < 2.0 && d.pos[0] < -27.0
+                }).collect()
+            };
+            let pocket: Vec<usize> = {
+                let sim = w.scene.sim.as_ref().unwrap();
+                (0..sim.drones.list.len()).filter(|&i| {
+                    let d = &sim.drones.list[i];
+                    i != ci && d.team == 1 && !d.corpse && d.health > 0.0 && d.pos[0] < -26.0
+                        && walker::dxz(d.pos, [-30.5, 6.0, 10.0]) < 12.0
+                }).collect()
+            };
+            for &g in &todo {
+                if { let d = &w.scene.sim.as_ref().unwrap().drones.list[g]; d.corpse || d.health <= 0.0 } { continue; }
+                if !w.switch_to_armed("the pocket lane fight") { break; }
+                let y = w.scene.sim.as_ref().unwrap().bond.pos[1];
+                let k = d3_peek_fight(w, g, &todo, [-28.0, y, 16.2], &peeks, 110, 30, 15, Some(ci), &format!("the pocket lane peek {g}"));
+                eprintln!("[01] pocket lane peek {g} (pass {pass}): killed {k} at tick {} health {:.1}", w.total_ticks, w.scene.sim.as_ref().unwrap().drones.health.health);
+                fought.push(g);
+                if w.scene.sim.as_ref().unwrap().drones.health.health <= 0.0 { break; }
+            }
+        }
+        w.dmg.return_fire = rf_lane;
         for g in lane {
+            if { let d = &w.scene.sim.as_ref().unwrap().drones.list[g]; d.corpse || d.health <= 0.0 } { continue; }
             if !w.switch_to_armed("the pocket lane fight") { break; }
             let k = w.shoot_bounded(g, &format!("the pocket lane guard {g} (d3)"), 600);
             eprintln!("[01] pocket lane guard {g}: killed {k} at tick {} health {:.1}", w.total_ticks, w.scene.sim.as_ref().unwrap().drones.health.health);
@@ -300,6 +346,226 @@ if !(difficulty >= 2) || w.scene.sim.as_ref().unwrap().drones.channels.on(0xf) {
     w.dmg.back_off = prev_back;
     w.flank_hold_x = prev_hold;
     w.shield_boxes = prev_boxes;
+}
+
+/// The hall door's peek stands (d3): the reachable floor south of the door — the hide
+/// corridor (z 6-6.8, walled at z ~6.9 west of x 6) and the step in front of the door (x 6-7.4,
+/// walled at x 7.4) [L the runs on this branch].
+fn d3_hall_peeks() -> Vec<[f32; 2]> {
+    let mut peeks = vec![[5.5f32, 6.0]];
+    for x in [6.0f32, 6.5, 7.0, 7.3] {
+        for z in [6.0f32, 6.8, 7.6, 8.5, 9.5, 10.3] { peeks.push([x, z]); }
+    }
+    peeks
+}
+
+/// The friendly-on-the-line test of the peek fight: the contact's body centre within `r` of the
+/// segment from `a` to `b`.
+fn d3_line_near(sim: &nf_view::scene::Sim, ci: usize, a: V3, b: V3, r: f32) -> bool {
+    let c = &sim.drones.list[ci];
+    if c.corpse || c.health <= 0.0 { return false; }
+    let p = [c.pos[0], c.pos[1] + 0.6, c.pos[2]];
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    let l2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    let t = ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / l2.max(1e-6)).clamp(0.0, 1.0);
+    let q = [a[0] + ab[0] * t - p[0], a[1] + ab[1] * t - p[1], a[2] + ab[2] * t - p[2]];
+    (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt() < r
+}
+
+/// rh-01-00agent-1128 (d3 only): the PEEK fight on one guard. A guard's round can hit Bond
+/// beyond the TooClose radius only once his sight counter +0x270 has run NewSighting_TimeToHit
+/// (2.0 s, 120 ticks in play) [M DroneWeap_DoBulletAccuracy 0x179740: `fptoui(NewSighting_
+/// TimeToHit * FRAME_RATE) <= +0x270`; tuning 0x40000000], and every unseen tick zeroes that
+/// counter [M ProcessDroneSight 0x176a28:198-202, drone.rs's lost-sight arm]. So a player who
+/// steps out from cover, fires for under two seconds and steps back is not hit by the one guard
+/// whose lane he stands in. `hide` must be out of every live guard's lane, `peek` in this
+/// guard's lane only. Real input the whole way (crouched walk legs, aim/fire ticks, waits).
+fn d3_peek_fight(w: &mut Walker, g: usize, others: &[usize], hide: [f32; 3], peeks: &[[f32; 2]], window: u32, rounds: u32, max_dry: u32, shield: Option<usize>, tag: &str) -> bool {
+    let dead = |w: &Walker| { let d = &w.scene.sim.as_ref().unwrap().drones.list[g]; d.corpse || d.health <= 0.0 };
+    // One tick: move toward `to` (forward/strafe in Bond's own frame, so the aim keeps turning
+    // onto the guard), aim at his lane point, fire when `fire_ok` and the aim has converged.
+    // A guard who closes inside 4.5 u (the TooClose band, where his rounds hit whatever the
+    // sight counter reads [M 0x179740: the `+0x1A0 < 3.0` forced hit]) is answered at once,
+    // wherever Bond stands.
+    let step = |w: &mut Walker, to: [f32; 3], fire_ok: bool, tap: u32| -> (bool, bool) {
+        let close = {
+            let sim = w.scene.sim.as_ref().unwrap();
+            let bp = sim.bond.pos;
+            others.iter().copied().chain(std::iter::once(g)).filter(|&o| {
+                let d = &sim.drones.list[o];
+                !d.corpse && d.health > 0.0 && walker::dxz(d.pos, bp) < 4.5
+            }).min_by(|&a, &b| walker::dxz(sim.drones.list[a].pos, bp).total_cmp(&walker::dxz(sim.drones.list[b].pos, bp)))
+        };
+        let tg = close.unwrap_or(g);
+        let fire_ok = fire_ok || close.is_some();
+        let aim = w.exposed_aim(tg);
+        let (input, trigger, reload, at_spot) = {
+            let sim = w.scene.sim.as_ref().unwrap();
+            let d = &sim.drones.list[tg];
+            let bp = sim.bond.pos;
+            let ce = [bp[0], bp[1] + sim.bond.eye - sim.bond.crouch_drop, bp[2]];
+            let mut lane_at = None;
+            for dy in [0.6f32, 0.9, 0.3, 1.2] {
+                let t = [d.pos[0], d.pos[1] + dy, d.pos[2]];
+                if sim.world.segment_flight_scoped(sim.world.find_cel(ce), ce, t, false).is_none() { lane_at = Some(t); break; }
+            }
+            let at = aim.or(lane_at).unwrap_or([d.pos[0], d.pos[1] + 0.6, d.pos[2]]);
+            // The friendly on the line holds the trigger: his body centre within 0.8 of the
+            // eye-to-aim segment (beyond the aim point does not count).
+            let shielded = shield.is_some_and(|ci| d3_line_near(sim, ci, ce, at, 0.8));
+            let walled = shield.is_some_and(|ci| d3_line_near(sim, ci, ce, at, 0.5));
+            let err = walker::wrap_pi((at[0] - bp[0]).atan2(at[2] - bp[2]) - sim.bond.yaw);
+            let want_pitch = ((at[1] - ce[1]) / walker::dxz(bp, at).max(0.5)).atan() / std::f32::consts::FRAC_PI_2;
+            let perr = want_pitch - sim.bond.pitch;
+            let v = [to[0] - bp[0], to[2] - bp[2]];
+            let n = (v[0] * v[0] + v[1] * v[1]).sqrt();
+            let (sy, cy) = (sim.bond.yaw.sin(), sim.bond.yaw.cos());
+            let k = if n > 0.12 { (n * 2.0).min(1.0) / n } else { 0.0 };
+            (Input { turn: err.clamp(-0.08, 0.08), look: perr.clamp(-0.08, 0.08),
+                    forward: ((v[0] * sy + v[1] * cy) * k).clamp(-1.0, 1.0), strafe: ((v[0] * cy - v[1] * sy) * k).clamp(-1.0, 1.0),
+                    ..Default::default() },
+                fire_ok && !shielded && (if close.is_some() { w.total_ticks % 8 == 0 } else { tap % 8 == 0 }) && (n <= 0.3 || close.is_some()) && (aim.is_some() || lane_at.is_some()) && err.abs() < 0.03 && perr.abs() < 0.035,
+                sim.gun.clip == 0 && sim.gun.spare > 0, (n <= 0.12, walled))
+        };
+        let ch0 = shield.map(|ci| w.scene.sim.as_ref().unwrap().drones.list[ci].health);
+        w.scene.sim.as_mut().unwrap().step_bond(input, trigger && !reload, reload, false);
+        w.total_ticks += 1;
+        w.after_step();
+        if let (Some(ci), Some(h0)) = (shield, ch0) {
+            let sim = w.scene.sim.as_ref().unwrap();
+            let c = &sim.drones.list[ci];
+            if c.health != h0 {
+                eprintln!("[01] contact hit at tick {}: {h0:.1} -> {:.1} by_drone {:?} by_player {} hit {:?} contact ({:.2},{:.2}) bond ({:.2},{:.2}) target {tg} at ({:.2},{:.2}) fired {trigger}",
+                    w.total_ticks, c.health, c.hit_by_drone, c.hit_by_player, c.hit, c.pos[0], c.pos[2], sim.bond.pos[0], sim.bond.pos[2],
+                    sim.drones.list[tg].pos[0], sim.drones.list[tg].pos[2]);
+            }
+        }
+        at_spot
+    };
+    // Out of every lane first: the entry's own seconds already ran the guard's sight counter.
+    // From the doorway or the step the way to the hide runs down the step and west along the
+    // corridor (walled north of it west of x 6).
+    {
+        let bp = w.scene.sim.as_ref().unwrap().bond.pos;
+        let y = hide[1];
+        let hall = hide[0] > 0.0; // the hall-door hide: its step and corridor legs
+        if hall && bp[2] > 9.6 { for _ in 0..120 { if step(w, [6.8, y, 9.2], false, 1).0 { break; } } }
+        if hall && bp[2] > 7.3 { for _ in 0..120 { if step(w, [6.3, y, 6.8], false, 1).0 { break; } } }
+    }
+    for _ in 0..240 { if step(w, hide, false, 1).0 { break; } }
+    for _ in 0..40 { step(w, hide, false, 1); }
+    let mut bad: Vec<[f32; 2]> = Vec::new();
+    let mut dry_rounds = 0u32;
+    for r in 0..rounds {
+        if dry_rounds >= max_dry { break; }
+        if dead(w) || w.scene.sim.as_ref().unwrap().drones.health.health <= 0.0 { break; }
+        if { let sim = w.scene.sim.as_ref().unwrap(); sim.gun.clip + sim.gun.spare == 0 } {
+            // A dry gun: the next owned pool, drawn in the hide.
+            if !w.switch_to_armed(&format!("{tag} re-arm")) { break; }
+        }
+        // The peek spot: the nearest candidate to the hide whose standing-eye lane reaches this
+        // guard and no other live guard (the guards step; the lane is re-read every round).
+        let peek = {
+            let sim = w.scene.sim.as_ref().unwrap();
+            let y = hide[1] + sim.bond.eye;
+            let lane = |ce: [f32; 3], i: usize| {
+                let d = &sim.drones.list[i];
+                !d.corpse && d.health > 0.0 && [0.3f32, 0.6, 0.9, 1.2].iter().any(|&dy| {
+                    [[0.0f32, 0.0], [0.2, 0.0], [-0.2, 0.0], [0.0, 0.2], [0.0, -0.2]].iter().any(|o| sim.world
+                        .segment_flight_scoped(sim.world.find_cel(ce), ce, [d.pos[0] + o[0], d.pos[1] + dy, d.pos[2] + o[1]], false).is_none())
+                })
+            };
+            let mut c: Vec<[f32; 2]> = peeks.iter().copied().filter(|p| !bad.contains(p)).collect();
+            c.sort_by(|a, b| walker::dxz([a[0], 0.0, a[1]], hide).total_cmp(&walker::dxz([b[0], 0.0, b[1]], hide)));
+            // A lone lane first; any lane after (the hide zeroes EVERY guard's counter, so a
+            // short window is safe from all of them at once).
+            // The contact on the guard's line to the stand: his rounds at Bond would hit him.
+            // The target's own line only: counting every guard with a lane to the stand (a deep
+            // one firing up the pocket lane put his rounds through the contact, t14439) left the
+            // pocket no usable stand and the walk died earlier [L the runs on this branch].
+            let shooters: Vec<usize> = vec![g];
+            let contact_gap = |p: &[f32; 2]| -> f32 {
+                let Some(ci) = shield else { return 9.0 };
+                let ce = [p[0], y, p[1]];
+                let mut m = 9.0f32;
+                for &o in &shooters {
+                    if !lane(ce, o) { continue; }
+                    let od = sim.drones.list[o].pos;
+                    let mut r = 0.0f32;
+                    while r < 3.0 && !d3_line_near(sim, ci, ce, [od[0], od[1] + 0.9, od[2]], r + 0.1) { r += 0.1; }
+                    m = m.min(r);
+                }
+                m
+            };
+            let clear_of_contact = |p: &[f32; 2]| contact_gap(p) >= 1.2;
+            // (a preference only: the contact settles in the pocket lane, and a hard filter left
+            // the pocket no peek at all while its guards closed on the hide [L the runs on this branch])
+            c.iter().copied().find(|p| {
+                let ce = [p[0], y, p[1]];
+                clear_of_contact(p) && lane(ce, g) && !others.iter().any(|&o| o != g && lane(ce, o))
+            }).or_else(|| c.iter().copied().find(|p| clear_of_contact(p) && lane([p[0], y, p[1]], g)))
+              .or_else(|| {
+                  // With the contact about: the lane stand that keeps him farthest off the
+                  // guard's line to Bond (the guards' missed rounds fly around that line).
+                  let mut best: Option<([f32; 2], f32)> = None;
+                  for p in c.iter().copied().filter(|p| lane([p[0], y, p[1]], g)) {
+                      let m = contact_gap(&p);
+                      if best.map_or(true, |(_, bm)| m > bm) { best = Some((p, m)); }
+                  }
+                  best.map(|(p, _)| p)
+              })
+              .map(|p| [p[0], hide[1], p[1]])
+        };
+        let Some(peek) = peek else {
+            // The hall door swings shut on its own: a closed leaf walls every lane. Re-open it
+            // (the press runs from the step in front of it) and go straight back to the hide.
+            let shut = walker::door_near(w.scene.sim.as_ref().unwrap(), [7.9, 6.4, 11.1])
+                .filter(|&(_, di)| hide[0] > 0.0 && w.scene.sim.as_ref().unwrap().drones.doors.list[di].state & 0xc == 0);
+            if let Some((_, di)) = shut {
+                eprintln!("[01] {tag} peek {r}: the door is shut, re-opening it");
+                // Out of the hide corridor (walled north of it west of x 6) onto the step.
+                let y = hide[1];
+                for to in [[6.3f32, y, 6.8], [6.8, y, 9.2]] {
+                    for _ in 0..120 { if step(w, to, false, 1).0 { break; } }
+                }
+                w.use_door(di, &format!("{tag} re-open the door"));
+                for to in [[6.3f32, y, 6.8], hide] {
+                    for _ in 0..120 { if step(w, to, false, 1).0 { break; } }
+                }
+                for _ in 0..40 { step(w, hide, false, 1); }
+            } else {
+                eprintln!("[01] {tag} peek {r}: no lane this round, holding the hide");
+                for _ in 0..60 { step(w, hide, false, 1); }
+            }
+            dry_rounds += 1;
+            continue;
+        };
+        dry_rounds = 0;
+        let hp0 = w.scene.sim.as_ref().unwrap().drones.list[g].health;
+        let b0 = w.scene.sim.as_ref().unwrap().drones.health.health;
+        let mut reached = false;
+        let mut held = 0u32;
+        for t in 0..window {
+            if dead(w) { break; }
+            let (_, sh) = step(w, peek, true, t);
+            // The contact stepped onto the line: leave (the guard's answer would go through him).
+            held = if sh { held + 1 } else { 0 };
+            if held >= 6 { break; }
+            if walker::dxz(w.scene.sim.as_ref().unwrap().bond.pos, peek) <= 0.3 { reached = true; }
+            if w.scene.sim.as_ref().unwrap().drones.health.health <= 0.0 { break; }
+        }
+        if !reached { bad.push([peek[0], peek[2]]); }
+        {
+            let sim = w.scene.sim.as_ref().unwrap();
+            eprintln!("[01] {tag} peek {r} at ({:.1},{:.1}) reached {reached}: guard hp {hp0:.1} -> {:.1}, bond {b0:.1} -> {:.1} at tick {} pos ({:.2},{:.2}) gun {:#x} clip {} spare {}",
+                peek[0], peek[2], sim.drones.list[g].health, sim.drones.health.health, w.total_ticks, sim.bond.pos[0], sim.bond.pos[2], sim.gun.weapon, sim.gun.clip, sim.gun.spare);
+        }
+        if dead(w) { break; }
+        for _ in 0..240 { if step(w, hide, false, 1).0 { break; } }
+        for _ in 0..40 { step(w, hide, false, 1); }
+    }
+    dead(w)
 }
 
 /// The south-lower-hall far field (≈(-7.9, 6.3, -0.4)) covering the hall door mouth from
@@ -1525,6 +1791,35 @@ fn walk_to_the_exit_at(iso: &str, stop_at_fire: bool, difficulty: u32) -> Walker
         for c in &clear_cells { eprintln!("[01]   {c}"); }
     }
     let named_all: Vec<usize> = named.clone();
+    // rh-01-00agent-1128 (d3): the deep captain #7 is fought FIRST, by the peek. On the
+    // stream-1126 master he parks at (8.0,17.3) on the door's own line; every reachable stand
+    // that sees the mouth guard #6 also sees him (the hold area is walled at x 7.4), and his
+    // 8-pellet volleys (7.2 a pellet at 8-9 u) took 57.6 a volley at the crouch line [L the
+    // runs on this branch]. The lane grid reads (6, 6-10) clear to him ONLY and (5, 6.8) clear
+    // to nobody.
+    if difficulty >= 3 {
+        let deep = named_all.iter().copied().filter(|&gi| {
+            let d = &w.scene.sim.as_ref().unwrap().drones.list[gi];
+            !d.corpse && d.health > 0.0 && d.weapon == 0x1c && d.pos[2] > 16.0
+        }).max_by(|&a, &b| {
+            let sim = w.scene.sim.as_ref().unwrap();
+            sim.drones.list[a].pos[2].total_cmp(&sim.drones.list[b].pos[2])
+        });
+        if let Some(g7) = deep {
+            let y = w.scene.sim.as_ref().unwrap().bond.pos[1];
+            let peeks = d3_hall_peeks();
+            // The rest after him in the named order (the mouth shotgunner #6, then the pistol #11).
+            let mut order = vec![g7];
+            order.extend(named.iter().copied().filter(|&gi| gi != g7));
+            for gi in order {
+                let live = { let d = &w.scene.sim.as_ref().unwrap().drones.list[gi]; !d.corpse && d.health > 0.0 && d.pos[2] > 11.2 };
+                if !live { continue; }
+                let k = d3_peek_fight(&mut w, gi, &named_all, [5.0, y, 6.8], &peeks, 110, 30, 30, None, &format!("hall peek guard {gi}"));
+                eprintln!("[01] hall peek guard {gi}: dead {k} bond {:.1} at tick {}", w.scene.sim.as_ref().unwrap().drones.health.health, w.total_ticks);
+                if w.scene.sim.as_ref().unwrap().drones.health.health <= 0.0 { break; }
+            }
+        }
+    }
     for g in named {
         let gpos = w.scene.sim.as_ref().unwrap().drones.list[g].pos;
         // The guards hunt: guard 11 left his placement for the hall's south entry and the
@@ -2154,7 +2449,10 @@ fn walk_to_the_exit_at(iso: &str, stop_at_fire: bool, difficulty: u32) -> Walker
     assert!(w.scene.sim.as_ref().unwrap().drones.channels.on(0x99),
         "AND(0x11,0x12,0x13) must raise ch 153 once the three named guards are dead [D mux placement]");
     eprintln!("[01] the hall AND fired: ch 153 on at tick {}", w.total_ticks);
-    if difficulty >= 3 {
+    // rh-01-00agent-1128: the armour detour only for a wounded Bond (the peek fight leaves the
+    // hold at full health, and the detour's walk back wedged three 3000-tick legs on the side
+    // door [L the run on this branch]).
+    if difficulty >= 3 && w.scene.sim.as_ref().unwrap().drones.health.health < 60.0 {
         // 00 Agent: the east armour before the doorway step. The press kill leaves Bond at the
         // hold with 19.0 health, and every route leg into the hall faces the captain #5 (0x1c,
         // up to ~19 in one volley). The level's one untaken armour near the hold sits at
@@ -2185,6 +2483,28 @@ fn walk_to_the_exit_at(iso: &str, stop_at_fire: bool, difficulty: u32) -> Walker
     // they stand south-west of the hold line, so the approach walks AWAY from the funnel. The
     // skin+presence filter self-gates the loop (no such started guard → no-op).
     far_field_sweep(&mut w, "post-AND");
+    // rh-01-00agent-1128 (d3): the rest of the hall by the same peek, from the same hide: the
+    // captain #5 (0x1c, 24 hp) comes up to the lip after the AND and the lip hold's lure stand
+    // took his 8-pellet volleys (80.8 in 16 hits, death t34476 [L the run on this branch]).
+    if difficulty >= 3 {
+        for pass in 0..3 {
+            let hall: Vec<usize> = {
+                let sim = w.scene.sim.as_ref().unwrap();
+                (0..sim.drones.list.len()).filter(|&i| {
+                    let d = &sim.drones.list[i];
+                    d.team == 1 && d.started && !d.corpse && d.enabled && d.health > 0.0
+                        && d.pos[2] > 11.2 && walker::dxz(d.pos, [7.9, 6.3, 14.0]) < 10.0
+                }).collect()
+            };
+            if hall.is_empty() { break; }
+            let y = w.scene.sim.as_ref().unwrap().bond.pos[1];
+            for &gi in &hall {
+                let k = d3_peek_fight(&mut w, gi, &hall, [5.0, y, 6.8], &d3_hall_peeks(), 110, 30, 30, None, &format!("post-AND peek guard {gi}"));
+                eprintln!("[01] post-AND peek guard {gi} (pass {pass}): dead {k} bond {:.1} at tick {}", w.scene.sim.as_ref().unwrap().drones.health.health, w.total_ticks);
+                if w.scene.sim.as_ref().unwrap().drones.health.health <= 0.0 { break; }
+            }
+        }
+    }
     if difficulty >= 1 {
         // real-health-00agent-01: the AND's three named guards are down, but the hall holds
         // MORE than them — the d3 run's #5 (0x5000038, the shotgun 0x1c, 24 hp) stood 0.9 u off
@@ -2365,7 +2685,25 @@ fn walk_to_the_exit_at(iso: &str, stop_at_fire: bool, difficulty: u32) -> Walker
                 caps.sort_by(|&a, &b| walker::dxz(sim.drones.list[a].pos, bp).partial_cmp(&walker::dxz(sim.drones.list[b].pos, bp)).unwrap_or(std::cmp::Ordering::Equal));
             }
             let spot = w.scene.sim.as_ref().unwrap().bond.pos;
+            // rh-01-00agent-1128: the peek from the south hide first (the doorway round took
+            // the captain #5's volleys, 36.0 in 5 hits at 18 u [L the run on this branch]); a
+            // guard with no lane from the step for 6 rounds goes to the doorway round below,
+            // and Bond walks back to the doorway spot for it.
+            let mut peeked = false;
+            for &c in &caps {
+                let live = { let d = &w.scene.sim.as_ref().unwrap().drones.list[c]; !d.corpse && d.health > 0.0 };
+                if !live { continue; }
+                peeked = true;
+                let y = w.scene.sim.as_ref().unwrap().bond.pos[1];
+                let k = d3_peek_fight(&mut w, c, &caps, [5.0, y, 6.8], &d3_hall_peeks(), 110, 30, 6, None, &format!("hall captain peek {c}"));
+                eprintln!("[01] hall captain peek {c}: dead {k} bond {:.1} at tick {}", w.scene.sim.as_ref().unwrap().drones.health.health, w.total_ticks);
+                if w.scene.sim.as_ref().unwrap().drones.health.health <= 0.0 { break; }
+            }
+            if peeked && caps.iter().any(|&c| { let d = &w.scene.sim.as_ref().unwrap().drones.list[c]; !d.corpse && d.health > 0.0 }) {
+                w.walk_nav_to(spot, "back to the doorway spot", 0.5);
+            }
             for c in caps {
+                if { let d = &w.scene.sim.as_ref().unwrap().drones.list[c]; d.corpse || d.health <= 0.0 } { continue; }
                 let was = w.dmg.abort_on_wound;
                 w.dmg.abort_on_wound = Some(5.0);
                 let fh = w.flank_hold_z; w.flank_hold_z = Some(11.2);
@@ -4364,7 +4702,18 @@ fn walk_from_the_spawn_to_the_exit_with_the_contact_real_damage_agent() {
 /// 2-4 u (57.4 in 30-38 hits) while the walk's crouched eye reads no exposed part on him for
 /// 540 ticks and the flank goes to 1.6-2.1 u. Next lever: a lane stand that opens #12's boxes
 /// (standing, or a stand east of the contact), or fighting #12 before the slab pops him.
-#[ignore = "00 Agent (s/hard-walks-d): Bond now leaves the ch-0xF pocket at 57.4 (the hit-box shield + torso aim in the lane: the old death was the cylinder shield holding every tap while #12 stepped out beside the contact, not sight), but the lane stand kills only #17; #12 and the captain #3 outlast it behind the contact, the mouth rounds then hold 16 rounds on the walled stairwell #2 (y 10.2) and the contact dies in the pocket at t50960 (mission fail). Route: the contact's settle spot in the 1-u lane blocks every jamb-free line"]
+/// rh-01-00agent-1128 (2026-11-29 [L the runs on this branch]): on the stream-1126 master the
+/// walk died in the hall at t4926 (the deep captain #7 parks at (8.0,17.3) on the door line; his
+/// 8-pellet volleys, 7.2 a pellet at 8-9 u, took 86.4 at the crouch line before #6 was touched).
+/// The PEEK fight (d3_peek_fight: a guard's round past 3 u hits only after 120 ticks of unbroken
+/// sight [M DroneWeap_DoBulletAccuracy 0x179740, NewSighting_TimeToHit 2.0], and an unseen tick
+/// zeroes the count [M ProcessDroneSight 0x176a28:198-202]) now takes #7, #6, #11 from the hide
+/// corridor (5.0, 6.8) at zero cost (92.8 through the AND), and the pocket lane #12/#3/#17/#4 from
+/// the hide (-28.0, 16.2) at zero cost (66.4 + armour). NEW WALL: the contact settles in the
+/// 1-u pocket lane at (-30.2, 14.0), between Bond's peek stands and the guards; #4's SMG rounds up
+/// the lane hit him 3 times (one of Bond's own taps once), the t14439 one a head round, and the
+/// mission fails (restart posted t41856).
+#[ignore = "00 Agent (rh-01-00agent-1128): the hall and the pocket lane are beaten by the peek fight (Bond 66.4 + armour, zero cost in both), but the contact dies in the pocket at t14439: he settles in the 1-u lane at (-30.2, 14.0) between the peek stands and the guards, and the SMG #4 firing up the lane from z 6-11 puts rounds through him (part 5 head hit). Next lever: keep the contact out of the lane while it is fought (pop the slab and fight before his lead release), or a peek stand whose line from every live pocket guard clears him by 1.2 u (preferring that stand for every shooter, not just the target, cost the walk Bond at t14979: the pocket had no stand left)"]
 fn walk_from_the_spawn_to_the_exit_with_the_contact_real_damage_00agent() {
     walker::with_real_damage(|| walk_from_the_spawn_to_the_exit_with_the_contact_at(3));
 }
