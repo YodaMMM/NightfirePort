@@ -579,10 +579,17 @@ impl BotArsenal {
     /// +0xAC and `BOT_vars+0xA4`. The id remap 0xD ↔ 10 by team [M :42-55]. A weapon the bot lacks
     /// is equipped (refused → the pickup stays); one it has gives ammo (`EquipAmmo`'s result is
     /// not read — the pickup is consumed either way [M :88-94]); ammo the same; armour adds 20 HP
-    /// (clamped to the max) and its rounds to the armour pool (capped at 50) [M :104-118]. The
-    /// one-gun eviction under `MPSettings+0x1BC` [M :60-82] is not modelled (the port's settings
-    /// carry no +0x1BC) [S].
-    pub fn take_pickup(&mut self, t: &BotWeaponTable, kind: u16, id: u16, rounds: i16, team: u32, health: &mut f32, max_hp: u16) -> BotTake {
+    /// (clamped to the max) and its rounds to the armour pool (capped at 50) [M :104-118].
+    ///
+    /// Professional Mode's one-gun rule [M :62-87]: `one_gun` is `Some(scenario)` when both
+    /// `MPSettings+0x184` (the port's `master_copy`) and `+0x1BC` (`capture_reward`, the Player
+    /// Mods "Professional Mode" row) are set. A NEW weapon then evicts the lowest-id held weapon
+    /// from 2 up to 0x52 that is not the weapon set's start weapon (`weapon_data[PickupMatrix[set·10]]
+    /// +2`, the arsenal's `start_weapon`) — the bomb 0x3B is skipped for the attackers
+    /// (Protection team 0 / Demolition team 1). The scan runs BEFORE the equip; the eviction
+    /// (`+0x146 + w·0xC := 0`, the held byte only) lands only when the equip succeeds, followed
+    /// by `pickupWeaponChangeChoice(w, 0, 0)` — the choice runs even when the new gun is empty.
+    pub fn take_pickup(&mut self, t: &BotWeaponTable, kind: u16, id: u16, rounds: i16, team: u32, health: &mut f32, max_hp: u16, one_gun: Option<u32>) -> BotTake {
         let mut id = id;
         if team != 0 {
             if id == 0xd {
@@ -595,8 +602,13 @@ impl BotArsenal {
         match kind {
             0 => {
                 if !self.held_of(w) {
+                    let evict = one_gun.and_then(|scenario| self.one_gun_eviction(scenario, team));
                     if !self.equip_weapon(t, w, rounds) {
                         return BotTake::Refused;
+                    }
+                    if let Some(e) = evict {
+                        self.held[e as usize] = false; // [M :84-87]
+                        return BotTake::Taken { choice: Some(false) };
                     }
                     let choice = self.has_loaded_weapon(t, w).then_some(false);
                     BotTake::Taken { choice }
@@ -622,6 +634,15 @@ impl BotArsenal {
             // [M :119-121 → switchD_0018e728_caseD_2]; the visit stamp is skipped.
             _ => BotTake::Taken { choice: None },
         }
+    }
+
+    /// The one-gun scan of `Pickup_Handler`'s bot arm [M 0x18e650:64-80]: from 2 while < 0x53,
+    /// skip the start weapon, an unheld id, and the bomb for an attacker; the first other held
+    /// id is the one dropped. None when there is none.
+    fn one_gun_eviction(&self, scenario: u32, team: u32) -> Option<u8> {
+        let attacker = (scenario == crate::mp::scenario::PROTECTION && team == 0)
+            || (scenario == crate::mp::scenario::DEMOLITION && team == 1);
+        (2..BOT_WEAPONS as u8).find(|&x| x != self.start_weapon && self.held_of(x) && !(x == BOMB && attacker))
     }
 
     /// The arsenal's lockstep fold.
@@ -715,19 +736,61 @@ mod tests {
         let mut a = BotArsenal::default();
         a.init(&t, 6, crate::mp::scenario::DEATHMATCH, 0, 0);
         let mut hp = 50.0;
-        assert_eq!(a.take_pickup(&t, 0, 0x16, 60, 0, &mut hp, 100), BotTake::Taken { choice: Some(false) });
+        assert_eq!(a.take_pickup(&t, 0, 0x16, 60, 0, &mut hp, 100, None), BotTake::Taken { choice: Some(false) });
         assert_eq!((a.clip[0x16], a.pool[5]), (30, 30));
-        assert_eq!(a.take_pickup(&t, 0, 0x16, 60, 0, &mut hp, 100), BotTake::Taken { choice: Some(true) });
+        assert_eq!(a.take_pickup(&t, 0, 0x16, 60, 0, &mut hp, 100, None), BotTake::Taken { choice: Some(true) });
         assert_eq!(a.pool[5], 90, "clamped to the cap");
-        assert_eq!(a.take_pickup(&t, 1, 0x16, 60, 0, &mut hp, 100), BotTake::Taken { choice: Some(true) }, "a full pool still consumes");
-        assert_eq!(a.take_pickup(&t, 3, 0, 40, 0, &mut hp, 100), BotTake::Taken { choice: None });
+        assert_eq!(a.take_pickup(&t, 1, 0x16, 60, 0, &mut hp, 100, None), BotTake::Taken { choice: Some(true) }, "a full pool still consumes");
+        assert_eq!(a.take_pickup(&t, 3, 0, 40, 0, &mut hp, 100, None), BotTake::Taken { choice: None });
         assert_eq!((a.armour, hp), (40, 70.0));
-        a.take_pickup(&t, 3, 0, 40, 0, &mut hp, 100);
+        a.take_pickup(&t, 3, 0, 40, 0, &mut hp, 100, None);
         assert_eq!((a.armour, hp), (50, 90.0));
-        a.take_pickup(&t, 3, 0, 40, 0, &mut hp, 100);
+        a.take_pickup(&t, 3, 0, 40, 0, &mut hp, 100, None);
         assert_eq!(hp, 100.0, "clamped to the max HP");
         t.rows[0x2c].usable = false;
-        assert_eq!(a.take_pickup(&t, 0, 0x2c, 4, 0, &mut hp, 100), BotTake::Refused);
+        assert_eq!(a.take_pickup(&t, 0, 0x2c, 4, 0, &mut hp, 100, None), BotTake::Refused);
+    }
+
+    /// Professional Mode's one gun [M 0x18e650:62-87]: a bot holding the start weapon plus one
+    /// pickup gun drops that gun when it takes a new one; the start weapon and the fists stay;
+    /// an attacker keeps the bomb; with the mode off (or no master word) both guns stay.
+    #[test]
+    fn professional_mode_bot_carries_one_pickup_gun() {
+        let mut t = table();
+        t.rows[BOMB as usize] = t.rows[0x16];
+        t.rows[BOMB as usize].base = BOMB;
+        let dm = crate::mp::scenario::DEATHMATCH;
+        let mut a = BotArsenal::default();
+        a.init(&t, 6, dm, 0, 0);
+        let mut hp = 100.0;
+        a.take_pickup(&t, 0, 0x16, 60, 0, &mut hp, 100, Some(dm));
+        assert!(a.held[0x16], "the first pickup gun is kept (only the start weapon is held)");
+        assert_eq!(a.take_pickup(&t, 0, 0x2c, 4, 0, &mut hp, 100, Some(dm)), BotTake::Taken { choice: Some(false) });
+        assert!(a.held[0x2c] && !a.held[0x16], "the new gun replaces the old one");
+        assert!(a.held[6] && a.held[1], "the start weapon and the fists stay");
+        assert_eq!(a.pool[5], 30, "only the held byte clears; the pool is untouched [M :84-87]");
+        // The mode off: both kept.
+        let mut b = BotArsenal::default();
+        b.init(&t, 6, dm, 0, 0);
+        b.take_pickup(&t, 0, 0x16, 60, 0, &mut hp, 100, None);
+        b.take_pickup(&t, 0, 0x2c, 4, 0, &mut hp, 100, None);
+        assert!(b.held[0x16] && b.held[0x2c]);
+        // The Protection attacker (team 0) keeps the bomb; the gun goes.
+        let pr = crate::mp::scenario::PROTECTION;
+        let mut c = BotArsenal::default();
+        c.init(&t, 6, pr, 0, 0);
+        assert!(c.held[BOMB as usize]);
+        c.take_pickup(&t, 0, 0x16, 60, 0, &mut hp, 100, Some(pr));
+        assert!(c.held[BOMB as usize] && c.held[0x16], "the bomb is not the one gun");
+        c.take_pickup(&t, 0, 0x2c, 4, 0, &mut hp, 100, Some(pr));
+        assert!(c.held[BOMB as usize] && c.held[0x2c] && !c.held[0x16]);
+        // A refused equip drops nothing.
+        t.rows[0x2c].usable = false;
+        let mut d = BotArsenal::default();
+        d.init(&t, 6, dm, 0, 0);
+        d.take_pickup(&t, 0, 0x16, 60, 0, &mut hp, 100, Some(dm));
+        assert_eq!(d.take_pickup(&t, 0, 0x2c, 4, 0, &mut hp, 100, Some(dm)), BotTake::Refused);
+        assert!(d.held[0x16], "the scan's pick is dropped only after a successful equip");
     }
 
     /// `BOT_handlePain`: ×4.0 (MP) then the armour absorbs; pain types 1..7 bypass the armour; the
