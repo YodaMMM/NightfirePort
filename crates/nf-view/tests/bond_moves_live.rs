@@ -53,7 +53,10 @@ fn truck_ride_awards_bond_move_101_with_flash_and_chime() {
     w.walk_nav_to([102.0, 25.0, 110.5], "courtyard by the gatehouse porch", 1.6);
     assert!(w.climb_stairs([99.5, 26.0, 107.0], "onto the gatehouse porch", 1.0, 600),
         "Bond must climb the gatehouse porch step");
-    w.walk_to(walker::Wp::new(99.0, 26.0, 106.6).r(0.7), "onto the ch-0x5C plate");
+    // Mid-platform, inside the plate quad: the old (99.0, 106.6) target lies past the step
+    // platform's west edge (no floor between y 15.8 and 30 at x < 99.4 there [D the cel
+    // tris]), so an r 0.7 arrival left Bond resting on the edge contact alone.
+    w.walk_to(walker::Wp::new(100.0, 26.0, 107.2).r(0.3), "onto the ch-0x5C plate");
     let mut saw_5c = 0u32;
     for _ in 0..2400u32 {
         w.tick(Input::default(), false);

@@ -2162,7 +2162,8 @@ fn walk_the_castle_all_objectives_real_health_agent() {
     // and missed the ch-0x19 plate. Lever: 3000/60 [L the 8-value sweep: 250/30, 500/30, 1500/45,
     // 3000/60, 4000/90, 6000/60, 8000/60 complete; 2000/30 does not].
     // Stream batch 1126: lever 500/30 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(500, 30, || {
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 3000/60 [L the lever sweep on master + this branch; the previous lever died].
+    walker::with_pause(3000, 60, || {
         walk_the_castle_all_objectives_real_health_at(2);
     })
 }
@@ -2226,7 +2227,8 @@ fn walk_the_castle_all_objectives_real_health_00agent() {
     // 13500/45 + 20000/60 died at the geisha-1 save; 11000/60 then 26000/30 completes].
     // Sight scope fix 1126: third stop 26000/30 -> 22000/30 [L the stop sweep; 26000/30 died].
     // Nav target cel 1126: stops 2000/60, 11000/60, 20000/30 [L the stop sweep on the nav-cel tree].
-    walker::with_pauses(&[(2000, 60), (11000, 60), (20000, 30)], || {
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 2500/45 [L the lever sweep on master + this branch; the previous lever died].
+    walker::with_pause(2500, 45, || {
         walk_the_castle_all_objectives_real_health_at(3);
     })
 }

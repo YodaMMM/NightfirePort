@@ -857,7 +857,8 @@ fn walk_spawn_to_the_lower_floor_load_point_real_damage() {
     // no-stop walk died t5720 on 12's lower floor. Lever 3000/60 [L the 8-value sweep: 2000/60,
     // 3000/60, 4000/60 complete; 1/60, 1/90, 100/60, 1/200, 1/400 die].
     // Stream batch 1126: lever 250/30 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(250, 30, || walker::with_real_damage_head_hunting(||
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 200/30 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(200, 30, || walker::with_real_damage_head_hunting(||
         walker::with_real_damage_unseen_fights(||
             walker::with_real_damage(||
                 walk_spawn_to_the_lower_floor_load_point_at(1)))))

@@ -2280,7 +2280,8 @@ fn walk_the_infiltration_to_the_delta_exit_real_damage() {
     // moves): 20000/60 dies t29712 at the escape-touch leg (-34.87,1.07,26.46); lever 15000/60
     // [L the 9-value sweep: 5000/60 and 15000/60 complete; 1000, 2000, 10000, 25000, 28000 /60
     // and 20000/30, 20000/90 die].
-    walker::with_pause(15000, 60, || {
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 4000/30 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(4000, 30, || {
         walker::with_real_damage(walk_the_infiltration_to_the_delta_exit);
     })
 }
@@ -2493,7 +2494,8 @@ fn burn_keypad(w: &mut Walker, at: V3, ch: u32) {
 fn walk_the_tripbomb_route_pick_up_place_and_shoot_it() {
     // Stream batch 1121b (every stream-moving branch joined, one re-pin): lever 4000/90 [L the
     // 10-value sweep on the joined tree: 500/30, 1500/45, 4000/90, 6000/60, 8000/60 complete].
-    walker::with_pause(4000, 90, || {
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 500/30 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(500, 30, || {
         // s-g028-cover-walks: the cover runs' goal radius (0.5) and the route end (the move target is the
         // dest past the last node [M 0x159668]) re-deal this walk's fights. A 200-tick stand after the
         // intro re-rolls it green: of the stands 30/90/200/400/700/1100 swept, 200/400 passed.

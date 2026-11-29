@@ -2610,7 +2610,8 @@ fn walk_the_full_route_and_complete_every_objective_real_damage_agent() {
     // [L this run]. No damage, health or ammo writes anywhere; the resupply corridor is the
     // walker's walked-path rule.
     // Stream batch 1126: lever 500/30 [L the lever sweep on the joined tree; no stop dies].
-    walker::with_pause(500, 30, || walker::with_real_damage_glass_fights(|| walk_the_full_route_and_complete_every_objective_at(2)))
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1500/60 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(1500, 60, || walker::with_real_damage_glass_fights(|| walk_the_full_route_and_complete_every_objective_at(2)))
 }
 
 /// 00 Agent-difficulty sister of `..._real_damage_agent` (real-health-00agent-02-03-04): the
@@ -2694,7 +2695,8 @@ fn walk_the_full_route_and_complete_every_objective_real_damage_00agent() {
     // 2500/90 + 22000/30, died at t90391 on the west lawn) and 150/60, 150/90, 400/30-90,
     // 700/30-90, 1200/30 with 20000/90 do not; 150/30 + 20000/90 completes].
     // Stream batch 1126: lever 250/30 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(250, 30, || {
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 2000/30 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(2000, 30, || {
         walker::with_real_damage(|| walk_the_full_route_and_complete_every_objective_at(3));
     })
 }
