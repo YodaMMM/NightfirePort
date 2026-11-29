@@ -64,3 +64,9 @@ Both fail on the old code and pass on the new.
 
 - Whether a fading script also runs its commands on the tick its fade ends. The port runs them on that tick, but the game's delete order in `AnimFrameResolve` was not traced.
 - The Rand order when a grenade event and a sound fire in the same tick.
+
+## Walks run (not re-tuned)
+
+- walkreal_07000002_live: 4 pass; `walk_the_castle_all_objectives_real_health_00agent` goes red at :1114. It is stream-sensitive, and whether it also fails on master was not checked.
+- walkreal_07000005_live: 17 / 17 pass.
+- walkreal_07000012_live: 4 / 4 pass.
