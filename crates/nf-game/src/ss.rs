@@ -226,10 +226,15 @@ impl SsList {
                     Self::sweep(s, last, step);
                 }
                 8 => {
-                    // The loop: pose, advance, wrap t to 0 past the last key, stay 8.
+                    // The loop: pose, advance, wrap t to 0 past the last key, stay 8. The wrap
+                    // test is a FLOAT compare, `(float)last < t` [M disasm 0x1a9aa4-0x1a9ac4:
+                    // `cvt.s.w; c.olt.s; bc1tl ... sw zero`], unlike the state-1 sweep's truncated
+                    // int compare: the loop restarts the moment t passes the last key. The old
+                    // int compare ran t on to last + 1, and the clamped interp held the end pose
+                    // for 1/step ticks each lap (the 0700004b cable cars, step 24/8500: ~6 s).
                     if let Some(m) = interp(&s.keys, 0, last, s.t, s.spline) { s.matrix = m; }
                     s.t += step;
-                    if (last as i32) < (s.t as i32) { s.t = 0.0; }
+                    if (last as f32) < s.t { s.t = 0.0; }
                 }
                 _ => {}
             }
@@ -255,5 +260,32 @@ impl SsList {
     /// The SS of a placement index (the render's per-instance lookup).
     pub fn of_placement(&self, placement: usize) -> Option<usize> {
         self.list.iter().position(|s| s.placement == placement)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::door::Key;
+
+    /// A state-8 loop over keys x = 0, 1, 2 (last key 2) at rate 4 (step 0.5).
+    fn looping() -> Ss {
+        let k = |x: f32| Key { pos: [x, 0.0, 0.0], quat: [0.0, 0.0, 0.0, 1.0] };
+        Ss { placement: 0, channel: 0, keys: vec![k(0.0), k(1.0), k(2.0)], rate: 4, spline: false, state: 8, mask: 0,
+            t: 0.0, matrix: IDENT, hash: 0, rest: 0.0, wrap_flag: 0, sound: 0xffff, radius: 0.0, centre: [0.0; 3] }
+    }
+
+    /// `SS_Update` 0x1a9948's state-8 loop wraps on `(float)last < t` [M disasm 0x1a9aa4-0x1a9ac4,
+    /// `c.olt.s`]: the playhead runs 0, 0.5, 1, 1.5, 2, then 2.5 > 2 wraps to 0 — key 2 is posed on
+    /// ONE tick and the next tick is back at key 0. The old truncated-int test let t run on to
+    /// 2.5 (int 2, no wrap), posing the clamped end key a second time each lap.
+    #[test]
+    fn state8_loop_wraps_past_last_key_by_float_compare() {
+        let mut l = SsList { list: vec![looping()], pending_sounds: Vec::new() };
+        let mut ch = Channels::default();
+        let mut xs = Vec::new();
+        for f in 0..12 { l.tick(&mut ch, &[0], f); xs.push(l.list[0].matrix[3][0]); }
+        assert_eq!(xs, vec![0.0, 0.5, 1.0, 1.5, 2.0, 0.0, 0.5, 1.0, 1.5, 2.0, 0.0, 0.5], "posed x per tick");
+        assert_eq!(l.list[0].state, 8);
     }
 }

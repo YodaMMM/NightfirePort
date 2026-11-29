@@ -1926,7 +1926,10 @@ impl Player {
                 self.state = 4;
                 self.countdown = 5;
                 let looping = self.modes[self.cur] == 8;
-                if let Some(s) = self.info[self.cur].as_mut() { s.start(looping); }
+                // Case 3 joins case 1 at LAB_001dc174 `Script_Play(si, mode == 8)` [M 0x1dbda8
+                // case 3 `goto LAB_001dc174`], so the replay runs `Script_Play`'s camera tail too
+                // (the subtitle flush, and the death-NIS music jump) — the same helper as case 1.
+                if let Some(s) = self.info[self.cur].as_mut() { s.start(looping); s.push_camera_tail(out); }
                 value = false;
             }
             4 => {
@@ -3429,5 +3432,34 @@ mod tests {
             out2.iter().any(|r| matches!(r, Request::TextFlush)),
             "the non-death restart still flushes [M 0x1db618 — un-gated]"
         );
+    }
+
+    /// `SP_Update` case 3 (the re-trigger of a played-out, non-stay SP) reaches the same
+    /// `Script_Play` as case 1 [M 0x1dbda8 case 3 → `goto LAB_001dc174` → `Script_Play(si, mode
+    /// == 8)`], so a camera script's replay runs the un-gated `Text_FlushAllSubtitles` [M
+    /// 0x1db588:41, 0x1db618] — the old case-3 arm only restarted the streams.
+    #[test]
+    fn the_case3_replay_of_a_camera_script_flushes_subtitles() {
+        let nis = Arc::new(Nis {
+            hashcode: 0x0600_0421, camera: true, loop_start: 0, length: 100,
+            streams: vec![NisStream { first_key: 0, last_key: 0, commands: Vec::new() }],
+            keys: Vec::new(),
+        });
+        let mut p = Player {
+            placement: 0, scripts: [0x0600_0421, 0], modes: [1, 0], stay: false, mask: 1, out: 0x20, gate: 0,
+            scale: 1.0, matrix: IDENT, cur: 0, state: 3, activated: false, countdown: 0,
+            info: [None, None], deleted: false, live_matrix: IDENT, subs: Vec::new(),
+            hit_points: 0.0, damage: 0.0, tick_damage: 0.0, hidden: false, bullet_filter: 0,
+            bullet_hits: Vec::new(), tick_bullet_hits: Vec::new(),
+        };
+        p.info[0] = Some(Script::load(nis, IDENT, 1.0));
+        let mut objs = Objects::default();
+        let mut ch = Channels::default();
+        ch.set(0x20, 1, 0);
+        let mut out = Vec::new();
+        p.update(&HashMap::new(), &mut objs, &mut ch, &TestWorld, 1, &mut out, false, SpStart::default());
+        assert_eq!(p.state, 4, "case 3 moves the SP to state 4 [M 0x1dbda8 case 3]");
+        assert!(out.iter().any(|r| matches!(r, Request::TextFlush)), "the case-3 replay flushes the subtitles [M 0x1db618]");
+        assert!(!ch.on(0x20), "case 3 writes the out channel off (cVar10 = 0) [M 0x1dbda8 case 3]");
     }
 }
