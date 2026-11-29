@@ -65,6 +65,10 @@ fn aim(sim: &mut nf_view::scene::Sim, to: [f32; 3]) {
 fn use_until(w: &mut Walker, ticks: u32, mut pred: impl FnMut(&nf_view::scene::Sim) -> bool) -> bool {
     for k in 0..ticks {
         if pred(w.scene.sim.as_ref().unwrap()) { return true; }
+        // 07000014's opening scene starts after a short free spell, and the use key does
+        // nothing while a script holds Bond [M Player_Update 0x193600:80-87]: skip it with the
+        // game's own skip action.
+        { let sim = w.scene.sim.as_mut().unwrap(); if sim.disabled { sim.drones.scripts.skip_request = true; } }
         w.tick(nf_game::player::Input::default(), k % 6 == 0);
     }
     pred(w.scene.sim.as_ref().unwrap())

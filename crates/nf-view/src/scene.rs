@@ -5769,7 +5769,19 @@ impl Sim {
         // held-frame 46 — asm 0x17f0d4 `sltiu $v0, $v0, 0x2e`; bit 0x8 added every 8th frame thereafter, asm
         // 0x17f0e0-0x17f0f0) has NO consumer — no caller ever masks 0x8, so there is nothing to port. The MP
         // row path (net_use_pass) keeps its own per-slot semantics.
-        let use_edge = use_key && !self.use_key_prev;
+        // The fire gate [M 0x1a5460:393-397]: `Player_WeaponFiring` reads the use press only inside
+        // `if (Input_Action(slot, 9, 1) == 0)`: action 9 (fire) mask 1, the HELD bit
+        // (Input_Action 0x17f208 tests the slot's action byte against the mask). With the fire
+        // button held the E press is never read and `Player_Activate` 0x1a5170 does not run: no
+        // door, switch, panel, trigger, crawl or mount takes it. The press bit is not kept for
+        // later (the input machine sets mask 4 on the press frame only), so the edge is
+        // consumed here too. `trigger` is run()'s raw fire lane (the held button).
+        // The disable gate [M Player_Update 0x193600:80-87]: while `BLData+0x94A != 1` the update
+        // returns before any input arm, so `Player_WeaponFiring` (called at :413) and with it
+        // `Player_Activate` never run. A script's `Player_Disable(player, 0)` writes +0x94A = 0
+        // [M 0x195f70:16], which is the port's `disabled` (the PlayerDisable request), so an E press
+        // during a cut-scene activates nothing in front of the parked Bond.
+        let use_edge = use_key && !self.use_key_prev && !trigger && !self.disabled;
         self.use_key_prev = use_key;
         let mut crept = false;
         if use_edge {

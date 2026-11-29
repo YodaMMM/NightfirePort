@@ -133,6 +133,9 @@ fn press(sim: &mut Sim, a: &Approach, hit: &dyn Fn(&Sim) -> bool) -> Option<bool
     };
     place(sim);
     sim.step_bond(Default::default(), false, false, false);
+    // A spot that starts a scene holds Bond: the game reads no use key then [M Player_Update
+    // 0x193600:80-87], so it is no stand for this approach.
+    if sim.disabled { return None; }
     place(sim);
     sim.step_bond(Default::default(), false, false, true);
     let moved = len(sub(sim.bond.pos, pos));
@@ -168,6 +171,15 @@ fn census(archive: &str) -> Tally {
         .unwrap_or_else(|e| panic!("load {archive}: {e}"));
     let sim = scene.sim.as_mut().unwrap();
     for _ in 0..30 { sim.step_bond(Default::default(), false, false, false); }
+    // The use key does nothing while a script holds Bond [M Player_Update 0x193600:80-87,
+    // Player_Disable 0x195f70:16]: skip the opening scene with the game's own skip action.
+    // The scene can start some ticks after load, so wait for 300 free ticks in a row.
+    let mut free = 0;
+    for _ in 0..3000 {
+        if sim.disabled { sim.drones.scripts.skip_request = true; free = 0; } else { free += 1; }
+        if free >= 300 { break; }
+        sim.step_bond(Default::default(), false, false, false);
+    }
     let home = sim.bond.pos;
     let mut t = Tally::default();
     let ch0 = sim.drones.channels.clone();

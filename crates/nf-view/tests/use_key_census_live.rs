@@ -28,8 +28,20 @@ fn iso() -> String { std::env::var("NF_ISO").expect("NF_ISO") }
 fn at_origin(p: V3) -> bool { p[0].abs() < 1e-3 && p[1].abs() < 1e-3 && p[2].abs() < 1e-3 }
 
 fn load(level: &str) -> Scene {
-    nf_view::load_with_carry_weapons_difficulty(&iso(), level, false, None, &[], 3)
-        .unwrap_or_else(|e| panic!("load {level}: {e}"))
+    let mut scene = nf_view::load_with_carry_weapons_difficulty(&iso(), level, false, None, &[], 3)
+        .unwrap_or_else(|e| panic!("load {level}: {e}"));
+    let sim = scene.sim.as_mut().unwrap();
+    sim.step_bond(Default::default(), false, false, false);
+    // The use key does nothing while a script holds Bond [M Player_Update 0x193600:80-87,
+    // Player_Disable 0x195f70:16]: skip the opening scene with the game's own skip action.
+    // The scene can start some ticks after load, so wait for 300 free ticks in a row.
+    let mut free = 0;
+    for _ in 0..3000 {
+        if sim.disabled { sim.drones.scripts.skip_request = true; free = 0; } else { free += 1; }
+        if free >= 300 { break; }
+        sim.step_bond(Default::default(), false, false, false);
+    }
+    scene
 }
 
 /// Place Bond once beside the target (the documented stand-in) and let him ground. Candidate
@@ -81,6 +93,9 @@ fn aim_use(sim: &mut Sim, target: V3, done: &dyn Fn(&Sim) -> bool) -> bool {
             look: (want_pitch - sim.bond.pitch).clamp(-0.08, 0.08),
             ..Default::default()
         };
+        // A scene that starts on the way holds Bond and the game reads no use key [M
+        // Player_Update 0x193600:80-87]: skip it with the game's own skip action.
+        if sim.disabled { sim.drones.scripts.skip_request = true; }
         sim.step_bond(input, false, false, k % 6 == 0);
         if done(sim) { return true; }
     }
