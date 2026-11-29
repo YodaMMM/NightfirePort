@@ -326,6 +326,30 @@ fn laser_web_crossing_fires_the_alert_channel() {
         "crossing beam #607 fired its out channel ch 0x1F [D triggers dump]");
 }
 
+/// A beam whose lock lit once stays dead: #607 carries hide 1 with lock 0x37 [D triggers dump], so
+/// `Trigger_Update` 0x1b1a78:46-57 leaves obj+0xF0 |= 0x30 set, `Control_SetEffectType` 0x134940
+/// keeps those bits and `Collide_PickObj` 0x1eae80:72-82 vetoes every pick of a 0x20 object, so
+/// the beam gets no contacts for the rest of the level [M]. Ch 0x37 lit for a few ticks (the
+/// state the 07000009 laser switch carry or the security monitor hands this level), then dropped;
+/// the same walk as `laser_web_crossing_fires_the_alert_channel` (the sister: fresh boot fires).
+#[test]
+fn laser_web_stays_off_after_its_lock_lit_once() {
+    let mut w = load();
+    w.wait(30);
+    let frame = w.scene.sim.as_ref().unwrap().drones.frame;
+    w.scene.sim.as_mut().unwrap().drones.channels.set(0x37, 1, frame);
+    w.wait(5);
+    let frame = w.scene.sim.as_ref().unwrap().drones.frame;
+    w.scene.sim.as_mut().unwrap().drones.channels.set(0x37, 0, frame);
+    w.wait(5);
+    assert!(!w.scene.sim.as_ref().unwrap().drones.channels.on(0x37), "the lock is back off before the walk");
+    w.walk_to(Wp::new(-3.9, 0.0, 15.5).r(1.2), "lobby south");
+    w.walk_to(Wp::new(-10.0, 0.4, 17.5).r(1.2), "through the laser wall");
+    w.wait(10);
+    let ch = &w.scene.sim.as_ref().unwrap().drones.channels;
+    assert!(!ch.on(0x1f) && ch.time[0x1f] == 0, "beam #607 never fires once its hide-lock latched (on {}, stamp {})", ch.on(0x1f), ch.time[0x1f]);
+}
+
 /// The Q-Worm fires only at a free PC under the crosshair, inside the gadget's 2.0 reach
 /// [M Player_WeaponFiring 0x1a5460:531-545]. The target is `Check_Target` 0x1a7810's ray: the
 /// first object of the hit list must be the PC, its own mesh crossed [M Collide_Intersect
