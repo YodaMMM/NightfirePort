@@ -783,8 +783,8 @@ fn the_touchonce_plate_latches_its_channel_on_the_walk_in() {
 }
 
 /// The laser TOUCH triggers (0xeb ×20 "laser"): every row's only param is 7:0x0 [D] — out = param
-/// 0 = 0 — so `Trigger_Calc` 0x1b1900's clear-then-OR lands the kind's writes in the unused
-/// channel 0 and the beams write nothing real (inert by data [D the audit's kind row]). Walking
+/// 0 = 0 — and every `Trigger_Update` write and the `Trigger_Calc` zero pass skip out 0 [M disasm
+/// 0x1b1c0c; 0x1b1900:31-35], so the beams write nothing, channel 0 included. Walking
 /// the #496-#503 stack (the west-wing plane at (−20.87..−21.19, 0.35..2.21, 32.77..33.20) [D])
 /// leaves every channel 1..=255 at its pre-walk value. Sister: the shaft-entrance touch #683 (out
 /// = param 0 = 0x1f [D]) is the same KIND with a real out — its hold drives walkreal's exit leg

@@ -178,10 +178,10 @@ impl SoundTriggers {
             }
             // Still playing: stop on the OFF channel only when it is a real channel (`if
             // (puVar2[1] != 0)` guards the read), or when the ON channel clears and the keep byte
-            // is 0 [M 0x1b2790:49-59]. Channel 0 is a live channel (any trigger whose out word is
-            // 0 writes it [M 0x1b1a78]); the playing arm's guard keeps an OFF-less trigger's line
-            // playing through it. The idle arm above reads `switch_channels[off]` unguarded [M
-            // 0x1b2790:15], so an idle OFF-less trigger does die on ch 0.
+            // is 0 [M 0x1b2790:49-59]. The idle arm above reads `switch_channels[off]` unguarded
+            // [M 0x1b2790:15], so an idle OFF-less trigger would die on ch 0; no trigger writes
+            // ch 0 (every `Trigger_Update` write skips out 0 [M disasm 0x1b1c0c]), so on shipped
+            // data it never does.
             let stop = (t.off != 0 && channels.on(t.off as u32)) || (t.keep_on == 0 && !channels.on(t.on as u32));
             if !stop { return true; }
             audio.stop(t.handle);

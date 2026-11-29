@@ -339,9 +339,11 @@ impl Channels {
 
     /// Channel 0 is a real channel: the game's readers index `switch_channels[ch]` directly —
     /// `SS_Update` 0x1a9948:20-23 reads AND writes `switch_channels[ss.ch]` for any channel word
-    /// including 0 (the 0c pulley winches #351/#364/#377 listen on ch 0 [D]), and the trigger/AND
-    /// writers copy Out into the array unconditionally [M 0x1b1a78]. The old port skipped ch 0 in
-    /// both `set` and `on`, so a ch-0 SS could never run.
+    /// including 0 (the 0c pulley winches #351/#364/#377 listen on ch 0 [D]). The trigger writers
+    /// do NOT write it: every `Trigger_Update` write and the `Trigger_Calc` zero pass skip out 0
+    /// [M disasm 0x1b1c0c / 0x1b1d18 / 0x1b1e58; 0x1b1900:31-35], so the sound triggers' idle
+    /// read of `switch_channels[off = 0]` [M 0x1b2790:15] stays low. The old port skipped ch 0
+    /// in both `set` and `on`, so a ch-0 SS could never run.
     pub fn on(&self, c: u32) -> bool { self.v.get(c as usize).is_some_and(|&x| x != 0) }
     pub fn set(&mut self, c: u32, value: u8, frame: u32) {
         if c > 255 { return; }
@@ -844,7 +846,10 @@ impl Trigger {
                     if self.glist_0x10 { self.gone = true; }
                     return;
                 }
-                if self.hit(ch, touchers, bullets) { ch.set(self.out as u32, 1, frame); }
+                // Case 2's write is guarded by `out != 0` [M disasm 0x1b1c0c `beqz t1` over the
+                // `sb`]: an out-0 trigger (the 0700000a/07000012 laser beams, params out = 0 [D])
+                // writes nothing. Case 1's read above still indexes `switch_channels[0]`.
+                if self.out != 0 && self.hit(ch, touchers, bullets) { ch.set(self.out as u32, 1, frame); }
             }
             kind::AND | kind::OR => {
                 // Case 3 / 0xC: the accumulator starts at 1 for the AND (an empty/zero prefix writes 1 —
@@ -854,7 +859,9 @@ impl Trigger {
                     let on = ch.on(c);
                     acc = if self.kind == kind::AND { acc && on } else { acc || on };
                 }
-                ch.set(self.out as u32, acc as u8, frame);
+                // The write is guarded by `out != 0` in both cases [M disasm 0x1b1d18 (AND) and
+                // 0x1b1e58 (OR) `beqz t1` over the `sb`].
+                if self.out != 0 { ch.set(self.out as u32, acc as u8, frame); }
                 // The Bond-moment self-delete: out 0x65-0x6E, result on, glist 0x10 [M 0x1b1da0-0x1b1da8].
                 if acc && (0x65..=0x6e).contains(&self.out) && self.glist_0x10 { self.gone = true; }
             }
@@ -871,7 +878,8 @@ impl Trigger {
                     if a - 4 > b { acc = false; break; }
                     prev = c;
                 }
-                ch.set(self.out as u32, acc as u8, frame);
+                // `if (out == 0) return` before the write [M 0x1b1a78 case 4; disasm 0x1b1e58].
+                if self.out != 0 { ch.set(self.out as u32, acc as u8, frame); }
                 if acc && (0x65..=0x6e).contains(&self.out) && self.glist_0x10 { self.gone = true; }
             }
             kind::OUT => {
@@ -1047,7 +1055,9 @@ pub fn exit_use_target(triggers: &[Trigger]) -> Option<(&Trigger, bool)> {
 pub fn calc(level: u32, triggers: &mut [Trigger], ch: &mut Channels, touchers: &[Toucher], bullets: &[BulletContact], frame: u32) {
     if level == 0x0700_0005 && ch.on(0xa4) { ch.set(0x6f, 1, frame); }
     if level == 0x0700_000b && ch.on(0x34) { ch.set(0x2d, 1, frame); }
-    for t in triggers.iter().filter(|t| t.kind == kind::TOUCH) { ch.set(t.out as u32, 0, frame); }
+    // The zero pass and the touch writes both skip out 0 [M 0x1b1900:31-35 `if (iVar2 != 0)`;
+    // Trigger_Update case 2 disasm 0x1b1c0c]: no trigger ever writes channel 0.
+    for t in triggers.iter().filter(|t| t.kind == kind::TOUCH && t.out != 0) { ch.set(t.out as u32, 0, frame); }
     // Type 2 runs `Trigger_Update` only here (the ProcessTouch window [M 0x1b1900:50-71]), and
     // that update's spline step comes after the lock return [M 0x1b1a78:46-70].
     for t in triggers.iter_mut().filter(|t| t.kind == kind::TOUCH && !t.gone && !(t.lock != 0 && ch.on(t.lock as u32))) { t.step_motion(); }
@@ -1055,7 +1065,7 @@ pub fn calc(level: u32, triggers: &mut [Trigger], ch: &mut Channels, touchers: &
     // hide word set leaves obj+0xF0 |= 0x30 behind for good (`no_contacts`).
     for t in triggers.iter_mut().filter(|t| t.kind == kind::TOUCH && t.hide && t.lock != 0 && ch.on(t.lock as u32)) { t.no_contacts = true; }
     let hits: Vec<u8> = triggers.iter().filter(|t| t.kind == kind::TOUCH && !(t.lock != 0 && ch.on(t.lock as u32)) && t.hit(ch, touchers, bullets)).map(|t| t.out).collect();
-    for out in hits { ch.set(out as u32, 1, frame); }
+    for out in hits { if out != 0 { ch.set(out as u32, 1, frame); } }
 }
 
 #[cfg(test)]
@@ -1201,6 +1211,33 @@ mod tests {
         let drone_plate = plate(kind::TOUCH_ONCE, 0x30, 0x10, vec![]);
         assert!(!drone_plate.hit(&ch, &on, &[]));
         assert!(drone_plate.hit(&ch, &[Toucher { drone: true, ..on[0] }], &[]));
+    }
+
+    /// No trigger writes channel 0: `Trigger_Update` guards every write with `out != 0` (case 2
+    /// disasm 0x1b1c0c, case 3 0x1b1d18, cases 4/0xC 0x1b1e58) and `Trigger_Calc`'s zero pass skips
+    /// out 0 [M 0x1b1900:31-35]. The disc's out-0 Touch rows are the 0700000a laser beams (#608..
+    /// #662, mask 8) and the 07000012 laser beams (#496..#511, mask 2) [D triggers dump]; a ch-0
+    /// write would kill every idle sound trigger whose OFF word is 0 [M 0x1b2790:15].
+    #[test]
+    fn out_zero_triggers_never_write_channel_zero() {
+        let on = [Toucher::player([0.5, -0.3, 0.0])];
+        let mut ch = Channels::default();
+        let mut beams = vec![plate(kind::TOUCH, 0, 8, vec![]), plate(kind::TOUCH, 5, 8, vec![])];
+        calc(0x0700_000a, &mut beams, &mut ch, &on, &[], 1);
+        assert!(!ch.on(0), "an out-0 Touch writes nothing [M 0x1b1c0c]");
+        assert!(ch.on(5), "sister: the same plate with out 5 writes its channel");
+        let mut once = plate(kind::TOUCH_ONCE, 0, 8, vec![]);
+        once.update(&mut ch, &on, &[], 2);
+        assert!(!ch.on(0), "an out-0 TouchOnce writes nothing");
+        for k in [kind::AND, kind::OR, kind::SEQ_AND] {
+            let mut m = Trigger { kind: k, out: 0, list: vec![5], ..plate(k, 0, 0, vec![]) };
+            m.update(&mut ch, &[], &[], 3);
+            assert!(!ch.on(0), "an out-0 mixer (kind {k}) writes nothing");
+        }
+        // The zero pass leaves a ch-0 value alone (it is not a trigger's channel).
+        ch.set(0, 1, 4);
+        calc(0x0700_000a, &mut beams, &mut ch, &[], &[], 5);
+        assert!(ch.on(0), "the zero pass skips out 0 [M 0x1b1900:31-35]");
     }
 
     /// `Trigger_Update` case 5 — the OUT mux (`Trigger_MultiplexOut` 0x1b2ed8 forces subtype 5
