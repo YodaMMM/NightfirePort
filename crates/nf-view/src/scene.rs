@@ -15182,7 +15182,7 @@ impl Sim {
                     let Some(m) = self.mp.as_mut() else { return };
                     let team = m.settings.players.get(m.bots[i].slot).map_or(0, |p| p.team);
                     let mut health = m.bots[i].health;
-                    let r = m.bots[i].brain.take_pickup(t, pkind, pweapon, prounds, team, &mut health);
+                    let r = m.bots[i].brain.take_pickup(t, pkind, pweapon, prounds, team, &mut health, m.settings.one_gun());
                     m.bots[i].health = health;
                     if r == nf_game::mp::botweap::BotTake::Refused { continue; }
                     // the visit stamp (`setPickupVisitTime` [M 0x18e650:126-127]) into the
@@ -15612,7 +15612,7 @@ impl Sim {
                 let Some(m) = self.mp.as_mut() else { continue };
                 let team = m.settings.players.get(m.bots[i].slot).map_or(0, |p| p.team);
                 let mut health = m.bots[i].health;
-                let r = m.bots[i].brain.take_pickup(t, kind, pweapon, prounds, team, &mut health);
+                let r = m.bots[i].brain.take_pickup(t, kind, pweapon, prounds, team, &mut health, m.settings.one_gun());
                 m.bots[i].health = health;
                 if r == nf_game::mp::botweap::BotTake::Refused { continue; }
                 // the visit stamp (`setPickupVisitTime` [M 0x18e650:126-127]) into the

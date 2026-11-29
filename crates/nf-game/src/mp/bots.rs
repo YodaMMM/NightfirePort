@@ -2902,7 +2902,11 @@ impl BotBrain {
             } else {
                 (true, None)
             };
-            let mut mul = match self.vars.aggression {
+            // `BOT_getAggressionMul` switches on Drone+0xB5 — the record's AIM byte (stats[2],
+            // `BOT_setDroneStats` 0x126318:13), not +0xB4 — and clamps the close-range FACTOR to
+            // 3 before the multiply [M 0x126468:8-30]. The port used to read the aggression
+            // byte and clamp the product.
+            let mut mul: f32 = match self.vars.aim {
                 0 => 0.3,
                 1 => 0.5,
                 2 => 0.7,
@@ -2911,10 +2915,14 @@ impl BotBrain {
             };
             if let Some(d) = dist {
                 if d < 2.5 {
-                    mul = (mul * ((2.5 - d) + 1.0)).min(3.0); // [M 0x126468:22-30]
+                    mul *= ((2.5 - d) + 1.0).min(3.0); // [M 0x126468:22-30]
                 }
             }
-            let hold = (mul * 20.0) as u32; // FRAME_RATE is 1 at the fixed 60 Hz
+            // `fptoui(FRAME_RATE · mul · 20.0)` [M 0x1424e0:319-321] with FRAME_RATE = 60.0 in
+            // play [L ee_start_05.bin 0x30d0c8, docs/atlas/ladder.md] — +0x274 counts frames
+            // (`DroneVision_ProcessDroneSight` 0x176a28:201, +1 per frame unseen), so the hold
+            // is 6..20 s unseen (×3 inside 2.5 u). The port used FRAME_RATE = 1 (0.1..0.33 s).
+            let hold = (FRAME_RATE_INT as f32 * mul * 20.0) as u32;
             if !valid || self.vars.unseen_ticks > hold {
                 self.vars.opponent = None; // NDrone2_SetOpponent(0) [M 0x1424e0 LAB_0014277c]
             }
@@ -2979,8 +2987,8 @@ impl BotBrain {
             best = Some((o.index, d));
         }
         // The pick: the port overwrites the held opponent with this tick's scan result — the
-        // game's hold (the block above) bounds a held opponent to ~aggression×20 unseen frames
-        // anyway, so the port's stricter re-acquire lands within the same window [*S* port
+        // game's hold (the block above) bounds a held opponent to FRAME_RATE×aim-mul×20 unseen
+        // frames anyway, so the port's stricter re-acquire lands within the same window [*S* port
         // choice: the decompile's scan-miss keeps the held opponent (0x1424e0's tail returns
         // without SetOpponent(0)), but the game's vision-chain re-acquire gates make the
         // effective lifetime near-identical; the overwrite ends the chases the moment the
@@ -4507,8 +4515,9 @@ impl BotBrain {
 
     /// The scene's take (`Pickup_Handler` 0x18e650's class-2 arm, `botweap::BotArsenal::take_pickup`):
     /// a taken weapon/ammo the bot can fire queues `pickupWeaponChangeChoice` for the next tick.
-    pub fn take_pickup(&mut self, t: &crate::mp::botweap::BotWeaponTable, kind: u16, id: u16, rounds: i16, team: u32, health: &mut f32) -> crate::mp::botweap::BotTake {
-        let r = self.vars.arsenal.take_pickup(t, kind, id, rounds, team, health, self.vars.max_hp);
+    /// `one_gun`: `Some(scenario)` under Professional Mode (see `BotArsenal::take_pickup`).
+    pub fn take_pickup(&mut self, t: &crate::mp::botweap::BotWeaponTable, kind: u16, id: u16, rounds: i16, team: u32, health: &mut f32, one_gun: Option<u32>) -> crate::mp::botweap::BotTake {
+        let r = self.vars.arsenal.take_pickup(t, kind, id, rounds, team, health, self.vars.max_hp, one_gun);
         if let crate::mp::botweap::BotTake::Taken { choice: Some(has) } = r {
             self.vars.pickup_choice = Some(has);
         }
@@ -5859,7 +5868,7 @@ mod brain_tests {
         for (w, set) in [(0x01u8, 0x18u8), (0x02, 0x16), (0x0d, 0x1a), (0x0e, 0x17), (0x12, 0x15), (0x16, 0x14), (0x2c, 0x19)] {
             // the real take (Pickup_Handler's class-2 arm) so the has-weapon guard passes
             let mut hp = r.brain.vars.max_hp as f32;
-            let taken = r.brain.take_pickup(&t, 0, w as u16, 12, 0, &mut hp);
+            let taken = r.brain.take_pickup(&t, 0, w as u16, 12, 0, &mut hp, None);
             assert!(matches!(taken, crate::mp::botweap::BotTake::Taken { .. }), "weapon {w:#x} equips");
             r.brain.vars.announced_weapon = w; // the msg-0x42 payload the choice produced
             let others = r.others.clone();
@@ -6877,6 +6886,43 @@ mod evasive_move_tests {
             now: 0.0, scenario: 0x1, my_index: 4, my_team: 0, pickups: empty, others, world,
             nav: None, health: 100.0, max_health: 100.0, stationary: false, lazy_sight: false,
             objectives: None, weapons: None, start_weapon: 0,
+        }
+    }
+
+    /// `NDrone2_FindOpponent`'s hold [M 0x1424e0:319-321]: a held opponent survives while the
+    /// unseen frame count +0x274 is within `FRAME_RATE(60) · BOT_getAggressionMul · 20`, the
+    /// multiplier read from the AIM byte Drone+0xB5 [M 0x126468:8-21, 0x126318:13]. Aim 4 →
+    /// 1200 frames; aim 0 → 0.3 → 360 frames, whatever the aggression byte reads. Fails on the
+    /// old form (FRAME_RATE taken as 1, the aggression byte), which dropped the opponent after
+    /// 20 unseen frames.
+    #[test]
+    fn held_opponent_survives_seconds_unseen() {
+        let world = floor_world();
+        let empty: Vec<BotPickup> = Vec::new();
+        let (mut brain, mut others) = under_fire_brain();
+        others[0].pos = [20.0, 1.6, 0.0];
+        others[0].dist2 = 400.0;
+        let c = ctx(&others, &world, &empty);
+        for (aim, aggression, unseen, kept) in [(4u8, 0u8, 30u32, true), (4, 0, 1200, true), (4, 0, 1201, false),
+                                                (0, 4, 360, true), (0, 4, 361, false)] {
+            brain.vars.aim = aim;
+            brain.vars.aggression = aggression;
+            brain.vars.opponent = Some(0);
+            brain.vars.unseen_ticks = unseen;
+            brain.find_opponent(&c);
+            assert_eq!(brain.vars.opponent.is_some(), kept, "aim {aim} aggression {aggression}, {unseen} frames unseen");
+        }
+        // inside 2.5 u the factor (2.5 − d + 1) is clamped to 3 BEFORE the multiply [M 0x126468:22-30]:
+        // aim 3 (0.85) at d 0.5 → 0.85 · 3 = 2.55 → 3060 frames (the product clamp read 3.0 → 3600).
+        others[0].pos = [0.5, 1.6, 0.0];
+        others[0].dist2 = 0.25;
+        let c = ctx(&others, &world, &empty);
+        for (unseen, kept) in [(3060u32, true), (3061, false)] {
+            brain.vars.aim = 3;
+            brain.vars.opponent = Some(0);
+            brain.vars.unseen_ticks = unseen;
+            brain.find_opponent(&c);
+            assert_eq!(brain.vars.opponent.is_some(), kept, "close range, {unseen} frames unseen");
         }
     }
 

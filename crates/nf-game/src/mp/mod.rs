@@ -246,6 +246,13 @@ pub struct MpSettings {
 }
 
 impl MpSettings {
+    /// Professional Mode's one-gun take: `Pickup_Handler` 0x18e650's weapon arm runs the
+    /// eviction scan when `MPSettings._388_4_` (+0x184, `master_copy`) and `_444_4_` (+0x1BC,
+    /// `capture_reward`) are both non-zero [M :62, :172]. `Some(scenario)` when it applies.
+    pub fn one_gun(&self) -> Option<u32> {
+        (self.master_copy != 0 && self.capture_reward != 0).then_some(self.scenario)
+    }
+
     /// mp-drops: the slot's character row allows the second SMG — `BOT_getDefaultStats(
     /// MPSettings[slot·0x30 + 0x24])` byte 9 == 1, the test `Pickup_Handler`'s match take remap
     /// runs [M 0x18e650:146-147; `BOT_getDefaultStats` 0x1263a8 = `default_bot_stats + i·0xE`].
