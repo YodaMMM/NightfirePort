@@ -10,10 +10,12 @@ melee. Entry points `Player_Weapon` 0x1a24c8, `Player_WeaponChange` 0x1a6f80, `P
 0x1a8a58, the per-tick regen in `Player_Update` 0x193600 and `Input_ClearAction` 0x17f400. The
 weapon_data fields were read for all 115 records (+0x68, +0x6C, +0xA0-+0xDC).
 
-**Walks move.** Fix 3 changes when a weapon cycle pressed after a grenade throw lands, and the
-07000015 real-damage walks `walk_spawn_to_the_omega_sector_exit_real_damage_agent` and
-`..._real_damage_00agent` (which throw and then cycle) now die short of the exit. Both pass on
-the old code and pass again with fix 3 alone disabled. Not re-tuned. Fix 1 also adds a draw (and
+**Walks moved, re-pinned.** Fix 3 changes when a weapon cycle pressed after a grenade throw lands.
+The 07000015 real-damage walks `walk_spawn_to_the_omega_sector_exit_real_damage_agent` and
+`..._real_damage_00agent` pull the AR right after the #526 frag lob, and died short of the exit.
+Re-pin (those two walks only, the block is already d2/d3 real damage): after the lob, wait with no
+input until the frag's follow-through and draw have finished, then press for the AR. No writes,
+no assertion changed. Fix 1 also adds a draw (and
 its counted `Player_SetWeaponAnim` step) after every satchel / tripbomb / Shaver placement.
 
 ## Fixed
@@ -90,7 +92,7 @@ Rand(100) left / right pick) run the ordinary fire path; there is no separate me
   `fix_weapon_fire_modes_live` 5/5, `fix_weapon_sounds_live` 7/7: pass.
 - `walkreal_07000005_live` 17/17, `walkreal_0700004a_satchel_live` 2/2, `walkreal_0700001b_live`
   19/19: pass.
-- `walkreal_07000015_live` 7/9: the two real-damage Agent / 00 Agent walks fail (see the top).
+- `walkreal_07000015_live` 9/9 after the re-pin (whole binary); 05 17/17, 4a satchel 2/2, 1b 19/19 re-run on the rebased tree.
 
 ## Unproven
 
