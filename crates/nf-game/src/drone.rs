@@ -24951,6 +24951,28 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             }
             out
         } else { Vec::new() };
+        // grenade-bodies: the guards' collision boxes for the thrown family's body contact
+        // (`Grenade::update_with_bodies`). A record bounces off a body when its +0x70 carries the
+        // bounce bit 0x80 or the stick bit 0x100 [M Bullet_CollisionHandler 0x12ce80:118-125,
+        // :232-249] and not the contact bit 0x4 (that record bursts on the body — the arm below).
+        // Oddjob's hat 0x45 keeps its own contact pass (`hat_kills`). The candidates are the
+        // drones the player rounds' pick takes (present, enabled, not a corpse, NPCs running) —
+        // the same body gate as `drone_ray_part`'s callers; the thrower's own body is skipped
+        // [M Collide_PickObj 0x1eae80:3-5 — the HITTEST+0x74 owner].
+        let body_rec = |w: u16| d.weapons.records.get(w as usize).is_some_and(|r| {
+            let f70 = u32::from_le_bytes([r[0x70], r[0x71], r[0x72], r[0x73]]);
+            w != 0x45 && f70 & 0x4 == 0 && f70 & (0x80 | 0x100) != 0
+        });
+        let body_boxes: Vec<(usize, V3, Vec<crate::damage::HitBox>)> =
+            if (self.npc_enabled || self.hold_active)
+                && self.grenades.iter().any(|g| g.state < 2 && !g.stuck && !g.resting && body_rec(g.weapon_type))
+            {
+                self.list.iter().enumerate()
+                    .filter(|(_, dr)| dr.present && dr.enabled && !dr.corpse)
+                    .map(|(i, dr)| (i, dr.pos, dr.hit_boxes(d)))
+                    .filter(|(_, _, b)| !b.is_empty())
+                    .collect()
+            } else { Vec::new() };
         for g in &mut self.grenades {
             // The class-5 trigger contact (Trigger_Hit 0x1b1fc8:124-163's input): the grenade's
             // per-tick swept segment with its weapon-def id (`Grenade.weapon_type` IS
@@ -25062,7 +25084,12 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                     self.gas.init_exhaust_puff(rng, g.pos, host);
                 }
             }
-            let mut ev_once = g.update(d.world, &mut self.rng);
+            let bodies: Vec<&[crate::damage::HitBox]> = if body_rec(g.weapon_type) && !g.stuck && !g.resting {
+                body_boxes.iter()
+                    .filter(|(i, p, _)| *i != g.owner && (p[0] - g.pos[0]).powi(2) + (p[1] - g.pos[1]).powi(2) + (p[2] - g.pos[2]).powi(2) < 9.0)
+                    .map(|(_, _, b)| b.as_slice()).collect()
+            } else { Vec::new() };
+            let mut ev_once = g.update_with_bodies(d.world, &mut self.rng, &bodies);
             // projectile-audit: a contact-detonation round (`+0x70 & 0x4` — the MGL 'Grenade' 0x2a
             // among the grenade-path records [L ee_start_05.bin]) that meets a GUARD on this tick's
             // flight segment blows at the guard. The round's HITTEST picks the drones like any

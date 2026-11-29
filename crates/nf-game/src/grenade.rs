@@ -216,6 +216,59 @@ pub fn destruction_gate(rec: &[u8]) -> Option<bool> {
     (w(0x68) & 0x4000 != 0 && w(0x70) & 0x80204 != 0).then_some(w(0x70) & 0x80000 != 0)
 }
 
+/// grenade-bodies: the round's pick against the guards' bodies — `Collide_Jointy` 0x1ec180 [M], the
+/// narrowphase `Collide_Intersect` 0x1ebaa8 hands every jointed object (obj+0xFA & 8, no glist
+/// collision) to, over the body's `AnimGetCollData` boxes in list order (the FIRST box that takes
+/// the round wins, not the nearest). The round's HITTEST form is `Bullet_update`'s [M 0x12e7b0
+/// tail :425-465]: a move under half the probe radius (`max(0.25, obj+0x8C)` = 0.25 for the
+/// grenade family) is the 0x101 point form, a 0.25 sphere at the pre-move position, else the
+/// 0x201 ray from the pre-move position along the flight, `max(1.0, move)` long.
+/// - 0x101 [M 0x1ec244-0x1ec270, 0x1ec604+]: `Intersect_PointOOBox(0.25, box, half, centre)`;
+///   HITDATA+0x10 = normalise(centre − box translation) — the push away from the box's middle.
+/// - 0x201 [M 0x1ec294-0x1ec3b0]: `Intersect_RayBox` in the box's frame; HITDATA+0x10 =
+///   −normalise(the ray direction rotated INTO the box frame) — `sqc2 vf3, 0xa0(sp)` at 0x1ec320
+///   stores the rotated direction, `Vec_Normalise(sp+0xa0)` + `Vec_Negate(sp+0xa0 → HITDATA+0x10)`
+///   at 0x1ec39c-0x1ec3b0 — the game never rotates it back to world space.
+/// Returns the contact's distance from `pos` and the normal.
+pub fn body_contact(pos: V3, velocity: V3, move_len: f32, bodies: &[&[crate::damage::HitBox]]) -> Option<(f32, V3)> {
+    const PROBE_RADIUS: f32 = 0.25;
+    let sp = (velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2]).sqrt();
+    if sp <= 1e-9 { return None; }
+    let dir = [velocity[0] / sp, velocity[1] / sp, velocity[2] / sp];
+    let norm = |v: V3| { let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt(); if l > 1e-9 { Some([v[0] / l, v[1] / l, v[2] / l]) } else { None } };
+    let mut best: Option<(f32, V3)> = None;
+    for boxes in bodies {
+        let hit = if move_len < PROBE_RADIUS * 0.5 {
+            boxes.iter().find_map(|b| {
+                let c = [b.m[3][0], b.m[3][1], b.m[3][2]];
+                // The sphere against the oriented box: the closest point of the box to the centre.
+                let w = [pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]];
+                let mut d2 = 0.0f32;
+                for k in 0..3 {
+                    let axis = norm([b.m[k][0], b.m[k][1], b.m[k][2]])?;
+                    let p = w[0] * axis[0] + w[1] * axis[1] + w[2] * axis[2];
+                    let o = (p.abs() - b.half[k]).max(0.0);
+                    d2 += o * o;
+                }
+                (d2 <= PROBE_RADIUS * PROBE_RADIUS).then(|| (0.0f32, norm(w).unwrap_or([0.0, 1.0, 0.0])))
+            })
+        } else {
+            let len = move_len.max(1.0);
+            let ray = [dir[0] * len, dir[1] * len, dir[2] * len];
+            boxes.iter().find_map(|b| {
+                let t = crate::damage::ray_box(pos, ray, b)?;
+                let local = [0, 1, 2].map(|k| dir[0] * b.m[k][0] + dir[1] * b.m[k][1] + dir[2] * b.m[k][2]);
+                let n = norm(local)?;
+                Some((t * len, [-n[0], -n[1], -n[2]]))
+            })
+        };
+        if let Some((d, n)) = hit {
+            if best.is_none_or(|(bd, _)| d < bd) { best = Some((d, n)); }
+        }
+    }
+    best
+}
+
 impl Grenade {
     /// The gadget object's matrix `obj+0x90` as the draw poses it: `Mat_Align2Dir(dir, (0,1,0),
     /// (1,0,0))` [M 0x12c5a0:185, the stick's re-align 0x12ce80:256-266] at `obj+0x30`. `dir` is the
@@ -301,6 +354,13 @@ impl Grenade {
     /// `Explode_Create`, and the `(ushort)(count+1) < 0x14` else-branch likewise].
     /// Ranged-out grenades die (the fuse).
     pub fn update(&mut self, world: &CollisionWorld, rng: &mut Rng) -> Option<GrenadeEvent> {
+        self.update_with_bodies(world, rng, &[])
+    }
+
+    /// `update` with the guards' bodies in the round's pick (grenade-bodies): `bodies` are the
+    /// collision boxes (`AnimGetCollData` → `damage::boxes`) of every drone this round may touch,
+    /// each list in the game's box order. See `body_contact` for the contact and the bounce.
+    pub fn update_with_bodies(&mut self, world: &CollisionWorld, rng: &mut Rng, bodies: &[&[crate::damage::HitBox]]) -> Option<GrenadeEvent> {
         if self.state >= 2 { return None; }
         // fix-oddjob-hat: the stuck hat's tick [M `Bullet_update` case 3 0x12e7b0:285-371] — the
         // speed and the velocity are zeroed at the stick, no collision runs (the handler's
@@ -484,6 +544,48 @@ impl Grenade {
                     .map(|(t, normal, mat)| (t, [self.pos[0] + (far[0] - self.pos[0]) * t, self.pos[1] + (far[1] - self.pos[1]) * t, self.pos[2] + (far[2] - self.pos[2]) * t], normal, mat))
             }
         };
+        if speed2 > 1e-12 && !bodies.is_empty() {
+            // grenade-bodies: the guard's body in the same pick. The world contact's distance
+            // along the flight (the port's world forms above) against the body contact's; the
+            // nearer solid node takes the tick [M Collide_Update 0x1ea398:216-229 — the sorted
+            // list stops at the first solid node].
+            let speed = speed2.sqrt();
+            let world_d = world_hit.map(|(_, hit, _, _)| {
+                let w = [hit[0] - self.pos[0], hit[1] - self.pos[1], hit[2] - self.pos[2]];
+                (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt()
+            });
+            if let Some((d, normal)) = body_contact(self.pos, self.velocity, speed * dt, bodies) {
+                if world_d.is_none_or(|wd| d < wd) {
+                    // The bounce block [M Bullet_CollisionHandler 0x12ce80 LAB_0012d4bc, entered for
+                    // a char contact by the +0x70 & 0x80 records (:118-125, bVar7 = 0) and by the
+                    // +0x100 records (:232-249 — a class 2/3/0x15 hit sets obj+0xF4 = 1 and
+                    // iStack_100 = 1: NO stick, NO park)]: the round keeps this tick's move (the
+                    // handler runs after Bullet_update moved it; the 0.04 park is the stick arm's
+                    // only), the counter counts, and a closing contact (v·n ≤ 0) reflects the
+                    // direction about HITDATA+0x10, normalises it and scales the speed by the
+                    // surface coefficient of HITDATA+0x50 — 0 for every Jointy contact [M
+                    // Collide_Jointy 0x1ec180, both arms write +0x50 = 0] → 0.5. Below
+                    // FRAME_RATE_MUL·0.01, or on the 20th count, the speed zeroes (the rest).
+                    self.pos = end;
+                    self.bounces = self.bounces.saturating_add(1);
+                    let v = self.velocity;
+                    let dot = v[0] * normal[0] + v[1] * normal[1] + v[2] * normal[2];
+                    if self.bounces < BOUNCE_MAX {
+                        if dot <= 0.0 {
+                            let r = [v[0] - 2.0 * dot * normal[0], v[1] - 2.0 * dot * normal[1], v[2] - 2.0 * dot * normal[2]];
+                            let rl = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt().max(1e-9);
+                            let ns = speed * bounce_coefficient(0);
+                            self.velocity = [r[0] / rl * ns, r[1] / rl * ns, r[2] / rl * ns];
+                            if ns < BOUNCE_MIN_SPEED { self.velocity = [0.0; 3]; self.resting = true; }
+                        }
+                    } else {
+                        self.velocity = [0.0; 3];
+                        self.resting = true;
+                    }
+                    return Some(GrenadeEvent::Bounce(self.pos, 0));
+                }
+            }
+        }
         if speed2 > 1e-12 {
             if let Some((_t, hit, normal, mat)) = world_hit {
                 // fix-oddjob-hat: Oddjob's hat (0x45, `+0x70 & 0x100` [L record]) never bounces off
