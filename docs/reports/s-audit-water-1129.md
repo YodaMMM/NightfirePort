@@ -75,6 +75,9 @@ What a player would notice from these: as far as the shipped maps go, very littl
 - `cargo test -p nf-game --lib -- player:: ss::`: 38 passed.
 - `water_switch_46_live` (new): 2 passed; both fail on the old code (checked by disabling each
   change).
-- `fix_swim_live`, `fix_swim_entry_live`, `swim_height_02_live`, `ladder_underwater_02_live`,
-  `fix_ladder_water_live`, `simplescript_live`: see the branch's final report line.
-- walkreal: 07000002, 07000016, 07000041: see the branch's final report line.
+- `fix_swim_live` 4, `fix_swim_entry_live` 2, `swim_height_02_live` 2, `ladder_underwater_02_live` 6,
+  `fix_ladder_water_live` 4, `simplescript_live` 2: all passed.
+- walkreal_07000002_live 5/5, walkreal_07000041_live 15/15 passed. walkreal_07000016_live 18/19:
+  `walk_the_chasers_defeat_completes_the_mission_on_real_damage_00agent` fails (Bond dies at tick
+  17520 at (-13.44, -21.98, -172.46)). It fails identically with both changes switched off, so
+  it was already failing before this branch.
