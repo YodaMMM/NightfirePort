@@ -4,7 +4,19 @@
 
 use nf_formats::level::{Instance, Level};
 use nf_formats::placement::transform;
-use nf_formats::ps2float as pf;
+/// The cylinder test's arithmetic as the PS2 (PCSX2's EE) rounds it: the VU0 macro ops (`vadd`,
+/// `vsub`, `vmul`, `vmulbc`, `vaddbc`) toward zero; the FPU `add.s`/`sub.s` toward zero after the
+/// smaller operand loses the bits past one guard position (ps2float::add_noguard); `mul.s` toward
+/// zero; `div.s` and `sqrt.s` to nearest (PCSX2 runs both under a nearest MXCSR; the shared EE
+/// interpreter's div.s/sqrt.s match [L ee.rs]).
+mod pf {
+    use nf_formats::ps2float as q;
+    pub use q::{add, mul, sub};
+    pub fn div(a: f32, b: f32) -> f32 { a / b }
+    pub fn sqrt(a: f32) -> f32 { a.sqrt() }
+    pub fn fadd(a: f32, b: f32) -> f32 { q::add_noguard(a, b, true) }
+    pub fn fsub(a: f32, b: f32) -> f32 { q::add_noguard(a, -b, true) }
+}
 use std::collections::HashMap;
 
 pub type V3 = [f32; 3];
@@ -1073,7 +1085,7 @@ fn cyl_game_contact(t: &[V3; 3], pl: [f32; 4], a: &mut V3, b: &mut V3, r: f32, t
         let p = if flags != 0 && flags != 99 { vu_closest_on_segment(*a, *b, q) } else { p0 };
         (p, dist, q, flags)
     } else {
-        let c = [0, 1, 2].map(|k| pf::mul(pf::add(pf::add(t[0][k], t[1][k]), t[2][k]), 0.333_333_34));
+        let c = [0, 1, 2].map(|k| pf::mul(pf::fadd(pf::fadd(t[0][k], t[1][k]), t[2][k]), 0.333_333_34));
         let p = vu_closest_on_segment(*a, *b, c);
         let (dist, q, flags) = game_dist2tri(p, t, pl);
         (p, dist, q, flags)
@@ -1084,8 +1096,9 @@ fn cyl_game_contact(t: &[V3; 3], pl: [f32; 4], a: &mut V3, b: &mut V3, r: f32, t
     let dist = pf::sqrt(vdot(v, v));
     if dist >= r { return false; }
     // v̂ = v·(1/|v|) (the FPU reciprocal, then the VU scale), the magnitude r − |v| (FPU sub) [M
-    // 0x109da0:436-456]; every VU/FPU step rounds toward zero (ps2float).
-    let push = if dist > 0.0 { vscale(vscale(v, pf::div(1.0, dist)), pf::sub(r, dist)) } else { [0.0; 3] };
+    // 0x109da0:436-456; asm 0x10a590 sqrt.s, 0x10a5a4 div.s, 0x10a5d8 sub.s], in the rounding of
+    // the `pf` module above.
+    let push = if dist > 0.0 { vscale(vscale(v, pf::div(1.0, dist)), pf::fsub(r, dist)) } else { [0.0; 3] };
     if caps_log() {
         eprintln!("[cap] GAME cent=({:.3},{:.3},{:.3}) q=({:.4},{:.4},{:.4}) p=({:.4},{:.4},{:.4}) d={dist:.4} push=({:.4},{:.4},{:.4}) n=({:.3},{:.3},{:.3}) flags={flags}",
             (t[0][0]+t[1][0]+t[2][0])/3.0, (t[0][1]+t[1][1]+t[2][1])/3.0, (t[0][2]+t[1][2]+t[2][2])/3.0,

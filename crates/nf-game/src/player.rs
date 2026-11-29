@@ -6,6 +6,7 @@
 //! the `player_start` table (`Player_AddNewStartPos` 0x195c00, `Player_Start` 0x190fd0) and the per-level
 //! loadout switch of `Player_InitWeapon` (0x1a7ef8) with `Player_Weapon`'s party weapon lock (0x1a24c8).
 
+use nf_formats::ps2float as pf;
 use crate::ladder::Ladder;
 use crate::triggers::Channels;
 use crate::wire::{Wire, WireAnims};
@@ -788,9 +789,11 @@ impl Bond {
         let (a, b) = if self.crouched {
             (0.1 - (self.cc - 0.55), 0.450_000_02 - self.cc)
         } else {
-            (0.275, 0.55 - self.cc)
+            (0.275, pf::sub(0.55, self.cc))
         };
-        ([self.pos[0], self.pos[1] + a, self.pos[2]], [self.pos[0], self.pos[1] + b, self.pos[2]])
+        // A/B = obj+0x30 + up·arm, a VU `vmulbc` + `vadd` pair [M Player_Collision 0x194df0 the
+        // +0x760/+0x770 stores]: upright the multiply is exact and the add rounds toward zero.
+        ([self.pos[0], pf::add(self.pos[1], a), self.pos[2]], [self.pos[0], pf::add(self.pos[1], b), self.pos[2]])
     }
 
     /// The capsule ends for the current stance, public for the Sim's wire grab scan (the game's
@@ -2162,7 +2165,10 @@ impl Bond {
             // The fall rides the level's `WldGravity` [M Player_Collision 0x194df0:107/161,
             // `vel += WldGravity · REC_FRAME_RATE`] — −9.8/60 per tick on the default levels,
             // 0 on the p3==2 (spacewalk) starts (fix-world-gravity).
-            self.vel[1] += self.world_gravity[1] / 60.0;
+            // One VU `vmulbc` + `vadd`, each rounded toward zero [M 0x194df0:107-114]: the game's
+            // fall reads −0.16333334, −0.32666668, −0.49, −0.6533333, −0.8166666, −0.9799999 [L 16
+            // kerb settle, raw bits], where a round-to-nearest −9.8/60 sum drifts an ulp a tick.
+            self.vel[1] = pf::add(self.vel[1], pf::mul(self.world_gravity[1], crate::ssys::REC_FRAME_RATE));
         } else if self.jump != 1 {
             self.vel = [0.0; 3];
         }
@@ -2177,7 +2183,8 @@ impl Bond {
             // The root holds: no vel→pos integration on the held ticks ([L ee_start_0700000a —
             // the placed 1.1 root reads 1.1 through the boot's hold]).
         } else {
-            for k in 0..3 { if !(swimming && k == 1) { self.pos[k] += self.vel[k] / 60.0; } }
+            // obj+0x30 += vel·REC_FRAME_RATE, a VU `vmulbc` + `vadd` (toward zero) [M 0x194df0:189-197].
+            for k in 0..3 { if !(swimming && k == 1) { self.pos[k] = pf::add(self.pos[k], pf::mul(self.vel[k], crate::ssys::REC_FRAME_RATE)); } }
         }
         // `Player_CollisionHandler`: the floor ray first, then the capsule's push. Both read the
         // one BLData+0x740 HITTEST, whose start cel is the actor's own obj+0x20 [M
@@ -2398,7 +2405,7 @@ impl Bond {
         // handler 0x1949a8:136-140, after the refine) — see the `pre_collide` field doc.
         self.pre_collide = self.pos;
         // obj+0x30 += BLData+0x750 is one VU `vadd`, rounded toward zero [M 0x1949a8:136-140].
-        for k in 0..3 { self.pos[k] = nf_formats::ps2float::add(self.pos[k], push[k]); }
+        for k in 0..3 { self.pos[k] = pf::add(self.pos[k], push[k]); }
         self.grounded_history = (self.grounded_history >> 1) | if self.grounded { 8 } else { 0 };
         // Fall damage [M Player_CollisionHandler 0x1949a8:108-131]: with no ground in the last 4
         // ticks (BL+0x940 == 0) BL+0x928 counts FRAME_RATE_MUL per falling tick and resets to 0
