@@ -844,7 +844,10 @@ impl Trigger {
                     if self.glist_0x10 { self.gone = true; }
                     return;
                 }
-                if self.hit(ch, touchers, bullets) { ch.set(self.out as u32, 1, frame); }
+                // ...into case 2's write, which needs a non-zero out (`if (out != 0)` [M 0x1b1a78:83]):
+                // an out-0 plate never lights switch_channels[0] (unguarded ch-0 readers such as
+                // `SoundTrigger_Update`'s OFF test [M 0x1b2790:15] rely on it staying 0).
+                if self.out != 0 && self.hit(ch, touchers, bullets) { ch.set(self.out as u32, 1, frame); }
             }
             kind::AND | kind::OR => {
                 // Case 3 / 0xC: the accumulator starts at 1 for the AND (an empty/zero prefix writes 1 —
@@ -1047,14 +1050,17 @@ pub fn exit_use_target(triggers: &[Trigger]) -> Option<(&Trigger, bool)> {
 pub fn calc(level: u32, triggers: &mut [Trigger], ch: &mut Channels, touchers: &[Toucher], bullets: &[BulletContact], frame: u32) {
     if level == 0x0700_0005 && ch.on(0xa4) { ch.set(0x6f, 1, frame); }
     if level == 0x0700_000b && ch.on(0x34) { ch.set(0x2d, 1, frame); }
-    for t in triggers.iter().filter(|t| t.kind == kind::TOUCH) { ch.set(t.out as u32, 0, frame); }
+    // The pre-pass clear and case 2's write both skip an out-0 Touch [M 0x1b1900 `if (out != 0)
+    // switch_channels[out] = 0`; 0x1b1a78:83 `if (out != 0) switch_channels[out] |= hit`]: the
+    // game's switch_channels[0] stays 0 (0700000a's fourteen out-0 `laser` emitter plates).
+    for t in triggers.iter().filter(|t| t.kind == kind::TOUCH && t.out != 0) { ch.set(t.out as u32, 0, frame); }
     // Type 2 runs `Trigger_Update` only here (the ProcessTouch window [M 0x1b1900:50-71]), and
     // that update's spline step comes after the lock return [M 0x1b1a78:46-70].
     for t in triggers.iter_mut().filter(|t| t.kind == kind::TOUCH && !t.gone && !(t.lock != 0 && ch.on(t.lock as u32))) { t.step_motion(); }
     // The same lock arm's hide latch as `Trigger::update` [M 0x1b1a78:46-57]: a lit lock with the
     // hide word set leaves obj+0xF0 |= 0x30 behind for good (`no_contacts`).
     for t in triggers.iter_mut().filter(|t| t.kind == kind::TOUCH && t.hide && t.lock != 0 && ch.on(t.lock as u32)) { t.no_contacts = true; }
-    let hits: Vec<u8> = triggers.iter().filter(|t| t.kind == kind::TOUCH && !(t.lock != 0 && ch.on(t.lock as u32)) && t.hit(ch, touchers, bullets)).map(|t| t.out).collect();
+    let hits: Vec<u8> = triggers.iter().filter(|t| t.kind == kind::TOUCH && t.out != 0 && !(t.lock != 0 && ch.on(t.lock as u32)) && t.hit(ch, touchers, bullets)).map(|t| t.out).collect();
     for out in hits { ch.set(out as u32, 1, frame); }
 }
 
@@ -1178,6 +1184,26 @@ mod tests {
         ch.set(0x79, 0, 2);
         once.update(&mut ch, &on, &[], 2);
         assert!(!ch.on(0x4f), "a hide-latched TouchOnce stays dead");
+    }
+
+    /// An out-0 plate (0700000a's `laser` emitter rows [D]) touched never lights switch_channels[0]:
+    /// case 2 writes only a non-zero out [M 0x1b1a78:83] and `Trigger_Calc`'s clear skips it too
+    /// [M 0x1b1900]; TouchOnce reaches the same write by falling through [M 0x1b1a78 case 1].
+    #[test]
+    fn out0_plates_never_write_channel_0() {
+        let on = [Toucher::player([0.5, -0.3, 0.0])];
+        let mut ch = Channels::default();
+        let mut ts = vec![plate(kind::TOUCH, 0, 8, vec![])];
+        assert!(ts[0].hit(&ch, &on, &[]), "sister: the plate IS touched");
+        calc(0x0700_000a, &mut ts, &mut ch, &on, &[], 1);
+        assert!(!ch.on(0), "Touch out 0 [M 0x1b1a78:83]");
+        let mut once = plate(kind::TOUCH_ONCE, 0, 8, vec![]);
+        once.update(&mut ch, &on, &[], 2);
+        assert!(!ch.on(0), "TouchOnce out 0 [M 0x1b1a78 case 1 → case 2]");
+        // Sister: a real out still writes.
+        let mut ts = vec![plate(kind::TOUCH, 0x20, 8, vec![])];
+        calc(0x0700_000a, &mut ts, &mut ch, &on, &[], 3);
+        assert!(ch.on(0x20));
     }
 
     #[test]
