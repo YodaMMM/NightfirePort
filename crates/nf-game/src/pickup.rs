@@ -293,22 +293,46 @@ impl Pickup {
         })
     }
 
-    /// `Pickup_Create` 0x18dda0:166-183's push-out: the world sphere (the model's bounds centre through the
-    /// matrix, at the unlowered translation `start`) goes through `Collide_SphereIntersect` (radius = the
-    /// bounds radius, mask 0x50d) and the translation and the fall start take the push.
-    pub fn push_out(&mut self, world: &crate::world::CollisionWorld) {
+    /// `Pickup_Create` 0x18dda0:166-183's push-out, for the falling creates (param 10 = 0 — every
+    /// `Pickup_CreateSimple` call: `sw zero,8(sp)` at 0x18f44c [M]). The world sphere is obj+0x80 as
+    /// `Control_BuildWorldSph` 0x133070 built it at :162 — the glist centre (`glist+0x10`) through
+    /// the CREATE matrix `m0` (the caller's, `Mat_Copy` :112), BEFORE `Mat_Align2Up` re-aims the
+    /// rows at :165 (0x80 is not rebuilt until :180) — at the unlowered translation `start`. It goes
+    /// through `Collide_SphereIntersect` (radius obj+0x8C = `glist+0x1c`, mask 0x50d) and the
+    /// translation and the fall start take the push (`obj+0xC0 += centre' − centre` :171-176).
+    pub fn push_out(&mut self, m0: &Mat4, world: &crate::world::CollisionWorld) {
         let c = self.bounds.centre;
         let mut centre = self.start;
-        for a in 0..3 { centre[a] += self.m[0][a] * c[0] + self.m[1][a] * c[1] + self.m[2][a] * c[2]; }
+        for a in 0..3 { centre[a] += m0[0][a] * c[0] + m0[1][a] * c[1] + m0[2][a] * c[2]; }
         let dp = world.sphere_push(centre, self.bounds.radius, 0x50d);
         if dp == [0.0; 3] { return; }
         for a in 0..3 { self.m[3][a] += dp[a]; self.start[a] += dp[a]; }
     }
 
+    /// `NF_DROPCENSUS=1` diagnostics for a fresh drop (before its push): the drawn/take sphere centre
+    /// (the aligned matrix) after no push, the aligned-centre push (the 11-21 port) and the
+    /// create-matrix push, and whether the line from the dropper's position `from` to that centre
+    /// is blocked (`segment`) — a blocked centre sits behind a face from the dropper's side.
+    pub fn census(&self, m0: &Mat4, from: V3, world: &crate::world::CollisionWorld) {
+        let c = self.bounds.centre;
+        let at = |m: &Mat4| { let mut v = self.start; for a in 0..3 { v[a] += m[0][a] * c[0] + m[1][a] * c[1] + m[2][a] * c[2]; } v };
+        let (ca, c0) = (at(&self.m), at(m0));
+        let r = self.bounds.radius;
+        let pa = world.sphere_push(ca, r, 0x50d);
+        let p0 = world.sphere_push(c0, r, 0x50d);
+        let fin = |dp: V3| [ca[0] + dp[0], ca[1] + dp[1], ca[2] + dp[2]];
+        let blocked = |q: V3| world.segment(from, q).is_some();
+        let (n, a, o) = (fin([0.0; 3]), fin(pa), fin(p0));
+        let len = |v: V3| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        eprintln!("[dropcensus] weapon {:#x} r {r:.3} from ({:.2},{:.2},{:.2}) none {} aligned {} create {} push_aligned {:.3} push_create {:.3} centre_gap {:.3}",
+            self.weapon, from[0], from[1], from[2], blocked(n) as u8, blocked(a) as u8, blocked(o) as u8, len(pa), len(p0),
+            len([ca[0] - c0[0], ca[1] - c0[1], ca[2] - c0[2]]));
+    }
+
     /// `Pickup_Create` for a dropped pickup: upright with the matrix's heading (`Mat_Align2Up(M, +Y, Mat_GetDir(M))`,
     /// the direction taken as row 2 — *suggested*), lowered by radius − |centre y|, falling. *Deviations*: the
     /// fall ray starts at the given translation (`build_PointOnFloor`'s result is not read); the sphere push-out
-    /// (`Collide_SphereIntersect`) is `push_out`, run by the caller that holds the world.
+    /// (`Collide_SphereIntersect`) is `push_out`, run by the creator with the world and the create matrix.
     fn create(m: &Mat4, weapon: u16, rounds: i16, kind: u16, model: u32, bounds: Model) -> Pickup {
         let t = trans(m);
         let dir = [m[2][0], 0.0, m[2][2]];
@@ -770,7 +794,7 @@ mod tests {
         let m = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.2, 1.0, 0.0, 1.0]];
         let mut p = Pickup::create(&m, 2, 5, kind::WEAPON, 0, Model { centre: [0.0; 3], radius: 0.5 });
         let y0 = p.m[3][1];
-        p.push_out(&w);
+        p.push_out(&m, &w);
         assert!((p.m[3][0] - 0.5).abs() < 1e-5, "pushed to the radius off the wall: x {}", p.m[3][0]);
         assert!((p.start[0] - 0.5).abs() < 1e-5, "the fall start moves too: {}", p.start[0]);
         assert_eq!(p.m[3][1], y0);
@@ -778,9 +802,37 @@ mod tests {
         for x in [0.8f32, -0.2] {
             let m = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [x, 1.0, 0.0, 1.0]];
             let mut p = Pickup::create(&m, 2, 5, kind::WEAPON, 0, Model { centre: [0.0; 3], radius: 0.5 });
-            p.push_out(&w);
+            p.push_out(&m, &w);
             assert_eq!(p.m[3][0], x, "x {x}: untouched");
         }
+    }
+
+    /// `Pickup_Create` 0x18dda0:162-176: the push-out sphere is obj+0x80 as `Control_BuildWorldSph`
+    /// built it from the CREATE matrix (:112 `Mat_Copy`, :162) — `Mat_Align2Up` re-aims the rows at
+    /// :165 and obj+0x80 is not rebuilt before the `Collide_SphereIntersect` at :169. A gun held
+    /// rolled onto its side against a wall (its long axis, model x, pointing up): the create-matrix
+    /// centre sits 0.1 in front of the wall and is pushed 0.4 clear; the upright (aligned) matrix
+    /// swings the same offset 0.3 BEHIND the face, where the one-sided test never pushes — the
+    /// aligned-centre port left the drop's take sphere inside the wall, past Bond's reach.
+    #[test]
+    fn the_push_out_reads_the_create_matrix_sphere_not_the_upright_one() {
+        let wall = vec![
+            [[0.0, -5.0, -5.0], [0.0, 5.0, -5.0], [0.0, -5.0, 5.0]],
+            [[0.0, 5.0, -5.0], [0.0, 5.0, 5.0], [0.0, -5.0, 5.0]],
+        ];
+        let w = crate::world::CollisionWorld::from_triangles(wall);
+        // Rows x = up, y = +x, z = −z (right-handed: x × y = z); translation 0.1 off the wall.
+        let m0 = [[0.0, 1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0], [0.1, 1.0, 0.0, 1.0]];
+        let bounds = Model { centre: [0.4, 0.0, 0.0], radius: 0.5 };
+        let mut p = Pickup::create(&m0, 2, 5, kind::WEAPON, 0, bounds);
+        assert!(p.centre()[0] < 0.0, "the upright matrix puts the take sphere behind the wall before the push: {:?}", p.centre());
+        p.push_out(&m0, &w);
+        assert!((p.m[3][0] - 0.5).abs() < 1e-5, "pushed by r − 0.1 = 0.4 off the create-matrix centre: x {}", p.m[3][0]);
+        assert!((p.start[0] - 0.5).abs() < 1e-5, "the fall start takes the push: {}", p.start[0]);
+        let c = p.centre();
+        assert!(c[0] > 0.0, "the take sphere is on Bond's side of the wall: {c:?}");
+        let (pos, body) = ([1.2, c[1], 0.0], [1.2, c[1] + 0.1, 0.0]);
+        assert!(p.touches(&w, None, pos, body), "Bond at x 1.2 takes it");
     }
 
     /// A weapon table with the 07000005 records that matter [L]: P2K (2: type 1, clip 7), SG5 (0x16: type 5, clip 30).
