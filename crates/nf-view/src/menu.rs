@@ -6774,8 +6774,11 @@ the next mission is unlocked.",
                             // dying live capture (the carried fail channel was the loop).
                             self.requested_restart = true;
                             self.flow.reset_map_level_to_load(level, true, true);
-                            // The row deletes the manager [M 0x216618:28-30 — SFXFadeDown, the fade
-                            // push, MenuManager_Delete]: play resumes on the reloaded map.
+                            // The shared tail of all three rows [M 0x216618:28-30]: `SFXFadeDown(1)`
+                            // (the level's sound fades over the reload instead of cutting), the
+                            // 84-frame fade push (0x42a00000 = 84.0f), then MenuManager_Delete: play
+                            // resumes on the reloaded map.
+                            self.fail_row_tail();
                             self.closed = true;
                             return true;
                         }
@@ -6785,6 +6788,7 @@ the next mission is unlocked.",
                             let level = CAMPAIGN[self.mission].3;
                             self.requested_level = Some(level);
                             self.flow.reset_map_level_to_load(level, false, true);
+                            self.fail_row_tail(); // [M 0x216618:28-29]
                             self.closed = true; // MenuManager_Delete [M 0x216618:30]
                             return true;
                         }
@@ -6793,6 +6797,7 @@ the next mission is unlocked.",
                             // 0, 0) — the front end reopens on the mission list (P_NFMAP's 0x4c).
                             self.requested_level = Some(FRONTEND_LEVEL);
                             self.flow.reset_map_level_to_load(FRONTEND_LEVEL, false, false);
+                            self.fail_row_tail(); // [M 0x216618:28-29]
                             self.open_mission_list();
                             self.flow.page = PAGE_RESULTS_QUIT_TARGET;
                             return true;
@@ -7402,6 +7407,14 @@ the next mission is unlocked.",
         let hit = nf_game::secret_codes::submit(progress, &self.secret.typed);
         self.secret.accepted = hit;
         hit
+    }
+
+    /// `P_ENDMISSION_Handler` 0x216618's tail after any row's `ResetMap_LevelToLoad` [M :28-29]:
+    /// `SFXFadeDown(1)` then `GameFlow_PushState(84.0f, 7, 0xff)`; the pause page's arms run the
+    /// same pair [M 0x204408:150-151].
+    fn fail_row_tail(&mut self) {
+        self.music.quit_fade();
+        self.flow.push_state(7, 84);
     }
 
     /// The menu-def page the screen is: `Page::Results` is TWO pages — the fail menu 0x40000042 (a mission

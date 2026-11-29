@@ -3945,6 +3945,14 @@ impl App {
     /// closed).
     fn close_front_end(&mut self) {
         let rm: Vec<u32> = self.fe.as_mut().map(|fe| fe.drain_sfx_removes().collect()).unwrap_or_default();
+        // A row that closes the manager with a reload (the pause page's RESTART [M 0x204408:150],
+        // the fail menu's REPLAY [M 0x216618:28]) queued `SFXFadeDown(1)` on this front end's
+        // music queue, which only `menu_music_tick` drains, and that runs after this close with
+        // no front end left. The dropped fade let the load's `Sound_Kill` cut the level's sound
+        // dead instead of fading it under the reload (`start_async_load` keeps a running
+        // fade-down). Apply it here, before the manager goes.
+        let fade = self.fe.as_mut().is_some_and(|fe| fe.music.take_cmds().iter().any(|c| matches!(c, menu_music::MusicCmd::FadeDownMusic)));
+        if fade { if let Some(s) = self.sound.as_mut() { s.driver.fade_down(true); } }
         if let Some(snd) = self.sound.as_mut() {
             snd.batch(|drv, _out| {
                 for id in &rm { drv.remove(0, Some(*id)); }

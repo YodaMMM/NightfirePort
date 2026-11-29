@@ -772,3 +772,45 @@ fn the_skip_poll_honours_each_kind_gate() {
     assert!(!fe.movie_skip_armed() && !fe.movie_skip_poll(), "the logos refuse");
     assert!(fe.intro_movie);
 }
+
+/// audit-restart: every in-mission restart fades the level's sound out over the reload instead of
+/// cutting it. The fail menu's rows share `SFXFadeDown(1)` + the 84-frame fade push [M
+/// P_ENDMISSION_Handler 0x216618:28-29], the pause page's RESTART the same pair [M C_GCPAUSE_Handler
+/// 0x204408:150-151]; the load keeps a running fade-down (`start_async_load`). Before: the fail rows
+/// queued no fade and the pause RESTART's queued one died with the closed front end, so the
+/// load's reset cut the music dead. Sister: the fade is not running before the pick.
+#[test]
+fn a_restart_fades_the_level_sound_out() {
+    let Some(iso) = iso() else { return };
+    let fading = |p: &Player| p.app().sound.as_ref().is_some_and(|s| s.driver.fading_down());
+    // The fail menu's REPLAY.
+    let mut p = Player::mission(&iso, "07000006.bin", 240);
+    p.wait(1.0);
+    p.sim().drones.health.health = 0.0;
+    let failed = |a: &App| a.fe.as_ref().is_some_and(|f| f.page == Page::Results && f.outcome == Outcome::Failed);
+    p.until(30.0, failed).expect("the fail menu");
+    assert!(!fading(&p), "no fade before the pick");
+    p.key(K::Enter); // REPLAY
+    p.h.frame(1.0 / 240.0);
+    assert!(p.app().async_load.is_some(), "the reload started");
+    assert!(fading(&p), "REPLAY fades the level's sound over the reload [M 0x216618:28]");
+    assert_eq!(p.h.app.fe.as_ref().map(|f| f.page), None, "the fail menu closed");
+    p.finish_load();
+    assert_eq!(p.app().level_code, 0x0700_0006);
+    // The pause page's RESTART.
+    let mut p = Player::mission(&iso, "07000005.bin", 240);
+    p.wait(1.0);
+    p.key(K::Escape);
+    p.wait(0.1);
+    p.press(K::ArrowDown, "the RESTART row", |f| f.cursor == 1);
+    p.key(K::Enter);
+    p.wait(0.1);
+    p.key(K::ArrowUp);
+    assert!(!fading(&p), "no fade before the YES");
+    p.key(K::Enter);
+    p.h.frame(1.0 / 240.0);
+    assert!(p.app().async_load.is_some(), "the reload started");
+    assert!(fading(&p), "RESTART fades the level's sound over the reload [M 0x204408:150]");
+    p.finish_load();
+    assert_eq!(p.app().level_code, 0x0700_0005);
+}
