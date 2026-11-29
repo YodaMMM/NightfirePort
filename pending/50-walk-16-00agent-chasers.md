@@ -1,0 +1,3 @@
+## Your task: `walk-16-00agent-chasers`, 07000016's chasers defeat walk on 00 Agent real damage
+
+`walkreal_07000016_live::walk_the_chasers_defeat_completes_the_mission_on_real_damage_00agent` is #[ignore]d (ledger in its ignore message): Bond dies around t12600 in the west blast room to the 100-hp chaser (about 1.4 per body round, a 46 punch at 1 u); the drop push-out (Pickup_Create 0x18dda0 sphere from the creating matrix) changed the fight. Find a real-input way through: a frag or mine thrown in the fight (the walker's opt-in fight throw), cover, or engage order. Real input only, no top-ups, never lower damage or weaken assertions. Remove the ignore when green; otherwise update the ledger.
