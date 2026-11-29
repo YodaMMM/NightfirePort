@@ -7244,7 +7244,7 @@ impl Sim {
         self.drones.scripts.objects.list.iter().enumerate().rev().filter_map(|(i, o)| {
             if hidden.contains(&i) { return None; }
             match o {
-                Some(nf_game::nis::Obj::Entity { hash: h, matrix, src: o, .. }) if *o == src && *h == hash => Some(*matrix),
+                Some(nf_game::nis::Obj::Entity { hash: h, matrix, src: o, .. }) if *o == src && *h == hash => Some(self.drones.scripts.draw_matrix(i, *matrix)),
                 _ => None,
             }
         }).nth(k)
@@ -7275,7 +7275,7 @@ impl Sim {
         for (i, o) in self.drones.scripts.objects.list.iter().enumerate().rev() {
             if hidden.contains(&i) { continue; }
             if let Some(nf_game::nis::Obj::Entity { hash, matrix, src, alpha, .. }) = o {
-                out.entry((*src, *hash)).or_default().push((*matrix, ((alpha * 255.0 + 0.5).max(0.0) as u32 & 0xff) as u8));
+                out.entry((*src, *hash)).or_default().push((self.drones.scripts.draw_matrix(i, *matrix), ((alpha * 255.0 + 0.5).max(0.0) as u32 & 0xff) as u8));
             }
         }
         out

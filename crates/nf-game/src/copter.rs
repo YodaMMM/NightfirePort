@@ -24,7 +24,7 @@
 //!   countdown writes the +0x74 channel when it reaches 0 [M :98-103]; then the parts[6] recharge
 //!   (gun B's +0xF4 counter → its +0xF0 bit 0x10, [M :104-113]: gun B is shown for two ticks after
 //!   each `Copter_FireGun` shot, which re-arms the counter and clears the hide bit [M 0x17d828:94-95]
-//!   — a draw-side flash; the sim keeps only `gun_counters[1]`). The state machine at obj+0xF4:
+//!   — `gun_b_hidden`, which the caller puts in the draw's hidden object set). The state machine at obj+0xF4:
 //!   - case 0 (the first post-gate tick): walk `CopterPaths` for the record's own group
 //!     (`+0x12 == my path's +0x12`): kind 2 → `rec+0x58` (the arrival path), every other match
 //!     counts into `rec+0x78`; then state 1 [M :115-137].
@@ -230,6 +230,17 @@ pub struct Copter {
     /// (slots 5/6) [M `Copter_FireGun` 0x17d828:63-65, 93-96]. [0] = gun A (rec+0x44),
     /// [1] = gun B (rec+0x48).
     pub gun_counters: [u16; 2],
+    /// Gun B's obj+0xF0 bit 0x10 (hidden): `Copter_Update`'s head sets it every tick its +0xF4
+    /// counter is 0 or counts down from 1 [M 0x17dbb8:104-113]; `Copter_FireGun` clears it on a
+    /// shot and primes the counter to 2 [M 0x17d828:94-95]. Gun B therefore shows for the shot
+    /// tick and the next one, and is hidden otherwise. The caller hands it to the draw's hidden
+    /// object set (`Scripts::set_obj_hidden`).
+    pub gun_b_hidden: bool,
+    /// This tick's `Mat_LookAt` target for both gun barrels: `Copter_FireGun` aims gun A and gun B
+    /// at Bond's obj+0x30 with y+0.5 on EVERY call while gun A is registered, before its fire
+    /// cadence test [M 0x17d828:55-62]. None on a tick that did not call it. The caller applies it
+    /// to the gun objects after the copter's ScriptPlayer has posed them (`gun_look_at`).
+    pub gun_aim: Option<V3>,
     /// `rec+0x6c`: the attack accumulator — the same walk feeds it beside rec+0x64 [M
     /// 0x17dbb8:307]; case 2's bail gate reads it against 100.0 [M :205/:239].
     pub attack_acc: f32,
@@ -250,6 +261,34 @@ pub struct Copter {
     /// Helicopter-Bodya 0x0200062A as slot 2, streams 12/14/17/19 register 11/13/16/18 as
     /// 5/6/7/8; slots 0/1/3/4 stay empty — the rotor (stream 4, 0x0200062B) is never a part.]
     pub parts: [Option<(usize, u32)>; 9],
+}
+
+/// `Mat_LookAt(m, m+0x30 (the translation row), target, CONSTANT_UP1, CONSTANT_UP2)` 0x1df088
+/// as `Copter_FireGun` calls it on each gun [M 0x17d828:60-61]: row 2 = normalize(target − eye),
+/// row 0 = normalize(up × row 2) with up = CONSTANT_UP1 (0,1,0), or CONSTANT_UP2 (1,0,0) when
+/// |up · row 2| > 0.999, row 1 = normalize(row 2 × row 0); the translation row is the eye
+/// itself and the rows' fourth words are left as they were [M 0x1df088; the constants written at
+/// boot 0x1c7e78:69-79]. The rows come out unit length (no scale is kept). A target on the eye
+/// leaves `m` untouched (the game's zero-length arm is not modelled; the guns never sit on Bond).
+pub fn gun_look_at(m: &mut Mat4, target: V3) {
+    let eye = [m[3][0], m[3][1], m[3][2]];
+    let d = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
+    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if l == 0.0 { return; }
+    let fwd = [d[0] * (1.0 / l), d[1] * (1.0 / l), d[2] * (1.0 / l)];
+    let cross = |a: V3, b: V3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let norm = |v: V3| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if l == 0.0 { v } else { [v[0] * (1.0 / l), v[1] * (1.0 / l), v[2] * (1.0 / l)] }
+    };
+    let up = if fwd[1].abs() > 0.999 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let right = norm(cross(up, fwd));
+    let up2 = norm(cross(fwd, right));
+    for (r, v) in [(0usize, right), (1, up2), (2, fwd)] {
+        m[r][0] = v[0];
+        m[r][1] = v[1];
+        m[r][2] = v[2];
+    }
 }
 
 /// The part slots a pick can reach: `Copter_Register` 0x17e530:6-8 ORs obj+0xF0 bit 0x20 into
@@ -433,6 +472,12 @@ impl Copter {
                 shot_hit_enemy: false,
                 body_obj: None,
                 gun_counters: [0; 2],
+                // The head's result for the 0 counter: the game registers gun B at level load,
+                // so its first `Copter_Update` hides it before any frame draws it [M
+                // 0x17dbb8:104-108]; the port's SP registers its parts on its first tick, after
+                // that tick's copter pass.
+                gun_b_hidden: true,
+                gun_aim: None,
                 attack_acc: 0.0, // [M 0x17d340:93 — +0x6c zeroed at create (memset + the +0x64 store)
                 part_hits: Vec::new(),
                 slot3_pos: None,
@@ -531,6 +576,7 @@ impl Copter {
         // The gate: a non-zero gate channel that is off stops everything [M 0x17dbb8 head]; on the
         // first ON tick the head unhides the SP and zeroes the field — the copter then updates
         // unconditionally, even if the channel turns off mid-flight [M `+0x70 = 0`].
+        self.gun_aim = None;
         let mut unhide = false;
         if self.gate != 0 {
             if !ch.on(self.gate as u32) { return (false, false, None, Vec::new()); }
@@ -542,8 +588,17 @@ impl Copter {
             self.countdown -= 1;
             if self.countdown == 0 && self.arrival != 0 { ch.set(self.arrival as u32, 1, frame); }
         }
-        // The parts[6] recharge (gun B's +0xF4 → its +0xF0 bit 0x10) [M :104-113]: the gun-B
-        // part's show/hide after a shot — draw-side, no sim reader.
+        // The parts[6] recharge (gun B's +0xF4 → its +0xF0 bit 0x10) [M :104-113]: while gun B
+        // is registered (`*(rec+0x48) != 0`), a 0 counter or a countdown from 1 hides it.
+        if self.parts[6].is_some() {
+            let c = self.gun_counters[1] as i16; // signed short [M :106 `sVar11`]
+            if c == 0 {
+                self.gun_b_hidden = true; // [M :107-108]
+            } else {
+                self.gun_counters[1] = (c - 1) as u16; // [M :107 the store]
+                if c == 1 { self.gun_b_hidden = true; } // [M :107 `sVar11 == 1`]
+            }
+        }
         let mut posed = false;
         let mut events: Vec<CopterEvent> = Vec::new();
         match self.state {
@@ -612,9 +667,9 @@ impl Copter {
                         }
                     } else if let Some((gc, gr)) = ctx.part_poses[5] {
                         // Copter_FireGun [M :197]: gun A rec+0x44 = slot 5, gun B rec+0x48 = slot 6
-                        // (B only re-primes after a shot). The game's Mat_LookAt barrel aim
-                        // [M 0x17d828:60-62] has no port objects to land on — the shot is the
-                        // visible part (the muzzle flash, the sound, the round).
+                        // (B only re-primes after a shot). The Mat_LookAt barrel aim
+                        // [M 0x17d828:60-62] is recorded in `gun_aim`; the caller poses the
+                        // gun objects with it once the SP has posed them.
                         if let Some((muzzle, dir, weapon)) =
                             self.fire_gun_tick(ctx.part_poses[6].is_some(), gc, gr, ppos, ctx.level == 0x0700_0008)
                         {
@@ -777,6 +832,8 @@ impl Copter {
         player: V3,
         level_is_07000008: bool,
     ) -> Option<(V3, V3, u32)> {
+        // Both barrels turn to Bond on every call, before the cadence test [M :55-62].
+        self.gun_aim = Some([player[0], player[1] + 0.5, player[2]]);
         let old = self.gun_counters[0] as i16; // signed short [M :63 `short sVar1`]
         self.gun_counters[0] = (old as u16).wrapping_add(1); // [M :63-65 pre-increment]
         if old <= 4 {
@@ -793,7 +850,8 @@ impl Copter {
         let weapon = if level_is_07000008 { 0x61 } else { 0x71 }; // [M :86-89]
         self.gun_counters[0] = 0; // [M :93]
         if gun_b_present {
-            self.gun_counters[1] = 2; // [M :94-95]
+            self.gun_counters[1] = 2; // [M :94]
+            self.gun_b_hidden = false; // [M :95 `obj+0xf0 &= ~0x10`]
         }
         Some((muzzle, dir, weapon))
     }
@@ -1029,6 +1087,8 @@ mod tests {
             landed: false,
             body_obj: Some(0x1234),
             gun_counters: [0; 2],
+            gun_b_hidden: false,
+            gun_aim: None,
             attack_acc: 0.0,
             part_hits: Vec::new(),
             slot3_pos: None,
@@ -1323,6 +1383,71 @@ mod tests {
         }
         let shot = c.fire_gun_tick(true, gun, 2.0, player, false);
         assert!(shot.is_some(), "call 6 fires [M :65]");
+    }
+
+    // [M 0x17dbb8:104-113, 0x17d828:94-95] gun B shows for the shot tick and the next one only:
+    // the shot clears the hide bit and primes 2; the next head counts 2 → 1 (shown), the one
+    // after counts 1 → 0 (hidden), and a 0 counter keeps it hidden. Without gun B registered the
+    // head leaves the bit alone.
+    #[test]
+    fn gun_b_shows_for_two_ticks_after_a_shot() {
+        let mut gas = crate::gas::GasPool::default();
+        let mut ch = Channels::default();
+        let mut rng = crate::drone::Rng::default();
+        let mut c = copter();
+        c.parts[6] = Some((3, 0x0200_062f));
+        let tick = |c: &mut Copter, ch: &mut Channels, gas: &mut crate::gas::GasPool, rng: &mut crate::drone::Rng| {
+            c.state = 0;
+            upd(c, &[], ch, gas, 1, false, rng);
+        };
+        tick(&mut c, &mut ch, &mut gas, &mut rng);
+        assert!(c.gun_b_hidden, "a 0 counter hides gun B [M :107-108]");
+        for _ in 0..5 { c.fire_gun_tick(true, [0.0; 3], 1.0, [0.0, 0.0, 5.0], false); }
+        assert!(c.gun_b_hidden, "no shot yet");
+        assert!(c.fire_gun_tick(true, [0.0; 3], 1.0, [0.0, 0.0, 5.0], false).is_some());
+        assert!(!c.gun_b_hidden, "the shot shows gun B [M 0x17d828:95]");
+        assert_eq!(c.gun_counters[1], 2);
+        tick(&mut c, &mut ch, &mut gas, &mut rng);
+        assert!(!c.gun_b_hidden, "the next tick counts 2 → 1 and keeps it shown");
+        assert_eq!(c.gun_counters[1], 1);
+        tick(&mut c, &mut ch, &mut gas, &mut rng);
+        assert!(c.gun_b_hidden, "the countdown from 1 hides it [M :107 `sVar11 == 1`]");
+        assert_eq!(c.gun_counters[1], 0);
+        tick(&mut c, &mut ch, &mut gas, &mut rng);
+        assert!(c.gun_b_hidden, "and 0 keeps it hidden");
+        // Sister: no gun B registered → the head never touches the bit.
+        let mut d = copter();
+        tick(&mut d, &mut ch, &mut gas, &mut rng);
+        assert!(!d.gun_b_hidden, "no rec+0x48 → no hide [M :104 `iVar7 == 0`]");
+    }
+
+    // [M 0x17d828:55-62] every FireGun call aims the barrels (target = Bond + 0.5 y), shot or not;
+    // an update clears the previous tick's aim first.
+    #[test]
+    fn fire_gun_aims_on_every_call() {
+        let mut gas = crate::gas::GasPool::default();
+        let mut ch = Channels::default();
+        let mut rng = crate::drone::Rng::default();
+        let mut c = copter();
+        assert!(c.fire_gun_tick(true, [0.0; 3], 1.0, [3.0, 4.0, 5.0], false).is_none());
+        assert_eq!(c.gun_aim, Some([3.0, 4.5, 5.0]), "aimed on a non-firing call");
+        upd(&mut c, &[], &mut ch, &mut gas, 1, false, &mut rng);
+        assert_eq!(c.gun_aim, None, "a tick without a FireGun call leaves the barrels to the script");
+    }
+
+    // [M 0x1df088] Mat_LookAt's basis: row 2 the aim, row 0 = up × row 2, row 1 = row 2 × row 0,
+    // the translation kept; a vertical aim takes CONSTANT_UP2 (1,0,0) [M 0x1c7e78:69-79].
+    #[test]
+    fn gun_look_at_builds_the_games_basis() {
+        let close = |a: [f32; 4], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-6);
+        let mut m: Mat4 = [[2.0, 0.0, 0.0, 0.0], [0.0, 2.0, 0.0, 0.0], [0.0, 0.0, 2.0, 0.0], [1.0, 2.0, 3.0, 1.0]];
+        gun_look_at(&mut m, [1.0, 2.0, 13.0]);
+        assert!(close(m[2], [0.0, 0.0, 1.0]) && close(m[0], [1.0, 0.0, 0.0]) && close(m[1], [0.0, 1.0, 0.0]), "{m:?}");
+        assert_eq!(m[3], [1.0, 2.0, 3.0, 1.0], "the eye stays");
+        gun_look_at(&mut m, [11.0, 2.0, 3.0]);
+        assert!(close(m[2], [1.0, 0.0, 0.0]) && close(m[0], [0.0, 0.0, -1.0]) && close(m[1], [0.0, 1.0, 0.0]), "{m:?}");
+        gun_look_at(&mut m, [1.0, -8.0, 3.0]);
+        assert!(close(m[2], [0.0, -1.0, 0.0]) && close(m[0], [0.0, 0.0, -1.0]) && close(m[1], [1.0, 0.0, 0.0]), "UP2 fallback: {m:?}");
     }
 
     // [M 0x17d828:86-89] the weapon id: 0x71 normally, 0x61 on 0700008.

@@ -20323,6 +20323,41 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
     /// Mirrors `switch_channels[0x5f]` into `PlayerHealth::no_pain`, the channel
     /// `Player_HandlePain` reads first [M 0x1902c8:14-16]. Run at the top of every tick and right
     /// after each script player's update (the channel's only disc writer [D 0700001b 0x06000a20]).
+    /// `Copter_FireGun`'s barrel aim [M 0x17d828:60-61]: `Mat_LookAt` on gun A and gun B toward
+    /// the tick's target, after ScriptPlayer `sp` has posed the copter's stream objects. The game
+    /// walks the newest object first and `control_add_object_to_list` 0x134698 inserts at the
+    /// head, so the SP made inside `Copter_Create` 0x17d340:68 (after the copter object, :46)
+    /// updates before the copter in every frame's walk [M 0x1336f8:54-68]: the script poses the
+    /// guns, then `Copter_Update` turns them, and the draw shows the turned pose. The port's
+    /// copter pass runs before the walk, so the aim it recorded lands here, right after the SP.
+    /// The turned matrices go to the draw only (`Scripts::draw_pose`): the sim keeps the script
+    /// pose for the gun's part sphere, so the firing origin stays the port's documented gun-A
+    /// sphere centre (the game's is gun+0xC0, which the turn does not move) and the shots fly as
+    /// before.
+    fn copter_gun_look_at(&mut self, sp: usize) {
+        let Some(placement) = self.scripts.players.get(sp).filter(|p| !p.deleted).map(|p| p.placement) else { return };
+        for c in self.copters.iter().filter(|c| c.placement == placement) {
+            // Gun B's hide bit again, for a gun object the SP made after the copter pass (the
+            // port primes the SP on its first tick; the game at level load).
+            if let Some((o, h)) = c.parts[6] {
+                let live = matches!(self.scripts.objects.list.get(o), Some(Some(crate::nis::Obj::Entity { hash, .. })) if *hash == h);
+                if c.gun_b_hidden && live { self.scripts.set_obj_hidden(o, true); }
+            }
+            let Some(target) = c.gun_aim else { continue };
+            for slot in [5usize, 6] {
+                let Some((o, h)) = c.parts[slot] else { continue };
+                if let Some(Some(crate::nis::Obj::Entity { hash, matrix, .. })) = self.scripts.objects.list.get(o) {
+                    if *hash == h {
+                        let mut m = *matrix;
+                        crate::copter::gun_look_at(&mut m, target);
+                        self.scripts.draw_pose.retain(|(x, _)| *x != o);
+                        self.scripts.draw_pose.push((o, m));
+                    }
+                }
+            }
+        }
+    }
+
     pub fn sync_pain_gate(&mut self) {
         self.health.no_pain = self.channels.on(0x5f);
     }
@@ -22367,6 +22402,8 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         // reads would collide with the `iter_mut` inside it.
         let copter_excludes: Vec<Vec<u32>> =
             self.copters.iter().map(|c| self.scripts.stream_hashes_for_placement(c.placement)).collect();
+        // The barrels' turned pose is rebuilt each tick (`copter_gun_look_at`, in the walk below).
+        self.scripts.draw_pose.clear();
         for (cidx, c) in self.copters.iter_mut().enumerate() {
             // copter-hitdata-damage: the slot-3 emitter's position (the gas branch's gate
             // `rec+0x3c != 0` + its obj+0x80) refreshes from the SP part targets each tick.
@@ -22389,6 +22426,12 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             if unhide { self.scripts.unhide_sp(c.placement); }
             if posed { self.scripts.pose_copter_sp(c.placement, c.matrix); }
             if let Some(p) = death_blast { copter_death_blasts.push(p); }
+            // Gun B's obj+0xF0 bit 0x10 → the draw's hidden object set [M 0x17dbb8:104-113,
+            // 0x17d828:94-95] (rebuilt every tick: the turret pass above clears the set).
+            if let Some((o, h)) = c.parts[6] {
+                let live = matches!(self.scripts.objects.list.get(o), Some(Some(crate::nis::Obj::Entity { hash, .. })) if *hash == h);
+                if c.gun_b_hidden && live { self.scripts.set_obj_hidden(o, true); }
+            }
             // obj+0xFE bit 0 (`landed`: the +0x74 == 100 route end [M Copter_Move 0x17d628:63-65],
             // state 5's arrival and state 6 [M Copter_Update 0x17dbb8:255-275]) is the object
             // loop's delete flag [M control_movement_object_handler 0x1336f8:77-87 →
@@ -23283,6 +23326,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                     blasts: self.explosions.iter().map(|(p, r, ..)| (*p, *r)).collect(),
                 };
                 self.scripts.update_player(index, &mut self.channels, d, frame, script_skip, sp_gate);
+                self.copter_gun_look_at(index);
                 self.sync_pain_gate(); // ch 0x5f's only disc writer is a script event [D 0x06000a20]
                 self.drain_script_requests(d);
                 continue;

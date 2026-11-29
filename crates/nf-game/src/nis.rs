@@ -2019,8 +2019,15 @@ pub struct Scripts {
     pub skip_request: bool,
     /// Single objects hidden by their owner's own obj+0xF0 bit 0x10 (not a whole SP's
     /// `Script_HideObj` cascade) — the turret's registered[0] muzzle flash
-    /// (`GT_Update` 0x180498:110-122). Indices into `objects.list`.
+    /// (`GT_Update` 0x180498:110-122) and the copter's gun B (`Copter_Update` 0x17dbb8:104-113).
+    /// Indices into `objects.list`.
     pub hidden_objs: Vec<usize>,
+    /// Draw-only world matrices for single stream objects this tick: the copter's two gun barrels
+    /// turned toward Bond by `Copter_FireGun`'s `Mat_LookAt` [M 0x17d828:60-61]
+    /// (`Drones::copter_gun_look_at`). The draw reads these in place of the object's own matrix
+    /// (`draw_matrix`); the sim keeps the script pose, so the firing math, the part spheres and
+    /// the collide set read what they read before. Rebuilt every tick by the copter pass.
+    pub draw_pose: Vec<(usize, Mat4)>,
     /// Creator-owned SCRIPTINFOs: scripts an object's own code loads with `Script_Load` and
     /// drives with `Script_Update` / `Script_IsPlaying` itself, with no ScriptPlayer around them
     /// (`Create_SpaceMissile` 0x1a9ef0:46-61, `SpaceMissile_Update` 0x1aa118 states 1-3,
@@ -2099,6 +2106,11 @@ impl Scripts {
         self.owned(h).map(|s| s.streams.iter().filter_map(|st| st.obj).collect()).unwrap_or_default()
     }
 
+    /// The matrix the draw shows for object `obj`: its `draw_pose` entry this tick, else `own`.
+    pub fn draw_matrix(&self, obj: usize, own: Mat4) -> Mat4 {
+        self.draw_pose.iter().find(|(o, _)| *o == obj).map_or(own, |(_, m)| *m)
+    }
+
     /// Sets or clears one object's own hidden bit (see `hidden_objs`).
     pub fn set_obj_hidden(&mut self, obj: usize, hidden: bool) {
         let at = self.hidden_objs.iter().position(|&o| o == obj);
@@ -2135,7 +2147,7 @@ impl Scripts {
         // all four heads within 2.8 s of the load wherever Bond was: a PS2 capture teleported into
         // the courtyard without crossing a plate shows the four heads dark (no beams, no coronas,
         // lenses at pitch 0), while the port drew two full-size coronas over the wall.
-        Scripts { lib, players, objects: Objects::default(), requests: Vec::new(), primed: false, skip_request: false, hidden_objs: Vec::new(), owned: Vec::new() }
+        Scripts { lib, players, objects: Objects::default(), requests: Vec::new(), primed: false, skip_request: false, hidden_objs: Vec::new(), draw_pose: Vec::new(), owned: Vec::new() }
     }
 
     /// `SP_GetHitDamage` 0x1dc5f8's read set: the current script's stream objects of every player
@@ -2400,8 +2412,8 @@ impl Scripts {
 
     /// The part objects' world matrices, the same resolution `copter_part_targets` walks — the
     /// missile pods' `Mat_GetDir(pod+0x90)` facing (`Copter_FireMissile` 0x17d9f0:78) and the gun
-    /// pair's `Mat_LookAt` targets (`Copter_FireGun` 0x17d828:60-62 — the game aims the barrel
-    /// objects; the port keeps no barrel objects to aim, the firing math needs only the muzzle).
+    /// pair's `Mat_LookAt` targets (`Copter_FireGun` 0x17d828:60-62 — the barrel objects are
+    /// turned after the SP poses them, `Drones::copter_gun_look_at`).
     /// An entity carries its own matrix; an anim the matrix of the stream that owns it (the same
     /// source `copter_part_targets` reads for its centre).
     pub fn copter_part_matrices(&self, placement: usize, parts: &[Option<(usize, u32)>; 9], w: &dyn World) -> [Option<Mat4>; 9] {
@@ -2470,7 +2482,7 @@ impl Scripts {
         self.objects.list.iter().enumerate().filter_map(|(i, o)| {
             if hidden.contains(&i) { return None; }
             match o {
-                Some(Obj::Entity { hash, matrix, alpha, src: (sh, st), .. }) => Some((*sh, *st, *hash, *matrix, *alpha)),
+                Some(Obj::Entity { hash, matrix, alpha, src: (sh, st), .. }) => Some((*sh, *st, *hash, self.draw_matrix(i, *matrix), *alpha)),
                 _ => None,
             }
         }).collect()
