@@ -373,6 +373,15 @@ pub struct DroneContext {
     /// The front end passes the active profile's word; 0 = the fresh-boot BSS state [L ee_start_05
     /// 0x2e1b88 all zero].
     pub bonus: u64,
+    /// seed-carry: the shared random stream as the previous load left it. `SEED_X`/`SEED_Y`
+    /// (0x30d0a0/0x30d0a4) are `.data` words of ACTION.ELF (initial 0x1f123bb5/0x159a55e5 [D
+    /// ACTION.ELF segment 0]) whose only writers are the `Rand_*` steps [M 0x1e36f0, 0x1e3738,
+    /// 0x1e3780, 0x1e3810, 0x1e38b0, 0x1dfef0, 0x1e00d0: whole-decompile grep], so the stream runs
+    /// on across every map load, restart and hand-off; only a fresh ACTION.ELF exec (boot, the
+    /// return from a driving module: `psiLaunchDriving` 0x120af0 runs BASE.ELF, which execs
+    /// ACTION.ELF again [M SLUS 0xa000e0:228-238]) starts it over. `None` = a fresh start: the
+    /// port's level-start constant (the load functions' direct path).
+    pub carry_rng: Option<nf_game::drone::Rng>,
 }
 
 impl DroneContext {
@@ -11336,7 +11345,10 @@ pub fn build(level: &Level, cels_only: bool, skeletons: &HashMap<u8, Skeleton>, 
             ai_points: &ai_points };
             // net-match-host: an online match builds from the host's seed (equal on every machine — the
             // settings blob carries it); local play keeps the pre-net constant.
-            let mut rng = nf_game::drone::Rng::new(if d.mp_seed == 0 { 0x1234_5678 } else { d.mp_seed });
+            // seed-carry: a local load continues the stream the previous load left (see
+            // `DroneContext::carry_rng`); a fresh start keeps the constant.
+            let mut rng = if d.mp_seed != 0 { nf_game::drone::Rng::new(d.mp_seed) }
+                else { d.carry_rng.clone().unwrap_or_else(|| nf_game::drone::Rng::new(0x1234_5678)) };
             // The drones' creates (and the interleaved type-0x4E light creates) draw from the shared
             // generator here; the map parse's ambient radiators went in first, inside `level_drones`.
             let mut lights = nf_game::light::LightList::default();

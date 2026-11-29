@@ -1011,6 +1011,33 @@ pub fn is_front_end_archive(archive: &str) -> bool {
     archive.len() >= 8 && u32::from_str_radix(&archive[..8], 16).is_ok_and(|c| c == menu::FRONTEND_LEVEL)
 }
 
+thread_local! {
+    /// seed-carry: the shared stream the next load on this thread continues (`with_carried_stream`).
+    static CARRY_RNG: std::cell::RefCell<Option<nf_game::drone::Rng>> = const { std::cell::RefCell::new(None) };
+}
+
+/// seed-carry: runs `f` (one of the load functions) with the shared random stream `rng` carried
+/// into the scene build, the game's rule: `SEED_X`/`SEED_Y` (0x30d0a0/0x30d0a4) have no writer
+/// outside the `Rand_*` steps, so every load, restart and hand-off continues the stream the last
+/// one left [M; see `scene::DroneContext::carry_rng`]. `None` (and every load outside this call)
+/// = a fresh start on the port's level-start constant.
+pub fn with_carried_stream<T>(rng: Option<nf_game::drone::Rng>, f: impl FnOnce() -> T) -> T {
+    let prev = CARRY_RNG.with(|c| c.replace(rng));
+    let out = f();
+    CARRY_RNG.with(|c| *c.borrow_mut() = prev);
+    out
+}
+
+/// seed-carry: the stream a load started from `scene` continues: its sim's shared generator, else
+/// the one the app last carried (a scene with no sim, e.g. the front end, passes it on). A driving
+/// module's end execs ACTION.ELF afresh (`psiLaunchDriving` 0x120af0 → BASE.ELF → ACTION.ELF
+/// [M SLUS 0xa000e0:228-238]): its `.data` seeds start over, so a load out of a drive carries
+/// nothing.
+pub fn stream_after(scene: &scene::Scene, last: Option<&nf_game::drone::Rng>, from_drive: bool) -> Option<nf_game::drone::Rng> {
+    if from_drive { return None; }
+    scene.sim.as_ref().map(|s| s.drones.rng.clone()).or_else(|| last.cloned())
+}
+
 fn load_impl(iso_path: &str, archive: &str, all: bool, save: Option<&nf_game::player::RamSave>, dev: bool, give: &[u8], mp: bool, mp_settings: Option<nf_game::mp::MpSettings>, difficulty: u32, bonus: u64) -> Result<scene::Scene> {
     load_impl_gc(iso_path, archive, all, save, dev, give, mp, mp_settings, difficulty, bonus, false)
 }
@@ -1553,6 +1580,7 @@ fn load_impl_gc(iso_path: &str, archive: &str, all: bool, save: Option<&nf_game:
         mp_body_skins: std::array::from_fn(|slot| mp_settings.as_ref().map_or(0, |st| nf_game::mp::slot_skin(st, slot))),
         // pickup-medal-gate: the `bonus[0]` word the kind-6 gate reads [M 0x199a40 → 0x18dda0:93-95].
         bonus,
+        carry_rng: CARRY_RNG.with(|c| c.borrow().clone()),
     };
     let mut scene = scene::Scene::build(&level, !all, &skeletons, sequences, Some(&drones), difficulty, mp_settings.as_ref());
     phase_mark("07 scene build (Scene::build)", t); t = std::time::Instant::now();
@@ -3556,6 +3584,8 @@ struct App {
     /// The loading screen's hint, picked ONCE per load (level, label) — `ResetMap_GenLoadScreen`
     /// 0x1d5de0 builds the screen a single time per load [M]; cleared by `start_async_load`.
     loading_hint: loading::HintPick,
+    /// seed-carry: the shared random stream the app's last load start carried (`stream_after`).
+    carried_stream: Option<nf_game::drone::Rng>,
     /// The pointer in the menu's 640×480 space (PC mouse support).
     menu_pointer: Option<(f32, f32)>,
     /// async-level-load: the level load running on a worker thread — `Some` from the frame the
@@ -4302,7 +4332,10 @@ impl App {
         // mp-drops: the game-complete byte the kit's `Upgrade_Weapon(10)` reads [M 0x1a8f30 case 10]
         // (the same single store the post-load restore below seeds `Progress::game_complete` from).
         let game_complete = self.fe.as_ref().map_or(self.profile_session.saved_progress(), |fe| fe.saved_progress()).is_some_and(|p| p.game_complete);
-        let job = async_load::Job::spawn(move || {
+        // seed-carry: the new level continues the shared random stream (`stream_after`).
+        self.carried_stream = stream_after(&self.scene, self.carried_stream.as_ref(), self.driving.is_some());
+        let stream = self.carried_stream.clone();
+        let job = async_load::Job::spawn(move || with_carried_stream(stream, || {
             if let Some(viv) = driving::driving_viv_for_level(next) {
                 // The pick rides the DRIVING handover too (PTP+0x984 ← GameState+0x28
                 // [M Boot_GetPTPData 0x1c8198:13-21]).
@@ -4318,7 +4351,7 @@ impl App {
                     .map(|sc| (sc, None))
                     .map_err(|e| e.to_string())
             }
-        });
+        }));
         self.async_load = Some(LevelLoad { job, next, ptp_return, ready: None });
     }
 
@@ -5403,7 +5436,9 @@ impl App {
                         self.entry_save = save.clone();
                         let name = level_archive_name(self.scene.sim.as_ref().map_or(0, |s| s.level));
                         eprintln!("weapon assets: {w:#04x} is not on this level — warm reload with its assets");
-                        match load_with_carry_weapons_difficulty(&self.iso, &name, self.all, save.as_ref(), &[w], self.selected_difficulty) {
+                        self.carried_stream = stream_after(&self.scene, self.carried_stream.as_ref(), false);
+                        let stream = self.carried_stream.clone();
+                        match with_carried_stream(stream, || load_with_carry_weapons_difficulty(&self.iso, &name, self.all, save.as_ref(), &[w], self.selected_difficulty)) {
                             Ok(mut scene) => {
                                 self.sound = build_sound(&mut scene);
                                 if let Some(sim) = scene.sim.as_mut() {
@@ -7394,6 +7429,7 @@ impl App {
             audio_paused: false,
             loading_art: None,
             loading_hint: Default::default(),
+            carried_stream: None,
             menu_pointer: None,
             net: None,
             net_lobby: None,
