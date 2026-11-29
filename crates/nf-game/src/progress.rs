@@ -370,6 +370,25 @@ pub fn has_gold_medal(bits: u64, hash: u32) -> bool {
     medal_set(bits, hash, 3)
 }
 
+/// The front end's unlock walk over the earned bits: the ids of every descriptor of a kind in
+/// `kinds` whose bit is set in `bits`, as a mask (bit id = descriptor bit). `Menu_UnlockMPSkins`
+/// 0x1ff2f8 (kind 1 → the `mp_characters` rows) and `Menu_UnlockMPSettings` 0x1ff698 (kind 2 →
+/// `mp_scenario`, kind 3 → `mp_stuff[0x370]`) both walk the 12 `sp_level` hashes, counters 1..4,
+/// through `PlrStarts_ProcessRewardCounter`'s get arm and switch on `info.bit` when `info.has`
+/// and `info.kind` match [M 0x1ff2f8:94-160, 0x1ff698:52-90]. Kinds 1..3 never widen (only
+/// kind 4 does [M 0x199210:44]), so the tested bit is the descriptor's own.
+pub fn reward_mask(bits: u64, kinds: &[u16]) -> u64 {
+    let mut mask = 0u64;
+    for &hash in SP_LEVEL_HASHES.iter() {
+        let Some(e) = REWARDS_TABLE.iter().find(|e| e.hash == hash) else { continue };
+        for d in &e.desc[1..5] {
+            if !kinds.contains(&d.kind) || d.kind == 4 || d.bit >= 0x3f { continue; }
+            if bits >> d.bit & 1 != 0 { mask |= 1u64 << d.bit; }
+        }
+    }
+    mask
+}
+
 /// `Menu_SetBonus` 0x1ff898's rebuild of one player's `Upgrades` row (0x2beea8 + slot·9) from
 /// that player's bonus word: `ResetUpgrade(slot)` [M :73], then for each of the 12 `sp_level`
 /// hashes (+0xC) and counters 1..4 `PlrStarts_ProcessRewardCounter(&bonus[slot], hash, counter,

@@ -123,21 +123,22 @@ pub struct MpLobby {
     pub focus: usize,
     /// The unlock-everything cheat [M the couch gates read the same flag].
     pub unlock_all: bool,
-    /// The reward mask — the Explosive-Scenery gate [M Menu_UnlockMPSettings 0x1ff698's kind-3
-    /// id-0x3e bit; the couch model keeps the same word].
+    /// The earned reward ids — kind 1 (characters), 2 (scenarios), 3 (Explosive Scenery, id 0x3e)
+    /// [M Menu_UnlockMPSkins 0x1ff2f8 + Menu_UnlockMPSettings 0x1ff698].
     pub bonus_mask: u64,
 }
 
 /// `mp_scenario`+0x10's reward column ≠ 0 and the cheat is off [M C_SBMPSCEN 0x20c600:40-42's
 /// gate over the same bytes].
-fn scenario_locked(unlock_all: bool, row: usize) -> bool {
+fn scenario_locked(unlock_all: bool, mask: u64, row: usize) -> bool {
     let (_, _, _, _, reward) = MP_SCENARIO_ROWS[row.min(MP_SCENARIO_ROWS.len() - 1)];
-    reward != 0 && !unlock_all
+    reward != 0 && !unlock_all && mask >> reward & 1 == 0
 }
 
 /// A locked character row [M C_SBMPBTCHOOSE 0x210f08:18-20 over mp_characters+0x10].
-fn character_locked(unlock_all: bool, row: usize) -> bool {
-    MP_CHARACTERS[row.min(MP_CHARACTERS.len() - 1)].3 != 0 && !unlock_all
+fn character_locked(unlock_all: bool, mask: u64, row: usize) -> bool {
+    let id = MP_CHARACTERS[row.min(MP_CHARACTERS.len() - 1)].3;
+    id != 0 && !unlock_all && mask >> id & 1 == 0
 }
 
 impl MpLobby {
@@ -209,7 +210,7 @@ impl MpLobby {
         // the tables carry the game's own label ids].
         let scen_pos = MP_SCENARIO_ROWS.iter().position(|r| r.3 == self.scenario);
         let scen_row = scen_pos.map(|p| MP_SCENARIO_ROWS[p]);
-        let scen_open = scen_pos.map_or(false, |p| !scenario_locked(self.unlock_all, p));
+        let scen_open = scen_pos.map_or(false, |p| !scenario_locked(self.unlock_all, self.bonus_mask, p));
         push(MpLobbyRowId::Scenario, 0x3d5, "Scenario",
              scen_row.map_or(0, |r| r.1),
              if scen_row.is_none() { format!("<{:#x}>", self.scenario) } else { String::new() },
@@ -336,7 +337,7 @@ impl MpLobby {
                 // [S; the couch's Quick Game is `mp_quick_start`].
                 for _ in 0..MP_SCENARIO_ROWS.len() {
                     r = (r as i32 + dir).rem_euclid(MP_SCENARIO_ROWS.len() as i32) as usize;
-                    if MP_SCENARIO_ROWS[r].3 != 0 && !scenario_locked(self.unlock_all, r) { break; }
+                    if MP_SCENARIO_ROWS[r].3 != 0 && !scenario_locked(self.unlock_all, self.bonus_mask, r) { break; }
                 }
                 self.scenario = MP_SCENARIO_ROWS[r].3;
                 true
@@ -395,7 +396,7 @@ impl MpLobby {
                 let mut r = b.character.min(28) as i32;
                 for _ in 0..MP_CHARACTERS.len() {
                     r = (r + dir).rem_euclid(MP_CHARACTERS.len() as i32);
-                    if !character_locked(self.unlock_all, r as usize) { break; }
+                    if !character_locked(self.unlock_all, self.bonus_mask, r as usize) { break; }
                 }
                 b.character = r as u32;
                 // The couch pick's record writes [M C_SBMPBTCHOOSE 0x210f08:26-43]: +0x0F team =
@@ -425,7 +426,7 @@ impl MpLobby {
                 let mut r = p.character.min(28) as i32;
                 for _ in 0..MP_CHARACTERS.len() {
                     r = (r + dir).rem_euclid(MP_CHARACTERS.len() as i32);
-                    if !character_locked(self.unlock_all, r as usize) { break; }
+                    if !character_locked(self.unlock_all, self.bonus_mask, r as usize) { break; }
                 }
                 p.character = r as u32;
                 true

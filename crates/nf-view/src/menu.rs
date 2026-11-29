@@ -1575,9 +1575,14 @@ pub const MP_BOTS_ROWS: [(u32, u32, u32); 5] = [
 ];
 /// `mp_characters` @0x2df640 (file 0x1d9540), 29 × 0x18 — the bot/human character table [L the
 /// .data dump 2026-10-15; symtab]. +0x0C == the row index == the `default_bot_stats` preset index
-/// [M Menu_UnlockMPSkins 0x1ff2f8:113-187's reward map and P_MPBOTCHOOSE's selection]. The reward
-/// column mirrors the shipped +0x10 bytes: rows 0-11 always open, 12-28 need the campaign reward
-/// id shown (UnlockMPSkins's map; the .data flags are 0 for all of them). Locked rows show
+/// [M P_MPBOTCHOOSE's selection]. The reward column mirrors the shipped +0x10 bytes: rows 0-11
+/// always open, 12-28 need the campaign reward id shown — `Menu_UnlockMPSkins` 0x1ff2f8's switch
+/// on the kind-1 reward bit, read off its jump table (0x308510, 18 arms for ids 0x26..0x37; each
+/// arm stores 1 at mp_characters+row·0x18+0x10) [M]: 0x26→26, 0x27→12, 0x28→20, 0x29→27,
+/// 0x2a→17, 0x2b→24, 0x2d→25, 0x2e→21, 0x2f→15, 0x30→22, 0x31→23, 0x32→19, 0x33→18, 0x34→16,
+/// 0x35→28, 0x36→13, 0x37→14; id 0x2c's arm stores nothing. The rows' preview textures match the
+/// RewardsTable tier textures of the same bits [D 0x2bc920 +0x30..+0x3c] (the .data flags are 0
+/// for all of them). Locked rows show
 /// 0x010000ad "This character is locked." [L every row's +0x14].
 pub const MP_CHARACTERS: [(u32, u32, u32, u32); 29] = [
     // (preview, name, desc, reward; 0 = always unlocked)
@@ -1598,16 +1603,16 @@ pub const MP_CHARACTERS: [(u32, u32, u32, u32); 29] = [
     (0x0300_0194, 0x100_01ee, 0x0100_01f0, 0x37), // Bond (space suit)
     (0x0300_0110, 0x226, 0x0100_0044, 0x2f),   // Goldfinger
     (0x0300_0118, 0x227, 0x0100_004e, 0x34),   // Renard
-    (0x0300_011a, 0x228, 0x0100_0046, 0x28),   // Scaramanga
+    (0x0300_011a, 0x228, 0x0100_0046, 0x2a),   // Scaramanga
     (0x0300_0117, 0x229, 0x0100_0047, 0x33),   // Pussy Galore
     (0x0300_010b, 0x22a, 0x0100_004c, 0x32),   // Christmas Jones
-    (0x0300_011c, 0x22b, 0x0100_01f4, 0x2d),   // Wai Lin
+    (0x0300_011c, 0x22b, 0x0100_01f4, 0x28),   // Wai Lin
     (0x0300_011d, 0x22c, 0x0100_0049, 0x2e),   // Xenia Onatopp
-    (0x0300_0113, 0x22d, 0x0100_004a, 0x31),   // May Day
-    (0x0300_010f, 0x22e, 0x0100_004b, 0x30),   // Elektra King
+    (0x0300_0113, 0x22d, 0x0100_004a, 0x30),   // May Day
+    (0x0300_010f, 0x22e, 0x0100_004b, 0x31),   // Elektra King
     (0x0300_0111, 0x22f, 0x0100_0048, 0x2b),   // Jaws
-    (0x0300_0108, 0x230, 0x0100_004d, 0x2a),   // Baron Samedi
-    (0x0300_0116, 0x231, 0x0100_0045, 0x2c),   // Oddjob
+    (0x0300_0108, 0x230, 0x0100_004d, 0x2d),   // Baron Samedi
+    (0x0300_0116, 0x231, 0x0100_0045, 0x26),   // Oddjob
     (0x0300_0114, 0x2ff, 0x0100_01f5, 0x29),   // Nick Nack
     (0x0300_0196, 0x100_01ef, 0x0100_01f1, 0x35), // Max Zorin
 ];
@@ -5126,7 +5131,9 @@ impl FrontEnd {
     /// nothing is shown.]
     pub fn reward_rows(&self, row: usize) -> [(bool, u32, u32); 4] {
         let hash = nf_game::progress::SP_LEVEL_HASHES.get(row).copied().unwrap_or(0);
-        let medal = |k: u32| self.profile.as_ref().map_or(false, |p| p.progress.has_medal(hash, k, 0));
+        // The game reads the `bonus` global [M Menu_GetLevelBonuses 0x1ffe98 → Menu_HasMedal(.., 0)],
+        // which a Play-without-saving session's awards also fill — the session layer.
+        let medal = |k: u32| self.saved_progress().map_or(false, |p| p.has_medal(hash, k, 0));
         let mut all = true;
         let mut out = [(false, 0u32, 0u32); 4];
         for (k, slot) in (1u32..=4).zip(out.iter_mut()) {
@@ -5147,7 +5154,7 @@ impl FrontEnd {
     pub fn wheel_row(&self, row: usize, table: &[(u32, u32, u32, u32)]) -> (u32, u32, u32, Option<u32>, bool) {
         let Some(&(preview, name, desc, object)) = table.get(row) else { return (0, 0, 0, None, false) };
         let unlocked = true; // every boot-state row reads +0x10 = 1 [L]; no runtime writer found [S]
-        let level = self.profile.as_ref().map_or(0, |p| p.progress.object_upgrade_level(object as u32, 0));
+        let level = self.saved_progress().map_or(0, |p| p.object_upgrade_level(object as u32, 0));
         let cap = if object == 0 && table.len() == WEAPONS_TABLE.len() { None } else if table.len() == GADGETS_TABLE.len() { gadget_suffix(object as u32).filter(|_| level != 0) } else { weapon_suffix(object as u32, level) };
         (preview, name, desc, cap, unlocked)
     }
@@ -7016,6 +7023,23 @@ the next mission is unlocked.",
                     4 => MP_HANDICAPS.len(),
                     _ => MP_CHARACTERS.len(),
                 };
+                // The character list holds only the open rows [M Menu_GetMPSkins 0x1ffc98:24-27 —
+                // a row whose mp_characters+0x10 byte is 0 is skipped unless
+                // menu_unlock_everything], so ◀ ▶ step over locked rows.
+                if self.mp_setup_state == 3 {
+                    match a {
+                        Action::Left => {
+                            if let Some(r) = (0..self.mp_setup_sel.min(n)).rev().find(|&r| !self.mp_character_locked(r)) { self.mp_setup_sel = r; return true; }
+                            return false;
+                        }
+                        Action::Right => {
+                            if let Some(r) = (self.mp_setup_sel + 1..n).find(|&r| !self.mp_character_locked(r)) { self.mp_setup_sel = r; return true; }
+                            return false;
+                        }
+                        Action::Confirm if self.mp_character_locked(self.mp_setup_sel) => return false,
+                        _ => {}
+                    }
+                }
                 match a {
                     Action::Left if self.mp_setup_sel > 0 => { self.mp_setup_sel -= 1; return true; }
                     Action::Right if self.mp_setup_sel + 1 < n => { self.mp_setup_sel += 1; return true; }
@@ -7027,7 +7051,7 @@ the next mission is unlocked.",
                             2 => {
                                 self.mp_join[0].team = self.mp_setup_sel as u32;
                                 self.mp_setup_state = 3;
-                                self.mp_setup_sel = self.mp_join[0].skin as usize;
+                                self.mp_setup_sel = self.mp_setup_char_sel(self.mp_join[0].skin as usize);
                                 return true;
                             }
                             // The character list → mpjoin+8; state 4 builds the handicap list and
@@ -7071,7 +7095,7 @@ the next mission is unlocked.",
                         match self.mp_setup_state {
                             4 => {
                                 self.mp_setup_state = 3;
-                                self.mp_setup_sel = self.mp_join[0].skin as usize;
+                                self.mp_setup_sel = self.mp_setup_char_sel(self.mp_join[0].skin as usize);
                             }
                             3 if self.mp_scenario & 0x2000_0000 != 0 => {
                                 self.mp_setup_state = 2;
@@ -7469,15 +7493,38 @@ the next mission is unlocked.",
     /// re-derives from the campaign rewards (the port carries the reward ids in the rows' last
     /// field and gates on the profile's rewards — None here means a fresh profile [S the reward
     /// tracking is the results page's job, not yet wired to MP]).
+    /// The row opens once its reward bit is in `mp_bonus_mask` (the page open's
+    /// `unlock_mp_settings` walk) [M 0x1ff698:56-75 sets mp_scenario+row·0x18+0x10 for ids
+    /// 0x38..0x3d; C_SBMPSCEN 0x20c600:40-42 tests that byte].
     pub fn mp_scenario_locked(&self, row: usize) -> bool {
         let (_, _, _, _, reward) = MP_SCENARIO_ROWS[row.min(MP_SCENARIO_ROWS.len() - 1)];
-        reward != 0 && !self.unlock_all
+        reward != 0 && !self.unlock_all && self.mp_bonus_mask >> reward & 1 == 0
     }
 
-    /// mp_characters[row]+0x10 with the same unlock [M Menu_UnlockMPSkins 0x1ff2f8:113-187].
+    /// mp_characters[row]+0x10 with the same unlock [M Menu_UnlockMPSkins 0x1ff2f8:94-160 — the
+    /// kind-1 reward bits of the OR of the four bonus words (the 0xff arm P_MPBOTCHOOSE 0x210cd8:17
+    /// passes)]. The page open recomputes it, so a pure read of the words is equivalent.
     pub fn mp_character_locked(&self, row: usize) -> bool {
-        MP_CHARACTERS[row.min(MP_CHARACTERS.len() - 1)].3 != 0 && !self.unlock_all
+        let id = MP_CHARACTERS[row.min(MP_CHARACTERS.len() - 1)].3;
+        id != 0 && !self.unlock_all && self.mp_skin_mask() >> id & 1 == 0
     }
+
+    /// The character list's selection for a stored skin: the skin's row when it is in the list,
+    /// else the list's first row [M Menu_GetMPSkins 0x1ffc98 lists only open rows; the msg-0x1e
+    /// select of a value not in the list leaves the first item].
+    pub fn mp_setup_char_sel(&self, skin: usize) -> usize {
+        if skin < MP_CHARACTERS.len() && !self.mp_character_locked(skin) { return skin; }
+        (0..MP_CHARACTERS.len()).find(|&r| !self.mp_character_locked(r)).unwrap_or(0)
+    }
+
+    /// The OR of the session's four bonus words [M 0x1ff2f8:20 / 0x1ff698:19 —
+    /// `bonus | DAT_002e1b90 | DAT_002e1b98 | DAT_002e1ba0`].
+    fn mp_bonus_words(&self) -> u64 {
+        self.saved_progress().map_or(0u64, |p| p.bonus.iter().take(4).fold(0u64, |a, &b| a | b))
+    }
+
+    /// The kind-1 (character) reward ids earned [M Menu_UnlockMPSkins 0x1ff2f8].
+    pub fn mp_skin_mask(&self) -> u64 { nf_game::progress::reward_mask(self.mp_bonus_words(), &[1]) }
 
     /// The Join page's codename list length: the two defaults then the card's rows [M
     /// Menu_PutCodenamesIntoControl 0x1f79c0:15-23 — def_codename's two rows, then the saves].
@@ -7575,9 +7622,7 @@ the next mission is unlocked.",
     /// codename in play the port has no session layer here, so the mask clears [S — the game's
     /// in-memory globals would carry a Play-without-saving session's awards].
     pub fn unlock_mp_settings(&mut self) {
-        let all = self.profile.as_ref().map_or(0u64, |p| {
-            p.progress.bonus.iter().take(4).fold(0u64, |a, &b| a | b)
-        });
+        let all = self.mp_bonus_words();
         let mut mask = 0u64;
         for hash in nf_game::progress::SP_LEVEL_HASHES {
             let Some(e) = nf_game::progress::REWARDS_TABLE.iter().find(|e| e.hash == hash) else { continue };
@@ -7830,7 +7875,7 @@ the next mission is unlocked.",
             self.mp_setup_sel = self.mp_join[0].team as usize;
         } else {
             self.mp_setup_state = 3;
-            self.mp_setup_sel = self.mp_join[0].skin as usize;
+            self.mp_setup_sel = self.mp_setup_char_sel(self.mp_join[0].skin as usize);
         }
     }
 
@@ -8292,11 +8337,13 @@ the next mission is unlocked.",
                 };
                 // mp-lobby-one-screen: the online path lands on the ONE screen with the front
                 // end's current words (the boot defaults at this point) [S §6.1].
+                self.unlock_mp_settings();
+                let reward_mask = self.mp_bonus_mask | self.mp_skin_mask();
                 self.mp_one = crate::mp_lobby::MpLobby::new_host(
                     self.mp_scenario, if self.mp_level != 0 { self.mp_level } else { 0x0700_0024 },
                     self.mp_weapon_set, self.mp_radar, self.mp_friendly_fire,
                     self.mp_frag_limit, self.mp_time_limit, self.mp_player_mods, self.mp_envmods,
-                    self.mp_bots, &codename, self.unlock_all, self.mp_bonus_mask);
+                    self.mp_bots, &codename, self.unlock_all, reward_mask);
                 self.mp_one_published = None;
                 self.mp_one_sent = None;
                 self.page = Page::MpOnlineLobby;
