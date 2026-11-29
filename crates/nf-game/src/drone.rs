@@ -20191,6 +20191,13 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         })
     }
 
+    /// Mirrors `switch_channels[0x5f]` into `PlayerHealth::no_pain`, the channel
+    /// `Player_HandlePain` reads first [M 0x1902c8:14-16]. Run at the top of every tick and right
+    /// after each script player's update (the channel's only disc writer [D 0700001b 0x06000a20]).
+    pub fn sync_pain_gate(&mut self) {
+        self.health.no_pain = self.channels.on(0x5f);
+    }
+
     pub fn tick(&mut self, d: &Data, player: &Player) {
         self.tick_with_cel_graph(d, player, None)
     }
@@ -20403,6 +20410,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
 
     // (tick_impl — the former tick_inner, with the cel-graph lent room walk; the entry points sit above.)
     fn tick_impl(&mut self, d: &Data, player: &Player, cel_graph: Option<&crate::celgraph::CelGraph>) {
+        self.sync_pain_gate();
         // The game's walk reaches the drones after the trigger that raises ch 0x35 and before the
         // script player that freezes them (07000002 #496 > #442-466 > #399 in the reverse-order
         // walk), so the removal runs ahead of this tick's script pass and its `Drone_EnableAll(0)`.
@@ -20412,11 +20420,19 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                 if let Some(c) = dr.raise.take() { self.channels.set(c as u32, 1, self.frame); }
             }
         }
+        // Every `Player_HandlePain` past its early outs set BL+0x8BC = 1.0 [M 0x1902c8:27]: the
+        // bullet, fall, drown and hurt-volume pains carry it here (the blast arms also write it).
+        if std::mem::take(&mut self.health.pane_reset) { self.pain_alpha = 1.0; }
         // options-census: the health-pane fade alpha decays while the Advanced row (0x1000_023b,
-        // PlayerSetting+0x0b) is set [M Player_Update 0x193600:414-429 — BLData+0x8bc loses
-        // 0.0020833·FRAME_RATE_MUL per tick, clamped at 0; row 0 pins it to 1.0].
+        // PlayerSetting+0x0b) is set; row 0 pins it to 1.0 [M Player_Update 0x193600:414-429].
+        // The decrement d = 0.0020833334·FRAME_RATE_MUL (1.0 in play) is taken TWICE when the
+        // first result is not negative [M disasm 0x1940a8-0x1940e0: `sub.s f0 = v − d`,
+        // `c.ole.s 0, f0` → store f0, `sub.s f0 = f0 − d`, store; else store 0.0]: the pane
+        // fades over 240 ticks, not 480 (the second result may store just under 0 for a tick).
         if self.decay_gate {
-            self.pain_alpha = (self.pain_alpha - 0.002_083_334).max(0.0);
+            let d = 0.002_083_333_4f32;
+            let f0 = self.pain_alpha - d;
+            self.pain_alpha = if 0.0 <= f0 { f0 - d } else { 0.0 };
         }
         // The breakable drone-contact arm (`Break_Update` 0x12bfd8:23-34): snapshot the drones'
         // positions; at the tick's tail every mover tests its squared step against the level's
@@ -23132,6 +23148,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                     blasts: self.explosions.iter().map(|(p, r, ..)| (*p, *r)).collect(),
                 };
                 self.scripts.update_player(index, &mut self.channels, d, frame, script_skip, sp_gate);
+                self.sync_pain_gate(); // ch 0x5f's only disc writer is a script event [D 0x06000a20]
                 self.drain_script_requests(d);
                 continue;
             }

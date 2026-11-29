@@ -386,7 +386,19 @@ pub flash_alpha: f32,
 /// melee hit (weapon 0x65 → −0.1, 0x66/99 → +0.1, gated on the record's u16 `+0x10 & 1`),
 /// `Player_Update` decays it ×0.9/tick [M disasm 0x1937a4-0x1937d8] and adds it to the move vec's
 /// Y before `obj+0x50 += move` [M disasm 0x193ccc-0x193cf0]. fix-bond-damage.
-pub hit_push: f32 }
+pub hit_push: f32,
+/// `switch_channels[0x5f]`, the no-pain gate: `Player_HandlePain` returns before anything (the
+/// difficulty math, armour, health, the 1-in-4 grunt draw, the glow, the `+0x967`/`+0x8BC`
+/// writes) while it is set [M 0x1902c8:14-16]. The only disc writer is 0700001b's Drake-defeat
+/// NIS 0x06000a20, stream 3 t300 `event 0x11 [0x5e, 0x5e, 0x5f, 1]` [D]: once Drake is down and
+/// Bond is alive, Bond cannot be hurt for the rest of the ending. Mirrored from the channel
+/// table by `Drones::sync_pain_gate`.
+pub no_pain: bool,
+/// `Player_HandlePain` writes the health-pane fade `BL+0x8BC = 1.0` on every call past its early
+/// outs [M 0x1902c8:27, store at 0x190378] — bullets, blasts, falls, drowning and hurt volumes
+/// alike. The port's fade lives in `Drones::pain_alpha`; this flag carries the write there
+/// (`Drones::tick` takes it before the fade's decay).
+pub pane_reset: bool }
 
 impl Default for PlayerHealth {
     fn default() -> Self {
@@ -399,6 +411,8 @@ impl Default for PlayerHealth {
             hit_push: 0.0,
             flash_total: 0.0,
             flash_alpha: 0.0,
+            no_pain: false,
+            pane_reset: false,
         }
     }
 }
@@ -439,7 +453,10 @@ impl PlayerHealth {
     /// game skips the roll only for pain type 7 with `CheatInfo != 0` (never in SP) — the port is
     /// single-player, so every non-early-outed pain draws.
     fn apply(&mut self, rng: &mut crate::drone::Rng, damage: f32, difficulty: u32, level: u32, armour_frac: f32) -> bool {
+        // `if (switch_channels[0x5f] != 0) return;` — the first test of the body [M 0x1902c8:14-16].
+        if self.no_pain { return false; }
         if self.health <= 0.0 || damage <= 0.0 { return false; }
+        self.pane_reset = true; // BL+0x8BC = 1.0 [M 0x1902c8:27]
         let d = damage * damage_factor(level, difficulty);
         let absorbed = (d * armour_frac).min(self.armour);
         self.armour -= absorbed;
@@ -461,6 +478,8 @@ impl PlayerHealth {
     /// `Player_CollisionHandler` 0x1949a8:120), drowning (7, `Player_MonitorAir` 0x191a70:142) and
     /// the hurt-volume types drain health alone. Returns the grunt roll (see `apply`).
     pub fn pain_generic(&mut self, rng: &mut crate::drone::Rng, damage: f32, difficulty: u32, level: u32, pain_type: u32) -> bool {
+        // The +0x967 write sits after the ch 0x5f return [M 0x1902c8:14-16, :124-129].
+        if self.no_pain { return false; }
         self.dir_bits = if pain_type == 6 { 2 } else { 0xC };
         self.apply(rng, damage, difficulty, level, if (1..=7).contains(&pain_type) { 0.0 } else { 1.0 })
     }
@@ -705,7 +724,7 @@ mod tests {
     #[test]
     fn armour_bypass_by_pain_type() {
         // 07000005 at difficulty 1: damage_factor 0.6, so 30.0 -> 18.0 effective.
-        let mut h = PlayerHealth { health: 100.0, armour: 50.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0 };
+        let mut h = PlayerHealth { health: 100.0, armour: 50.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0, no_pain: false, pane_reset: false };
         let mut rng = crate::drone::Rng::new(0);
         h.pain_generic(&mut rng, 30.0, 1, 0x0700_0005, 6); // fall damage
         assert_eq!(h.armour, 50.0, "a fall must not drain armour [M 0x1902c8:84-104]");
@@ -739,18 +758,18 @@ mod tests {
         let mut rng = crate::drone::Rng::new(0);
         // Level 0x0700_0021 keeps the statics at Normal: damage_factor 1.0 [M damage_factor's
         // `_ =>` arm] — d reaches the body exactly.
-        let mut h = PlayerHealth { health: 100.0, armour: 50.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0 };
+        let mut h = PlayerHealth { health: 100.0, armour: 50.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0, no_pain: false, pane_reset: false };
         h.pain(&mut rng, 18.5, 2, 0x0700_0021);
         assert!((h.armour - 31.5).abs() < 1e-3, "absorbed = min(18.5, 50) = 18.5, whole float [M 0x1904ec MIN.s], armour {}", h.armour);
         assert!((h.health - 100.0).abs() < 1e-4, "the remaining 0.0 reaches health [M 0x190510 MAX.s], health {}", h.health);
         // Partial armour: 3 < 18.5 empties it and the float remainder 15.5 reaches health
         // UNTRUNCATED — a truncating store would read 84.0.
-        let mut h2 = PlayerHealth { health: 100.0, armour: 3.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0 };
+        let mut h2 = PlayerHealth { health: 100.0, armour: 3.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0, no_pain: false, pane_reset: false };
         h2.pain(&mut rng, 18.5, 2, 0x0700_0021);
         assert!((h2.armour - 0.0).abs() < 1e-4, "the armour empties [M 0x1904f4 store]");
         assert!((h2.health - 84.5).abs() < 1e-3, "health = max(100 - 15.5, 0) = 84.5 [M 0x190504 sub.s / 0x190510 MAX.s], got {}", h2.health);
         // The 0-floor: a hit past death stores exactly 0 [M 0x190510 MAX.s with f0 = 0.0].
-        let mut h3 = PlayerHealth { health: 0.4, armour: 0.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0 };
+        let mut h3 = PlayerHealth { health: 0.4, armour: 0.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0, no_pain: false, pane_reset: false };
         h3.pain(&mut rng, 1.0, 2, 0x0700_0021);
         assert_eq!(h3.health, 0.0);
     }

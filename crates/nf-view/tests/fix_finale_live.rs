@@ -371,6 +371,93 @@ fn the_0700001b_drakes_defeat_ends_the_space_station() {
     }
 }
 
+/// 0700001b: the Drake-defeat NIS 0x06000a20 makes Bond unhurtable for the rest of the ending.
+/// Its stream 3 at t300 runs `event 0x11 [0x5e, 0x5e, 0x5f, 1]` [D decode]: Bond alive (ch 0x5e
+/// off) → ch 0x5f = 1, and `Player_HandlePain` returns before any damage while ch 0x5f is set
+/// [M 0x1902c8:14-16]. A lethal hit after that point must not stop the t720 mission end.
+/// Sister: before the t300 write the same hit still lands (the gate is the channel, not the NIS).
+/// Fails on the old code: the port never read ch 0x5f, the hit killed Bond, the t600/t720
+/// event-11s took their ch 0x5e arm and the mission never completed.
+#[test]
+fn the_0700001b_defeat_nis_makes_bond_unhurtable() {
+    let iso = iso();
+    let mut scene = nf_view::load(&iso, "0700001b.bin", false).expect("load 0700001b");
+    {
+        let sim = scene.sim.as_mut().unwrap();
+        assert!(free(sim, 3000), "Bond is free after the shuttle arrival");
+        sim.drones.channels.set(0x0a, 1, sim.drones.frame);
+    }
+    let drake = {
+        let mut found = None;
+        for _ in 0..600u32 {
+            scene.sim.as_mut().unwrap().step_bond(Input::default(), false, false, false);
+            let sim = scene.sim.as_ref().unwrap();
+            if let Some(i) = sim.drones.list.iter().position(|d| d.present && !d.corpse && d.skin & 0xffff == 0xba) {
+                found = Some(i);
+                break;
+            }
+        }
+        found.expect("the gate spawns Drake (spawner #187 [D])")
+    };
+    {
+        let sim = scene.sim.as_mut().unwrap();
+        let p = sim.drones.list[drake].pos;
+        grenade_at(sim, p);
+        let mut died = false;
+        for _ in 0..300u32 {
+            sim.step_bond(Input::default(), false, false, false);
+            if sim.drones.list[drake].corpse { died = true; break; }
+        }
+        assert!(died, "Drake dies");
+    }
+    // Wait for ch 0x0e (the NIS start), keeping Bond topped up against the blast and stragglers.
+    let mut started = false;
+    for _ in 0..200u32 {
+        let sim = scene.sim.as_mut().unwrap();
+        sim.drones.health.health = 100.0;
+        sim.step_bond(Input::default(), false, false, false);
+        if sim.drones.channels.on(0x0e) { started = true; break; }
+    }
+    assert!(started, "Drake's death channel 0x0e starts the defeat NIS");
+    {
+        // Sister: the gate is not up yet (t300 is still ahead) — a hit lands.
+        let sim = scene.sim.as_mut().unwrap();
+        assert!(!sim.drones.channels.on(0x5f), "ch 0x5f waits for the NIS's t300 [D]");
+        let lv = sim.level;
+        let h0 = sim.drones.health.health;
+        let (h, r) = (&mut sim.drones.health, &mut sim.drones.rng);
+        h.pain_generic(r, 10.0, 2, lv, 6);
+        assert!(sim.drones.health.health < h0, "before ch 0x5f a hit costs health");
+        sim.drones.health.health = 100.0;
+    }
+    let mut gated = false;
+    for _ in 0..400u32 {
+        let sim = scene.sim.as_mut().unwrap();
+        sim.drones.health.health = 100.0;
+        sim.step_bond(Input::default(), false, false, false);
+        if sim.drones.channels.on(0x5f) { gated = true; break; }
+    }
+    assert!(gated, "the NIS's t300 event-11 writes ch 0x5f with Bond alive [D 0x06000a20 s3]");
+    {
+        let sim = scene.sim.as_mut().unwrap();
+        assert!(sim.drones.health.no_pain, "the pain gate mirrors ch 0x5f");
+        let lv = sim.level;
+        let (h, r) = (&mut sim.drones.health, &mut sim.drones.rng);
+        h.health = 5.0;
+        let grunt = h.pain_generic(r, 500.0, 2, lv, 0);
+        assert!(!grunt, "no grunt draw past the gate [M 0x1902c8:14-16]");
+        assert_eq!(sim.drones.health.health, 5.0, "a lethal hit costs nothing under ch 0x5f [M 0x1902c8:14-16]");
+    }
+    let mut complete = false;
+    for _ in 0..1000u32 {
+        scene.sim.as_mut().unwrap().step_bond(Input::default(), false, false, false);
+        if scene.sim.as_ref().unwrap().drones.mission.status() == 6 { complete = true; break; }
+    }
+    let sim = scene.sim.as_ref().unwrap();
+    assert!(sim.drones.health.health > 0.0, "Bond is alive at the end");
+    assert!(complete, "the station mission still completes at t720 [D 0x06000a20; M 0x182c60]");
+}
+
 /// 0700004a: the lift (SP #42 "SCRIPTPLAYER_Lift", mode 1 [D]) plays 0x06000571 — the platform
 /// entity descends 150 units over 4950 ticks [D keys] — and the ride's END is the game's own
 /// chain (docs/systems/tower2-lift-ride.md §2): the script writes ch 0x40 at t1610 [D s5] (the
