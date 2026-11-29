@@ -1608,8 +1608,8 @@ pub const MP_CHARACTERS: [(u32, u32, u32, u32); 29] = [
     (0x0300_010b, 0x22a, 0x0100_004c, 0x32),   // Christmas Jones
     (0x0300_011c, 0x22b, 0x0100_01f4, 0x28),   // Wai Lin
     (0x0300_011d, 0x22c, 0x0100_0049, 0x2e),   // Xenia Onatopp
-    (0x0300_0113, 0x22d, 0x0100_004a, 0x30),   // label 0x22d
-    (0x0300_010f, 0x22e, 0x0100_004b, 0x31),   // label 0x22e
+    (0x0300_0113, 0x22d, 0x0100_004a, 0x30),   // May Day
+    (0x0300_010f, 0x22e, 0x0100_004b, 0x31),   // Elektra King
     (0x0300_0111, 0x22f, 0x0100_0048, 0x2b),   // Jaws
     (0x0300_0108, 0x230, 0x0100_004d, 0x2d),   // Baron Samedi
     (0x0300_0116, 0x231, 0x0100_0045, 0x26),   // Oddjob
@@ -7020,6 +7020,23 @@ the next mission is unlocked.",
                     4 => MP_HANDICAPS.len(),
                     _ => MP_CHARACTERS.len(),
                 };
+                // The character list holds only the open rows [M Menu_GetMPSkins 0x1ffc98:24-27 —
+                // a row whose mp_characters+0x10 byte is 0 is skipped unless
+                // menu_unlock_everything], so ◀ ▶ step over locked rows.
+                if self.mp_setup_state == 3 {
+                    match a {
+                        Action::Left => {
+                            if let Some(r) = (0..self.mp_setup_sel.min(n)).rev().find(|&r| !self.mp_character_locked(r)) { self.mp_setup_sel = r; return true; }
+                            return false;
+                        }
+                        Action::Right => {
+                            if let Some(r) = (self.mp_setup_sel + 1..n).find(|&r| !self.mp_character_locked(r)) { self.mp_setup_sel = r; return true; }
+                            return false;
+                        }
+                        Action::Confirm if self.mp_character_locked(self.mp_setup_sel) => return false,
+                        _ => {}
+                    }
+                }
                 match a {
                     Action::Left if self.mp_setup_sel > 0 => { self.mp_setup_sel -= 1; return true; }
                     Action::Right if self.mp_setup_sel + 1 < n => { self.mp_setup_sel += 1; return true; }
@@ -7031,7 +7048,7 @@ the next mission is unlocked.",
                             2 => {
                                 self.mp_join[0].team = self.mp_setup_sel as u32;
                                 self.mp_setup_state = 3;
-                                self.mp_setup_sel = self.mp_join[0].skin as usize;
+                                self.mp_setup_sel = self.mp_setup_char_sel(self.mp_join[0].skin as usize);
                                 return true;
                             }
                             // The character list → mpjoin+8; state 4 builds the handicap list and
@@ -7075,7 +7092,7 @@ the next mission is unlocked.",
                         match self.mp_setup_state {
                             4 => {
                                 self.mp_setup_state = 3;
-                                self.mp_setup_sel = self.mp_join[0].skin as usize;
+                                self.mp_setup_sel = self.mp_setup_char_sel(self.mp_join[0].skin as usize);
                             }
                             3 if self.mp_scenario & 0x2000_0000 != 0 => {
                                 self.mp_setup_state = 2;
@@ -7489,6 +7506,14 @@ the next mission is unlocked.",
         id != 0 && !self.unlock_all && self.mp_skin_mask() >> id & 1 == 0
     }
 
+    /// The character list's selection for a stored skin: the skin's row when it is in the list,
+    /// else the list's first row [M Menu_GetMPSkins 0x1ffc98 lists only open rows; the msg-0x1e
+    /// select of a value not in the list leaves the first item].
+    pub fn mp_setup_char_sel(&self, skin: usize) -> usize {
+        if skin < MP_CHARACTERS.len() && !self.mp_character_locked(skin) { return skin; }
+        (0..MP_CHARACTERS.len()).find(|&r| !self.mp_character_locked(r)).unwrap_or(0)
+    }
+
     /// The OR of the session's four bonus words [M 0x1ff2f8:20 / 0x1ff698:19 —
     /// `bonus | DAT_002e1b90 | DAT_002e1b98 | DAT_002e1ba0`].
     fn mp_bonus_words(&self) -> u64 {
@@ -7847,7 +7872,7 @@ the next mission is unlocked.",
             self.mp_setup_sel = self.mp_join[0].team as usize;
         } else {
             self.mp_setup_state = 3;
-            self.mp_setup_sel = self.mp_join[0].skin as usize;
+            self.mp_setup_sel = self.mp_setup_char_sel(self.mp_join[0].skin as usize);
         }
     }
 

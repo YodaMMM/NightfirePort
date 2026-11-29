@@ -99,3 +99,57 @@ fn the_rewards_page_reads_a_session_without_a_codename() {
     assert!(rows[0].0, "the bronze stamp shows from the session's bonus word");
     assert!(!rows[1].0, "silver is not earned");
 }
+
+/// The language bank off the disc (USATxt.dat in FILES.BIN).
+fn usa_text() -> Option<nf_formats::hud::Lang> {
+    let path = std::env::var("NF_ISO").ok()?;
+    let iso = nf_formats::iso9660::IsoImage::open(&path).ok()?;
+    let (entries, b) = nf_formats::disc::files_bin_entries(&iso).ok()?;
+    let fe = entries.iter().find(|e| e.name.eq_ignore_ascii_case("USATxt.dat"))?;
+    let bin = iso.read_bytes(b.lba as u64 * 2048 + fe.offset as u64, fe.size as u64).ok()?;
+    nf_formats::hud::Lang::parse(&bin).ok()
+}
+
+#[test]
+fn every_character_row_names_from_the_disc() {
+    let Some(lang) = usa_text() else { eprintln!("NF_ISO unset; skipped"); return };
+    for (i, r) in MP_CHARACTERS.iter().enumerate() {
+        let name = lang.bind(r.1).unwrap_or("");
+        assert!(!name.trim().is_empty(), "row {i}'s name label {:#x} binds to text", r.1);
+    }
+    // The two rows whose reward ids swapped [D USATxt 0x22d / 0x22e].
+    assert_eq!(lang.bind(MP_CHARACTERS[22].1), Some("May Day"));
+    assert_eq!(lang.bind(MP_CHARACTERS[23].1), Some("Elektra King"));
+    assert_eq!(lang.bind(MP_CHARACTERS[26].1), Some("Oddjob"));
+}
+
+fn on_character_prompt(bonus: u64, sel: usize) -> FrontEnd {
+    let mut fe = locked_fe(bonus);
+    fe.page = nf_view::menu::Page::MpSetup;
+    fe.mp_setup_state = 3;
+    fe.mp_setup_sel = sel;
+    fe
+}
+
+#[test]
+fn the_setup_character_list_holds_only_open_rows() {
+    use nf_view::menu::Action;
+    // [M Menu_GetMPSkins 0x1ffc98:24-27: a row with a 0 unlock byte is not added]
+    let mut fe = on_character_prompt(0, 11);
+    assert!(!fe.action(Action::Right), "nothing open past row 11 on a fresh profile");
+    assert_eq!(fe.mp_setup_sel, 11);
+    let mut fe = on_character_prompt(1 << 0x26, 11);
+    assert!(fe.action(Action::Right));
+    assert_eq!(fe.mp_setup_sel, 26, "the step skips the locked rows to the earned one");
+    assert!(fe.action(Action::Left));
+    assert_eq!(fe.mp_setup_sel, 11, "and back over them");
+    let mut fe = on_character_prompt(0, 20);
+    assert!(!fe.action(Action::Confirm), "a locked row cannot be picked");
+    assert_eq!(fe.mp_setup_state, 3);
+    assert_eq!(fe.mp_setup_char_sel(20), 0, "a locked stored skin re-selects the first row");
+    // The unlock-everything default keeps every row.
+    let mut fe = on_character_prompt(0, 11);
+    fe.unlock_all = true;
+    assert!(fe.action(Action::Right));
+    assert_eq!(fe.mp_setup_sel, 12);
+}

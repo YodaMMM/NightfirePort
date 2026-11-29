@@ -40,7 +40,8 @@ the new; one decodes the jump table straight off the ISO's ACTION.ELF).
 | Menu_UnlockMPSettings / C_SBMPSCEN | 0x1ff698 / 0x20c600 | menu.rs `mp_scenario_locked`, mp_lobby.rs `scenario_locked` | mask computed but never consulted; reward scenarios always locked | yes (locked mode) | yes |
 | Menu_GetLevelBonuses / C_RBDSREWARDS | 0x1ffe98 / 0x20c248 | menu.rs `reward_rows` | profile only, no session layer | yes (no codename: earned stamps missing) | yes |
 | Menu_GetObjectUpgradeLevel (Dossier wheels) | 0x2025f8 | menu.rs `wheel_row` | profile only, no session layer | yes (upgrade caption missing) | yes |
-| Menu_GetMPSkins | 0x1ffc98 | menu.rs `Page::MpSetup` state 3 | the game lists only unlocked characters (and filters by side/team, `mp_stuff[0x378/0x379]`) per controller's own bonus word; the port lists all 29 and allows a locked pick | yes (locked mode) | no, queued |
+| Menu_GetMPSkins | 0x1ffc98 | menu.rs `Page::MpSetup` state 3, `mp_setup_char_sel` | the game lists only unlocked characters; the port listed all 29 and allowed a locked pick | yes (locked mode) | yes: arrows skip locked rows, Confirm refuses one, a locked stored skin re-selects the first row |
+| Menu_GetMPSkins side/team filters | 0x1ffc98:28-55 | menu.rs `Page::MpSetup` | the game also drops rows by side in team games and by the `mp_stuff[0x378/0x379]` one-per-side bytes | not checked | no |
 | Menu_UnlockMPSkins per-controller arm | 0x1ff2f8 (param != 0xff) | menu.rs `mp_skin_mask` | port always uses the OR of all words (the 0xff arm) | marginal (single profile) | no |
 | PlrStarts_ProcessRewardCounter | 0x199210 | progress.rs `process_reward_counter` | counter 0 returns false (game reads desc[0], bit 0 kind 0) | no (no caller passes 0) | no |
 | Menu_SetLevelBonus | 0x1ffa10 | progress.rs `set_level_bonus` | matches (counters medal..1, new-reward flag, next-level flag, 0x0700001B game-complete) | - | - |
@@ -54,8 +55,14 @@ the new; one decodes the jump table straight off the ISO's ACTION.ELF).
 | Menu_SpecialCodenameCheck | 0x200238 | secret_codes.rs | not re-audited this pass | - | - |
 | C_SBNFCN, C_SBCNSELECT, C_SBCNOPTIONS, Menu_EnumSaves, MemCard_* | various | profile.rs / menu.rs | not audited this pass | - | - |
 
+4. **Setup page character list.** Per-player character pick now holds only open rows
+   [M Menu_GetMPSkins 0x1ffc98:24-27]; the unlock-everything default keeps all 29.
+
+Row names: the names on screen always came from the disc's text bank (`bind(label)`); only the
+source comments changed. USATxt binds 0x22d = May Day (row 22), 0x22e = Elektra King (row 23)
+[D]; `every_character_row_names_from_the_disc` pins every row to non-empty disc text (it passes
+on the old code too, since display was never affected).
+
 ## Unproven
 
-- The character names in the `MP_CHARACTERS` comments for rows 22/23 (labels 0x22d/0x22e) were
-  replaced by their label ids: which of the two the port's old comments had right was not checked
-  against the text bank.
+- The side/team arm of Menu_GetMPSkins is not ported (see table).
