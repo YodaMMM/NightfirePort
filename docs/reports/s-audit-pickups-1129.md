@@ -71,4 +71,4 @@ armour refusal and hard 50.0, the hidden-pickup take, the lifetime not running o
 ## Tests run
 
 - `cargo test -p nf-game --lib pickup::` 20/20 pass; with each fix neutralised the two new tests fail.
-- nf-view live: mp_pickups_visible_live 3/3, mp_pickup_take_live 2/2, local_match_bot_pickups_live 3/3, fix_pickups_ammo_live 4/4, pickups_g029_live 4/4.
+- nf-view live: mp_pickups_visible_live 3/3, mp_pickup_take_live 2/2, local_match_bot_pickups_live 3/3, fix_pickups_ammo_live 4/4, pickups_g029_live 4/4; walkreal_07000001 7 pass (1 ignored, pre-existing), walkreal_07000005 17/17, walkreal_07000008 6 pass (1 ignored, pre-existing).
