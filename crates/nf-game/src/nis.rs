@@ -1843,10 +1843,9 @@ impl Player {
         // it (dump_sp_hit_census) [D]. The chains hold the LAST pass's contacts — the game's
         // Collide pass runs after the walk [M 0x1336f8:238], so the bit lands one tick after
         // the flight (the bullet-pass head rotates `tick_bullet_hits` into `bullet_hits`).
-        // The mask == 2 special case's `Collide_FilterBullets(obj+0xD0, 0x106)` [M :31-34]
-        // reorders the chain and stamps +0xC = 1e8 on the flagged records; `SP_Hit`'s own walk
-        // visits every node either way [M :36-76, the OR is position-independent], so the
-        // trigger result is unaffected — no port analog (the port models no per-object chains).
+        // The mask == 2 special case's `Collide_FilterBullets(obj+0xD0, 0x106)` [M :30-32]
+        // unlinks the flagged records from the chain before the walk [M 0x1ece30:42-80; 0x34b7b0 is the HITDATA free list, Collide_FreeHitList 0x1ede00], so they
+        // never raise the bit: `Scripts::add_bullet_hit` drops them at record time.
         if self.countdown == 0 && !self.bullet_hits.is_empty() {
             let hit = self.bullet_filter == 0
                 || self.bullet_hits.iter().any(|&w| w == self.bullet_filter as u16);
@@ -2333,8 +2332,20 @@ impl Scripts {
     /// `SP_Hit`'s walk reads it on the NEXT walk (Collide after the walk [M 0x1336f8:238]).
     /// The weapon id is the bullet's `weapon_data+0x00` u16 — the `+0x37` filter's comparison
     /// value [M 0x1dc470:64-70; docs/fields/weapon_data.md: the id equals the record index].
-    pub fn add_bullet_hit(&mut self, player: usize, weapon: u16) {
-        if let Some(p) = self.players.get_mut(player) { p.tick_bullet_hits.push(weapon); }
+    ///
+    /// `word` is the round's category word `weapon_data+0x10`. A player with no `+0x37` filter and
+    /// trigger mask `+0x2E == 2` runs `Collide_FilterBullets(obj+0xD0, 0x106)` before its walk
+    /// [M 0x1dc470:30-32], and the filter UNLINKS every class-5 record whose word ANDs the mask
+    /// (the 1e8-stamped nodes go back to the free list, only the rest are re-sorted into the chain
+    /// [M 0x1ece30:42-80; 0x34b7b0 is the HITDATA free list, Collide_FreeHitList 0x1ede00]), so those rounds never reach the walk's bit 2: the stunner 0x4A/0x4C
+    /// (word 0x0004), the Laser watch 0x4E/0x4F (0x0002), the Q-Claw 0x50/0x51 and the camera and
+    /// decryptor gadgets 0x54-0x58 (0x0100) [D weapon_data +0x10]. The read happens only in
+    /// `SP_Hit`, which only that mask arms, so dropping the contact here is the same result.
+    pub fn add_bullet_hit(&mut self, player: usize, weapon: u16, word: u16) {
+        if let Some(p) = self.players.get_mut(player) {
+            if p.bullet_filter == 0 && p.mask == 2 && word & 0x106 != 0 { return; }
+            p.tick_bullet_hits.push(weapon);
+        }
     }
 
     /// One bullet contact's damage on a player's stream objects this tick (`Collide_Update`
@@ -2785,6 +2796,28 @@ mod tests {
         p.bullet_hits = vec![5];
         p.update(&mut HashMap::new(), &mut Objects::default(), &mut ch, &TestWorld, 0, &mut out, false, SpStart::default());
         assert_eq!(p.state, 2, "the matching weapon's bullet raises bit 2 — state 1 plays [M SP_Update case 1]");
+    }
+
+    /// `SP_Hit` 0x1dc470:30-32 on a mask-2 player with no `+0x37` filter: the 0x106 filter
+    /// unlinks the Laser watch (word 0x0002), stunner (0x0004) and Q-Claw/gadget (0x0100) rounds
+    /// from the chain [M 0x1ece30:42-80], so they never raise bit 2; a gun round (0x0008) does.
+    /// Sisters: another mask, or a set `+0x37`, runs no filter.
+    #[test]
+    fn a_mask_2_player_drops_the_gadget_rounds_its_filter_unlinks() {
+        let mk = |mask: u16, bullet_filter: u8| Player {
+            placement: 0, scripts: [0x0600_0086, 0], modes: [1, 0], stay: false, mask, out: 0, gate: 0,
+            scale: 1.0, matrix: IDENT, cur: 0, state: 1, activated: false, countdown: 0, info: [None, None],
+            deleted: false, live_matrix: IDENT, subs: Vec::new(), hit_points: 0.0, damage: 0.0, tick_damage: 0.0,
+            hidden: false, bullet_filter, bullet_hits: Vec::new(), tick_bullet_hits: Vec::new(),
+        };
+        let mut s = Scripts::default();
+        s.players = vec![mk(2, 0), mk(3, 0), mk(2, 0x4e)];
+        for (id, word) in [(0x4e, 0x0002), (0x4a, 0x0004), (0x50, 0x0100), (0x54, 0x0100), (0x02, 0x0008)] {
+            for pi in 0..3 { s.add_bullet_hit(pi, id, word); }
+        }
+        assert_eq!(s.players[0].tick_bullet_hits, vec![0x02], "only the gun round survives the 0x106 filter [M 0x1dc470:30-32]");
+        assert_eq!(s.players[1].tick_bullet_hits.len(), 5, "mask 3 is not == 2: no filter");
+        assert_eq!(s.players[2].tick_bullet_hits.len(), 5, "a set +0x37 skips the filter [M 0x1dc470:30]");
     }
 
     /// A HELD anim stream object's hit volume is the game's BuildWorldSph sphere of the anim's own

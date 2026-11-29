@@ -304,6 +304,9 @@ pub struct Walker {
     /// length. `DroneWeap_DoBulletAccuracy` 0x179740 forces every round to hit under 3.0 u
     /// (`if (dist < 3.0) bVar2 = true` [M :113-115]), so a fight at 1-2 u takes the whole volley.
     pub keep_off: Option<f32>,
+    /// OPT-IN: the shortest gap in ticks between two trigger taps in `shoot_bounded` (default
+    /// 15). A player against a tough target taps as fast as the gun re-arms.
+    pub tap_gap: u32,
     /// OPT-IN (guard-radii-16-chasers): a fire tap with a grenade-family weapon in hand is a
     /// THROW, not a shot — the frag's 210-tick fuse then detonates beside Bond's own follow-up
     /// path (the measured 10959 self-blast death at (−5.83, −21.99, −163.14): the kill loop's
@@ -494,6 +497,7 @@ impl Walker {
             rises: Vec::new(),
             prefer_head: false,
             keep_off: None,
+            tap_gap: 15,
             no_grenade_throws: false,
             grenade_downgrade_logged: false,
             flank_hold_x: None,
@@ -1259,7 +1263,7 @@ impl Walker {
                 blocked_streak = if blocked { blocked_streak + 1 } else { 0 };
                 // Tap only when the view is ON the part (the boxes are ~0.3 wide; the fixed-period
                 // taps sprayed ammo at a drifting aim) and SOMETHING is exposed.
-                let on_target = err.abs() < 0.02 && perr.abs() < 0.028 && t.saturating_sub(last_tap) > 15;
+                let on_target = err.abs() < 0.02 && perr.abs() < 0.028 && t.saturating_sub(last_tap) > self.tap_gap;
                 let dist_now = dxz(bp, dp);
                 let backing = self.keep_off.is_some_and(|r| (!blocked && dist_now < r)
                     || sim.drones.list.iter().any(|o| o.team == 1 && o.enabled && o.present && !o.corpse && o.health > 0.0 && dxz(o.pos, bp) < r));

@@ -4189,7 +4189,7 @@ impl Drone {
         self.alert_status_set(2, frame); // `Drone_AlertStatusSet(2)` — the status byte [M 0x146538]
         let dmg = self.last_damage;
         if dmg > 0.0 {
-            let target = crate::damage::Target { damageable: self.damageable, armour: 0, mode: 0, skin: self.skin, kind: self.kind };
+            let target = crate::damage::Target { damageable: self.damageable, armour: 0, mode: self.mode, skin: self.skin, kind: self.kind };
             let r = crate::damage::hit_damage(d.tuning, target, dmg, -1, 0, false, d.difficulty, d.level);
             // `NDrone2_HitDamage` 0x145558:57-60: a team-1 hit from the player logs the accuracy
             // numerator (+0x2B4 == +0x170 in SP — the port's established fold).
@@ -4559,13 +4559,22 @@ impl Drone {
     fn do_hit_effects(&mut self, d: &Data, rng: &mut Rng, frame: u32) {
         let Some(h) = self.hit else { return };
         self.hits_taken += 1;
-        let target = crate::damage::Target { damageable: self.damageable, armour: 0, mode: 0, skin: self.skin, kind: self.kind };
+        // `NDrone2_HitDamage` 0x145558 reads the LIVE mode byte `+0xC5` at hit time: mode 0xD (the
+        // 07000004 assassin) takes a head hit as 2 x torso with no silent-kill flag [M 0x145558:63-65], not
+        // the x DroneDamage_Head every other drone takes. The armour byte `+0xBB` is always 0 (its
+        // one writer is `NDrone2_DefaultInit` 0x14b300:566, a store of 0).
+        let target = crate::damage::Target { damageable: self.damageable, armour: 0, mode: self.mode, skin: self.skin, kind: self.kind };
+        // The forced arm (p5) [M `NDrone2_DoHitEffects` 0x1458e0:96-98]: voice set `+0xD8 == 0xC`
+        // (the non-damageable allies, skins 0x500003b/0x500003c [M 0x14b300:199-205]) hit by the
+        // PLAYER (the round's owner class 3) runs the part/difficulty scaling into `+0x150`; the
+        // health still holds (`+0x14 == 0` skips the subtract [M 0x145558:153-154]).
+        let forced = self.kind == 0xc && self.hit_by_player;
         // The ninja's sword and flip states call `NDrone2_DoHitEffects` with 0.5, every other state
         // with 1.0: HIT+8 × the arg, then HitDamage's +0x14C [M 0x1458e0:113-114; 0x16cdd0:39,49,
         // 0x16cf68:39,49, 0x16d100:44,54, 0x16d298:35,45, 0x16d430:35,45].
         let hit_scale = if matches!(self.state, crate::kiko::NINJA_SWORD | crate::kiko::NINJA_SOMERSAULT | crate::kiko::NINJA_BACKFLIP
             | crate::kiko::NINJA_SIDEFLIP_LEFT | crate::kiko::NINJA_SIDEFLIP_RIGHT) { 0.5 } else { 1.0 };
-        let r = crate::damage::hit_damage(d.tuning, target, nf_formats::ps2float::mul(nf_formats::ps2float::mul(h.damage, hit_scale), self.damage_taken), h.part, h.weapon, false, d.difficulty, d.level);
+        let r = crate::damage::hit_damage(d.tuning, target, nf_formats::ps2float::mul(nf_formats::ps2float::mul(h.damage, hit_scale), self.damage_taken), h.part, h.weapon, forced, d.difficulty, d.level);
         // `NDrone2_HitDamage` 0x145558:57-60 (and the explosive arm :129-130): a hit on a team-1
         // drone from the player (+0x2B4 == the player object) logs the accuracy numerator
         // (`PlrStat_LogShotHitEnemy` 0x199840). Outboxed; the tick folds it into the tally.
@@ -16433,8 +16442,16 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             // (0700000c's hinge #139 sits 1.34 units out [D placement + the glist sphere r 0.2325];
             // 08's safe bolts ~3.1 [D]), not a 210-unit flight.
             let bullet_range = f(0x1c);
+            // The round's contact damage is its HITTEST+0x90, not the raw record word: `Bullet_update`
+            // rewrites it every flying tick with the per-id overrides (the impact rockets 0x2A/0x2C-0x2F
+            // carry 1.0, the throwables 0.0, whenever +0x08 > 0),
+            // and every victim reads that copy: `Collide_Jointy` 0x1ec180 stores HITTEST+0x90 into the
+            // guard's HITDATA+8 [M 0x1ec180, the 0x201 arm], which `Drone_BulletHit` 0x13a9f8 gates on
+            // and `NDrone2_DoHitEffects` 0x1458e0 scales. A rocket's direct hit on a guard is 1.0 plus
+            // its blast, not 100 times the part factor plus the blast [M 0x12e7b0:389-413].
+            let contact = d.weapons.bullet_contact_damage(weapon as u16);
             self.player_bullets.push(PlayerBullet {
-                pos: from, dir, speed, travelled: 0.0, range: bullet_range, damage: f(0x0c), weapon: weapon as u16, first: true, dead: false, bounces: 0,
+                pos: from, dir, speed, travelled: 0.0, range: bullet_range, damage: contact, weapon: weapon as u16, first: true, dead: false, bounces: 0,
                 homing: u32::from_le_bytes(w[0x6c..0x70].try_into().unwrap()) & 0x2_0000 != 0,
                 target: None,
                 target_copter: false,
@@ -16537,8 +16554,16 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             // (0700000c's hinge #139 sits 1.34 units out [D placement + the glist sphere r 0.2325];
             // 08's safe bolts ~3.1 [D]), not a 210-unit flight.
             let bullet_range = f(0x1c);
+            // The round's contact damage is its HITTEST+0x90, not the raw record word: `Bullet_update`
+            // rewrites it every flying tick with the per-id overrides (the impact rockets 0x2A/0x2C-0x2F
+            // carry 1.0, the throwables 0.0, whenever +0x08 > 0),
+            // and every victim reads that copy: `Collide_Jointy` 0x1ec180 stores HITTEST+0x90 into the
+            // guard's HITDATA+8 [M 0x1ec180, the 0x201 arm], which `Drone_BulletHit` 0x13a9f8 gates on
+            // and `NDrone2_DoHitEffects` 0x1458e0 scales. A rocket's direct hit on a guard is 1.0 plus
+            // its blast, not 100 times the part factor plus the blast [M 0x12e7b0:389-413].
+            let contact = d.weapons.bullet_contact_damage(weapon as u16);
             self.player_bullets.push(PlayerBullet {
-                pos: from, dir, speed, travelled: 0.0, range: bullet_range, damage: f(0x0c), weapon: weapon as u16, first: true, dead: false, bounces: 0,
+                pos: from, dir, speed, travelled: 0.0, range: bullet_range, damage: contact, weapon: weapon as u16, first: true, dead: false, bounces: 0,
                 homing: flags6c & 0x2_0000 != 0,
                 target: None,
                 target_copter: false,
@@ -17749,7 +17774,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             let sp_weapon_id = d.weapons.records.get(b.weapon as usize)
                 .map_or(0u16, |r| u16::from_le_bytes([r[0x00], r[0x01]]));
             for (pi, c, r, mesh) in &sp_bullet_targets {
-                if meets(c, *r, mesh) { self.scripts.add_bullet_hit(*pi, sp_weapon_id); }
+                if meets(c, *r, mesh) { self.scripts.add_bullet_hit(*pi, sp_weapon_id, weapon_word); }
             }
             // mp-site-damage-offline: the site takes the bullet this tick — the game's collision
             // pass appends the contact to the site SP's stream objects' `obj+0xD0` chain and the
@@ -28348,5 +28373,111 @@ mod blast_audit_tests {
             drones.spawn_blast(d, [0.5, 0.0, 0.0], 8.0, 100.0, usize::MAX, 0x34, [100.0; 3], 2, 0x0600_0052, 8.0, 0);
             assert!(drones.list[0].blast.is_some(), "another owner's blast is delivered");
         });
+    }
+}
+
+#[cfg(test)]
+mod hit_effects_mode_tests {
+    use super::tests::drone_at;
+    use super::*;
+
+    /// Runs `f` over an empty level's `Data` with the tuning's part factors (the disc's 10 / 1
+    /// head / torso, Normal 1.0 [D tuning_live]) and the given weapon records.
+    fn with_data<R>(records: Vec<[u8; nf_formats::weapon::RECORD]>, f: impl FnOnce(&Data) -> R) -> R {
+        let mut t = nf_formats::tuning::Tuning::default();
+        (t.DroneDamage_Easy, t.DroneDamage_Normal, t.DroneDamage_Hard) = (1.5, 1.0, 0.8);
+        (t.DroneDamage_Head, t.DroneDamage_Legs, t.DroneDamage_Arms, t.DroneDamage_Torso) = (10.0, 0.75, 1.0, 1.0);
+        let keep = (
+            CollisionWorld::empty(),
+            nf_formats::drone::DroneAnimData { states: Vec::new(), info: Vec::new(), tables: Vec::new() },
+            nf_formats::drone::PropertyTables { descs: Vec::new(), masks: Vec::new(), types: Vec::new() },
+            std::collections::HashMap::<u32, nf_formats::anim::Script>::new(),
+            nf_formats::weapon::WeaponData { records, ammo_cap: Vec::new(), ammo_raw: Vec::new() },
+            std::collections::HashMap::<u32, nf_formats::anim::Sequence>::new(),
+            std::collections::HashMap::<u32, nf_formats::character::Skin>::new(),
+            std::collections::HashMap::<u8, nf_formats::character::Skeleton>::new(),
+            crate::nav::Network::default(),
+            Vec::<crate::cover::CoverNode>::new(),
+            nf_formats::hitbox::CollisionBones { human: Vec::new(), astronaut: Vec::new() },
+            Vec::<crate::aivolume::AiVolume>::new(),
+            std::collections::HashMap::<u32, crate::pickup::Model>::new(),
+            Vec::<crate::aipoint::AiPoint>::new(),
+        );
+        let d = Data { tables: &keep.1, props: &keep.2, scripts: &keep.3, weapons: &keep.4, world: &keep.0, level: 0x0700_0004,
+            sequences: &keep.5, skins: &keep.6, skeletons: &keep.7, nav: &keep.8, covers: &keep.9, tuning: &t,
+            hitboxes: &keep.10, volumes: &keep.11, sfx: None, models: &keep.12, surfaces: None, voices: None,
+            difficulty: 2, ai_points: &keep.13 };
+        f(&d)
+    }
+
+    /// `NDrone2_DoHitEffects` 0x1458e0 -> `NDrone2_HitDamage` 0x145558 on one P2K round (3.5).
+    fn one_hit(mode: u8, kind: u16, damageable: bool, by_player: bool, part: i16) -> Drone {
+        with_data(Vec::new(), |d| {
+        let mut dr = drone_at([0.0; 3]);
+        dr.mode = mode;
+        dr.kind = kind;
+        dr.damageable = damageable;
+        dr.health = 100.0;
+        dr.max_health = 100.0;
+        dr.damage_taken = 1.0;
+        dr.hit_by_player = by_player;
+        dr.hit = Some(Hit { part, ray: [0.0, 0.0, 1.0], point: [0.0; 3], damage: 3.5, weapon: 2 });
+        let mut rng = Rng::new(0x5eed);
+        dr.do_hit_effects(d, &mut rng, 1000);
+        dr
+        })
+    }
+
+    /// The assassin's mode byte 0xD turns a head hit into 2 x torso, no silent-kill flag
+    /// [M 0x145558:63-65]: a P2K round (3.5) costs her 7, not the 35 a guard's head takes.
+    #[test]
+    fn a_mode_0xd_head_hit_is_twice_the_torso_not_the_head_factor() {
+        let her = one_hit(0xd, 0, true, true, 5);
+        assert_eq!(her.health, 93.0, "3.5 x (torso + torso) [M 0x145558:63-65]");
+        assert!(!her.silent_kill, "+0x3A stays clear on the mode-0xD arm [M 0x145558:64-73]");
+        let guard = one_hit(0x2, 0, true, true, 5);
+        assert_eq!(guard.health, 65.0, "a plain guard's head: 3.5 x DroneDamage_Head");
+        assert!(guard.silent_kill);
+    }
+
+    /// The forced arm [M 0x1458e0:96-98]: an ally on voice set 0xC (no health loss, `+0x14 == 0`)
+    /// hit by the player records the SCALED damage in `+0x150`; a round from anyone else
+    /// records the raw HIT+8 [M 0x145558:40-42].
+    #[test]
+    fn a_player_round_on_a_voice_0xc_ally_records_the_scaled_damage() {
+        let zoe = one_hit(0, 0xc, false, true, 5);
+        assert_eq!(zoe.health, 100.0, "no subtract with +0x14 == 0 [M 0x145558:153-154]");
+        assert_eq!(zoe.last_damage, 35.0, "the head factor lands in +0x150");
+        let other = one_hit(0, 0xc, false, false, 5);
+        assert_eq!(other.last_damage, 3.5, "not forced: the raw amount");
+    }
+
+    /// The player's rocket carries its HITTEST+0x90 contact damage, not the record's +0x0C:
+    /// `Bullet_update` forces 1.0 for ids 0x2A/0x2C-0x2F and 0.0 for the throwables whenever
+    /// +0x08 > 0 [M 0x12e7b0:389-413]; a plain gun round keeps its +0x0C.
+    #[test]
+    fn a_fired_rocket_carries_the_contact_damage_not_the_record_word() {
+        let rec = |id: u16, radius: f32, dmg: f32| {
+            let mut r = [0u8; nf_formats::weapon::RECORD];
+            r[0x00..0x02].copy_from_slice(&id.to_le_bytes());
+            r[0x02..0x04].copy_from_slice(&id.to_le_bytes());
+            r[0x08..0x0c].copy_from_slice(&radius.to_le_bytes());
+            r[0x0c..0x10].copy_from_slice(&dmg.to_le_bytes());
+            r[0x18..0x1c].copy_from_slice(&1u32.to_le_bytes());
+            r[0x1c..0x20].copy_from_slice(&50.0f32.to_le_bytes());
+            r[0x20..0x24].copy_from_slice(&1.0f32.to_le_bytes());
+            r
+        };
+        let mut records = vec![[0u8; nf_formats::weapon::RECORD]; 0x2d];
+        records[0x02] = rec(0x02, 0.0, 3.5);
+        records[0x2c] = rec(0x2c, 4.0, 100.0);
+        let sound = nf_formats::sfx::SfxHearing { id: 0, inner: 0.0, outer: 0.0, weight: 0.0, looped: true, cull: false };
+        let dmg = with_data(records, |d| {
+            let mut ds = Drones::new(Vec::new(), Rng::new(1));
+            ds.fire_player(d, [0.0; 3], [0.0, 0.0, 1.0], 0x2c, sound);
+            ds.fire_player(d, [0.0; 3], [0.0, 0.0, 1.0], 0x02, sound);
+            ds.player_bullets.iter().map(|b| b.damage).collect::<Vec<_>>()
+        });
+        assert_eq!(dmg, vec![1.0, 3.5], "the rocket's contact is 1.0 [M 0x12e7b0:399], the P2K keeps +0x0C");
     }
 }

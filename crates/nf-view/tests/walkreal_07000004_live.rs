@@ -138,10 +138,31 @@ fn walk_the_full_mission_start_to_finish_at(difficulty: u32) {
             .expect("the BodyArmourHeavy pickup");
         (uzi, armour)
     };
-    // Agent and up she is the walk's whole fight: with her accuracy byte 0 [M 0x14b300:752] a lap
-    // of the lawn under her Uzi costs the 100, so those runs answer her where the story leaves
-    // Bond, heads first, as a player would. Operative keeps the pickup lap.
-    w.prefer_head = difficulty >= 2;
+    // Agent and up she is the walk's whole fight. Her head is not the shot it is on a guard: mode
+    // 0xD takes a head hit as 2 x torso, not x DroneDamage_Head [M NDrone2_HitDamage 0x145558:63-65],
+    // and at her 1.3-6 u the torso box lands far more rounds than the 0.2 u head (measured on the
+    // 00 Agent P2K load with the same taps: torso aim 100 -> 15, head aim 100 -> 53 [L this
+    // binary's runs]).
+    // So a player puts the rounds in her body, taps as fast as the gun re-arms and keeps her off
+    // arm's length (every drone round hits inside 3.0 u [M DroneWeap_DoBulletAccuracy
+    // 0x179740:113-115]). Operative keeps the pickup lap.
+    if difficulty >= 2 {
+        w.prefer_head = false;
+        w.tap_gap = 4;
+        w.keep_off = Some(3.0);
+    }
+    // 00 Agent: Plr_DMod_Hard 1.2 on her hits and DroneDamage_Hard 0.8 on Bond's rounds, so the P2K's 48
+    // rounds take her only about half way. A player arms first: the StormUzi on the lawn (60
+    // rounds [D #7]), then the armour case (+50 [M 0x18e650:220-225]), running every leg (these
+    // two and the Uzi resupply runs) without stopping to trade with her: the walker's return fire
+    // stands still under her Uzi and loses (on the arming legs Bond died at tick 1073, on the
+    // resupply leg at 2279). The fight itself is the shoot loop, which this does not touch.
+    if difficulty >= 3 {
+        w.dmg.return_fire = false;
+        w.walk_nav_to(uzi, "the StormUzi pickup (00 Agent)", 0.4);
+        let armour = w.scene.sim.as_ref().unwrap().drones.pickups.iter().find(|p| p.kind == 3 && !p.gone).map(|p| p.start);
+        if let Some(a) = armour { w.walk_nav_to(a, "the armour pickup (00 Agent)", 0.4); }
+    }
     if difficulty < 2 {
     // On real damage the walk's return fire can kill the assassin on the way to the pickups. The
     // channel lands at the end of the fall [M 0x1637f8 case 2], the mission ends mid-leg, and the
@@ -161,15 +182,6 @@ fn walk_the_full_mission_start_to_finish_at(difficulty: u32) {
         assert!(sim.drones.health.armour > 0.0,
             "the take raised armour from 0 to 50 [M 0x18e650:220-225]; the settled assassin's bullet-type pain may chip it on the walk (48.5 measured) — the raise itself is the [M] claim");
     }
-    }
-    // 00 Agent takes the body armour first (+50 [M 0x18e650:220-225]): since the cut-scene hand-back
-    // reaches the drones on the release tick (handback-opp-info), the assassin flips AWAY and throws
-    // from 4-6 u like the game [L PCSX2 07000004 d1 trace] instead of landing beside Bond, and on
-    // 00 Agent her ranged hits (Plr_DMod_Hard 1.2) win the straight trade. A player grabs the
-    // armour case 16 u away first. Real input only.
-    if difficulty >= 3 {
-        let armour = w.scene.sim.as_ref().unwrap().drones.pickups.iter().find(|p| p.kind == 3 && !p.gone).map(|p| p.start);
-        if let Some(a) = armour { w.walk_nav_to(a, "the armour pickup (00 Agent)", 0.4); }
     }
     // The assassination: walk back to the target and kill him with the player's own fire path.
     let target_i = w.scene.sim.as_ref().unwrap().drones.list.iter()
@@ -781,8 +793,11 @@ fn every_stats_row_matches_the_game_formulas_from_the_real_finish() {
 fn the_platinum_finish_shows_platinum_on_records() {
     let iso = iso();
     let mut w = load_ready_at(&iso, 3);
-    // The platinum line is a score race (time, rounds fired, hits): a player aims for the head.
-    w.prefer_head = true;
+    // The platinum line is a score race (time, rounds fired, hits). On her the head is only 2 x
+    // torso [M NDrone2_HitDamage 0x145558:63-65] and the smaller box: a score run puts the rounds
+    // in her body (head aim: 828336, three Uzi loads; body aim: 1144296 on one resupply, every
+    // round a hit [L this test's runs]).
+    w.prefer_head = false;
     // With the game's standing bodies the target (skin 0x500001e, kind 0xb, 100 health) closes to
     // 1.3-2.0 u in the fight and his capsule shoves Bond off his aim [L capsule-join trace: the
     // first clip took him 100 → 50 only, the score 949767 short of the 1000000 line]. A player on
@@ -858,8 +873,8 @@ fn the_platinum_finish_shows_platinum_on_records() {
     let snap = fe.session_progress.clone().unwrap();
     let idx = snap.table.iter().position(|e| e.hash == base).unwrap();
     let e = snap.table[idx];
-    eprintln!("[04-platinum] committed {} vs thresholds {:?} → medal {}",
-        e.last, e.thresholds, fe.results.as_ref().unwrap().medal);
+    eprintln!("[04-platinum] committed {} vs thresholds {:?} → medal {} stats {:?}",
+        e.last, e.thresholds, fe.results.as_ref().unwrap().medal, w.scene.sim.as_ref().unwrap().drones.progress.stats());
 
     // The results page itself awards platinum [M 0x208e78:135-141 — score ≥ th[3] → name 0x2c7,
     // emblem 0x300013f]: the port's fields pair the same.
@@ -932,5 +947,8 @@ fn walk_the_full_mission_start_to_finish_real_damage_00agent() {
     // s/bond-hitboxes-2 (the rounds test Bond's 16 body boxes): Bond died at (-4.17,5.48,30.23)
     // t1113 to drone #0 at 1 u. Lever: 1000/60 [L the 4-value sweep: only 1000/60 completes;
     // 2000/30, 3000/60, 4000/90 do not].
-    walker::with_pause(1000, 60, || walker::with_real_damage(|| walk_the_full_mission_start_to_finish_at(3)));
+    // audit-bullets-1129: the 1000/60 idle is gone. It was a re-roll for the old head-shot fight;
+    // with her head at 2 x torso the walk arms first (see walk_the_full_mission_start_to_finish_at)
+    // and the idle at tick 1000 now lands mid-fight under her Uzi.
+    walker::with_real_damage(|| walk_the_full_mission_start_to_finish_at(3));
 }
