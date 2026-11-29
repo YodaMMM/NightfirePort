@@ -19,6 +19,19 @@ use nf_view::scene::Scene;
 
 fn iso() -> String { std::env::var("NF_ISO").expect("NF_ISO") }
 
+/// Skip a running scene with the game's own skip action: the use key does nothing while a
+/// script holds Bond [M Player_Update 0x193600:80-87, Player_Disable 0x195f70:16].
+fn skip_scene(sim: &mut nf_view::scene::Sim) {
+    // The opening scene can start some ticks after load: wait for 300 free ticks in a row.
+    let mut free = 0;
+    for _ in 0..3000 {
+        if sim.disabled { sim.drones.scripts.skip_request = true; free = 0; } else { free += 1; }
+        if free >= 300 { break; }
+        sim.step_bond(Default::default(), false, false, false);
+    }
+    assert!(!sim.disabled, "the scene never handed Bond back");
+}
+
 fn load(iso: &str, level: &str) -> Scene {
     nf_view::load(iso, level, false).unwrap_or_else(|e| panic!("load {level}: {e}"))
 }
@@ -197,7 +210,11 @@ fn castle_a_route_fires_the_exit_and_the_hop_runs_the_wrapped_load() {
 fn castle_b_exit_is_locked_until_the_gate_then_loads_07000003_through_the_wrap() {
     let iso_v = iso();
     let mut scene = load(&iso_v, "07000002.bin");
-    let (centre, key_gate) = {
+    // The press below faces the load-time view (walk_07000002's stand); the scene's hand-back
+    // turns Bond, so keep it.
+    let load_yaw = scene.sim.as_ref().unwrap().bond.yaw;
+    skip_scene(scene.sim.as_mut().unwrap());
+    let (centre, press_stand, key_gate) = {
         let sim = scene.sim.as_mut().unwrap();
         assert_eq!(sim.level, 0x0700_0002);
         assert_no_wrapper_target(sim, "07000002");
@@ -206,7 +223,10 @@ fn castle_b_exit_is_locked_until_the_gate_then_loads_07000003_through_the_wrap()
         assert_eq!(exit.key_gate, 0x4c, "[D #206 param 1]");
         assert_eq!(exit.gate, 0, "[D #206 param 2 — E-key only]");
         let centre = [(exit.lo[0] + exit.hi[0]) * 0.5, exit.lo[1] - 1.4, (exit.lo[2] + exit.hi[2]) * 0.5];
-        (centre, exit.key_gate)
+        // walk_07000002's stand on the same exit: the thin doorway plane's centre, nudged clear
+        // of the frame.
+        let press_stand = [(exit.lo[0] + exit.hi[0]) * 0.5 + 0.155, (exit.lo[1] + exit.hi[1]) * 0.5, (exit.lo[2] + exit.hi[2]) * 0.5 + 0.437];
+        (centre, press_stand, exit.key_gate)
     };
     // Sister: the gate off → the E press must NOT load.
     {
@@ -236,6 +256,15 @@ fn castle_b_exit_is_locked_until_the_gate_then_loads_07000003_through_the_wrap()
         // [D], reclaimed within one tick of a one-shot write.
         scene.sim.as_mut().unwrap().step_bond(Default::default(), false, false, false);
         scene.sim.as_mut().unwrap().drones.set_channel(key_gate);
+        // Bond is free here (the opening scene skipped), so the release tick moved him: stand
+        // him so the use point (head + the view, one unit) sits at the exit box's centre.
+        {
+            let sim = scene.sim.as_mut().unwrap();
+            sim.bond.pos = press_stand;
+            sim.bond.vel = [0.0; 3];
+            sim.bond.yaw = load_yaw;
+            sim.bond.pitch = 0.0;
+        }
         scene.sim.as_mut().unwrap().step_bond(Default::default(), false, false, true);
         if scene.sim.as_ref().unwrap().drones.level_exit.is_some() { fired = Some(i); break; }
     }
@@ -261,7 +290,8 @@ fn castle_b_exit_is_locked_until_the_gate_then_loads_07000003_through_the_wrap()
 fn castle_c_exit_is_locked_until_the_gate_then_loads_07000004_through_the_wrap() {
     let iso_v = iso();
     let mut scene = load(&iso_v, "07000003.bin");
-    let (centre, key_gate) = {
+    skip_scene(scene.sim.as_mut().unwrap());
+    let (centre, press_stand, key_gate) = {
         let sim = scene.sim.as_mut().unwrap();
         assert_eq!(sim.level, 0x0700_0003);
         assert_no_wrapper_target(sim, "07000003");
@@ -269,7 +299,8 @@ fn castle_c_exit_is_locked_until_the_gate_then_loads_07000004_through_the_wrap()
             .expect("Castle C's single exit loads 07000004 [D #451]").clone();
         assert_eq!(exit.key_gate, 0x52, "[D #451 param 1]");
         let centre = [(exit.lo[0] + exit.hi[0]) * 0.5, exit.lo[1] - 1.4, (exit.lo[2] + exit.hi[2]) * 0.5];
-        (centre, exit.key_gate)
+        let press_stand = [centre[0], (exit.lo[1] + exit.hi[1]) * 0.5 - 0.7, (exit.lo[2] + exit.hi[2]) * 0.5 - 1.0];
+        (centre, press_stand, exit.key_gate)
     };
     // Sister: the gate off → the E press must NOT load.
     {
@@ -293,6 +324,15 @@ fn castle_c_exit_is_locked_until_the_gate_then_loads_07000004_through_the_wrap()
         // 0x1a5ea8-0x1a5ee8 + 0x17f084-0x17f090]); the gate re-raises after the release tick.
         scene.sim.as_mut().unwrap().step_bond(Default::default(), false, false, false);
         scene.sim.as_mut().unwrap().drones.set_channel(key_gate);
+        // Bond is free here (the opening scene skipped), so the release tick moved him: stand
+        // him so the use point (head + the +z view, one unit) sits at the exit box's centre.
+        {
+            let sim = scene.sim.as_mut().unwrap();
+            sim.bond.pos = press_stand;
+            sim.bond.vel = [0.0; 3];
+            sim.bond.yaw = 0.0;
+            sim.bond.pitch = 0.0;
+        }
         scene.sim.as_mut().unwrap().step_bond(Default::default(), false, false, true);
         if scene.sim.as_ref().unwrap().drones.level_exit.is_some() { fired = Some(i); break; }
     }

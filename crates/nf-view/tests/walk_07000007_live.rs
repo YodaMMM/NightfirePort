@@ -78,7 +78,13 @@ fn the_party_starts_locked_reveals_unlocks_at_the_hall_and_exits_to_the_gondola(
         let sim = scene.sim.as_mut().unwrap();
         let c = exit.centre();
         sim.bond.pos = [c[0], c[1], c[2] - 0.5];
-        for _ in 0..30 { sim.step_bond(Input::default(), false, false, true); if sim.drones.level_exit.is_some() { break; } }
+        for k in 0..120 {
+            // A scene holds Bond and the game reads no use key [M Player_Update 0x193600:80-87]:
+            // skip it, and press E afresh every other tick.
+            if sim.disabled { sim.drones.scripts.skip_request = true; }
+            sim.step_bond(Input::default(), false, false, k % 2 == 0);
+            if sim.drones.level_exit.is_some() { break; }
+        }
     }
     let sim = scene.sim.as_ref().unwrap();
     assert_eq!(sim.drones.level_exit, Some(0x0700_0008), "E at the roof exit loads the gondola level [D #418]");
@@ -99,7 +105,13 @@ fn skipping_the_hall_keeps_the_lock_and_the_objective() {
             .expect("the LOAD_LEVEL exists").clone();
         let c = exit.centre();
         sim.bond.pos = [c[0], c[1], c[2] - 0.5];
-        for _ in 0..30 { sim.step_bond(Input::default(), false, false, true); if sim.drones.level_exit.is_some() { break; } }
+        for k in 0..120 {
+            // A scene holds Bond and the game reads no use key [M Player_Update 0x193600:80-87]:
+            // skip it, and press E afresh every other tick.
+            if sim.disabled { sim.drones.scripts.skip_request = true; }
+            sim.step_bond(Input::default(), false, false, k % 2 == 0);
+            if sim.drones.level_exit.is_some() { break; }
+        }
     }
     let sim = scene.sim.as_ref().unwrap();
     assert!(!sim.drones.channels.on(0x48), "the lock release never fires away from #412");

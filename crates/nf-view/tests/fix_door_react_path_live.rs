@@ -18,8 +18,19 @@ use nf_view::dev;
 
 fn iso() -> Option<String> { std::env::var("NF_ISO").ok() }
 
+/// Load and skip the opening scene: the use key does nothing while a script holds Bond
+/// [M Player_Update 0x193600:80-87, Player_Disable 0x195f70:16], and 07000001 opens on one.
 fn load(iso: &str, level: &str) -> nf_view::scene::Scene {
-    nf_view::load(iso, level, false).expect("load")
+    let mut scene = nf_view::load(iso, level, false).expect("load");
+    let sim = scene.sim.as_mut().unwrap();
+    sim.step_bond(Default::default(), false, false, false);
+    for _ in 0..2000 {
+        if !sim.disabled { break; }
+        sim.drones.scripts.skip_request = true;
+        sim.step_bond(Default::default(), false, false, false);
+    }
+    assert!(!sim.disabled, "the opening scene never handed Bond back");
+    scene
 }
 
 fn tick(scene: &mut nf_view::scene::Scene, n: u32) {

@@ -97,7 +97,9 @@ impl Snap {
         sim.drones.level_exit = None;
         sim.bond = self.bond.clone();
         sim.drones.health = self.health;
-        sim.drones.list = self.guards.clone();
+        // Element-wise: a drone spawned during a trial keeps its slot, so the view's body map
+        // (which indexes the live list) never points past its end.
+        for (d, g) in sim.drones.list.iter_mut().zip(&self.guards) { *d = g.clone(); }
         sim.drones.monitors.list = self.monitors.clone();
         sim.disabled = false;
         sim.drones.locks = self.locks.clone();
@@ -160,6 +162,9 @@ fn operate(sim: &mut Sim, tris: &[[V3; 3]], sph: (V3, f32), allowed: &dyn Fn(&Si
         hold(sim);
         sim.step_bond(Default::default(), false, false, false);
         if hit(sim) { *sister_fail = true; return false; }
+        // A spot that starts a scene holds Bond: the game reads no use key then [M Player_Update
+        // 0x193600:80-87], so it is no stand.
+        if sim.disabled { return false; }
         hold(sim);
         sim.step_bond(Default::default(), false, false, true);
         if len(sub(sim.bond.pos, pos)) > 0.2 { return false; }
@@ -192,6 +197,14 @@ fn census(archive: &str) -> Tally {
         .unwrap_or_else(|e| panic!("load {archive}: {e}"));
     let sim = scene.sim.as_mut().unwrap();
     for _ in 0..30 { sim.step_bond(Default::default(), false, false, false); }
+    // The use key does nothing while a script holds Bond [M Player_Update 0x193600:80-87,
+    // Player_Disable 0x195f70:16]: skip a scene still running here with the game's own skip
+    // action (a later scene is handled per stand in `operate`).
+    for _ in 0..3000 {
+        if !sim.disabled { break; }
+        sim.drones.scripts.skip_request = true;
+        sim.step_bond(Default::default(), false, false, false);
+    }
     let home = sim.bond.pos;
     let ch0 = sim.drones.channels.clone();
     let base = Snap::take(sim);

@@ -22,6 +22,19 @@ use nf_formats::iso9660::IsoImage;
 
 fn iso() -> String { std::env::var("NF_ISO").expect("NF_ISO") }
 
+/// Skip a running scene with the game's own skip action: the use key does nothing while a
+/// script holds Bond [M Player_Update 0x193600:80-87, Player_Disable 0x195f70:16].
+fn skip_scene(sim: &mut nf_view::scene::Sim) {
+    // The opening scene can start some ticks after load: wait for 300 free ticks in a row.
+    let mut free = 0;
+    for _ in 0..3000 {
+        if sim.disabled { sim.drones.scripts.skip_request = true; free = 0; } else { free += 1; }
+        if free >= 300 { break; }
+        sim.step_bond(Default::default(), false, false, false);
+    }
+    assert!(!sim.disabled, "the scene never handed Bond back");
+}
+
 /// The level's exit: E on the Load Point with the key-gate channel off is REFUSED (the "you need
 /// something" message path [M 0x1b2318:80-88]); with the channel on it loads 07000003. Sister: without
 /// the E press the level never ends.
@@ -31,6 +44,10 @@ fn the_load_point_refuses_without_the_key_channel_and_loads_07000003_with_it() {
     let mut scene = nf_view::load(&iso_v, "07000002.bin", false).expect("load 07000002");
     let sim = scene.sim.as_mut().unwrap();
     assert_eq!(sim.level, 0x0700_0002);
+    // The stand below faces the load-time view; the scene's hand-back turns Bond, so keep it.
+    let (yaw, pitch) = (sim.bond.yaw, sim.bond.pitch);
+    skip_scene(sim);
+    (sim.bond.yaw, sim.bond.pitch) = (yaw, pitch);
     let exit = sim.drones.triggers.iter().find(|t| t.kind == nf_game::triggers::kind::LOAD_LEVEL)
         .expect("the Load Point 2 (0xE8) exists");
     assert_eq!(exit.next_level, 0x0700_0003);

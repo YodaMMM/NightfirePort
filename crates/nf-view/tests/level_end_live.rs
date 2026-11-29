@@ -23,6 +23,21 @@ fn load(iso: &str, level: &str) -> nf_view::scene::Scene {
     nf_view::load(iso, level, false).expect("load")
 }
 
+/// `load`, then skip the opening scene: the use key does nothing while a script holds Bond
+/// [M Player_Update 0x193600:80-87, Player_Disable 0x195f70:16], and 07000001 opens on one.
+fn load_free(iso: &str, level: &str) -> nf_view::scene::Scene {
+    let mut scene = load(iso, level);
+    let sim = scene.sim.as_mut().unwrap();
+    sim.step_bond(Default::default(), false, false, false);
+    for _ in 0..3000 {
+        if !sim.disabled { break; }
+        sim.drones.scripts.skip_request = true;
+        sim.step_bond(Default::default(), false, false, false);
+    }
+    assert!(!sim.disabled, "the opening scene never handed Bond back");
+    scene
+}
+
 /// Tick the sim `n` times with idle input. Returns the frame after ticking.
 fn tick(scene: &mut nf_view::scene::Scene, n: u32) {
     if let Some(sim) = scene.sim.as_mut() {
@@ -122,7 +137,7 @@ fn route_a_truck_chain_loads_level_when_mux_channel_on() {
 #[test]
 fn door_e_opens_then_e_closes_on_07000001() {
     let Some(iso) = iso() else { eprintln!("NF_ISO not set — skipping"); return };
-    let mut scene = load(&iso, "07000001.bin");
+    let mut scene = load_free(&iso, "07000001.bin");
     // Find a slide door (kind 2) on the level.
     let door_idx = scene.sim.as_ref().unwrap().drones.doors.list.iter().enumerate()
         .find(|(_, d)| d.kind == 2)
@@ -202,7 +217,7 @@ fn door_e_opens_then_e_closes_on_07000001() {
 
     // Sister: a door left open without E stays open (for at least a few ticks). The same
     // opening stand as the first E (1.6 out on +x, facing −x toward the leaf).
-    let mut scene2 = load(&iso, "07000001.bin");
+    let mut scene2 = load_free(&iso, "07000001.bin");
     let door_pos2 = scene2.sim.as_ref().unwrap().drones.doors.list[door_idx].pos;
     step_at(&mut scene2, [door_pos2[0] + 1.6, door_pos2[1], door_pos2[2]], yaw, true);
     tick(&mut scene2, 120);
