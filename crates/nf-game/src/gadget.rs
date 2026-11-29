@@ -451,6 +451,15 @@ pub struct GrappleState {
     pub phase: u8,
     /// `+0x150`: the reel speed accumulator (0.05/tick up to 1.5 single-player [M 0x192860:96-104]).
     pub pull: f32,
+    /// The match is multiplayer (`MPSettings+0x180 != 0`, the word `Player_SSGrapple` reads for its
+    /// reel cap [M 0x192860:96-100]): the pull caps at 0.5 instead of 1.5.
+    pub mp: bool,
+}
+
+/// The reel's pull cap: `fVar10 = MPSettings+0x180 == 0 ? 1.5 : 0.5` [M Player_SSGrapple
+/// 0x192860:96-100] — a multiplayer reel tops out at a third of the single-player speed.
+pub fn grapple_pull_cap(mp: bool) -> f32 {
+    if mp { 0.5 } else { 1.5 }
 }
 
 /// The fire-time point selection: the nearest point whose sphere the aim ray touches within
@@ -567,8 +576,9 @@ fn ray_closest_t(a: V3, dir: V3, p: V3, max_dist: f32) -> Option<f32> {
 pub fn grapple_tick(pos: &mut V3, state: &mut GrappleState, fire: bool) -> bool {
     match state.phase {
         1 => {
-            // The reel: no fire test [M 0x192860:79-121]; the pull cap is 1.5 single-player.
-            state.pull = (state.pull + 0.05).min(1.5);
+            // The reel: no fire test [M 0x192860:79-121]; the pull cap is 1.5 single-player and
+            // 0.5 in a multiplayer match [M 0x192860:96-104].
+            state.pull = (state.pull + 0.05).min(grapple_pull_cap(state.mp));
             let d = [state.point[0] - pos[0], state.point[1] - pos[1], state.point[2] - pos[2]];
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
             if len < 2.0 {
@@ -598,7 +608,7 @@ mod grapple_tests {
         let Some(point) = pick_grapple_point(&points, [0.0, 12.0, 0.0], [1.0, 1.0, 0.0].map(|v| v / 2f32.sqrt().powi(2) * 2f32.sqrt()), 100.0, |_, _| true) else {
             panic!("the aim ray through the point's sphere picks it");
         };
-        let mut state = GrappleState { point, phase: 1, pull: 0.0 };
+        let mut state = GrappleState { point, phase: 1, pull: 0.0, mp: false };
         let mut pos = [0.0f32, 12.0, 0.0];
         let mut ticks = 0;
         // The reel runs with the fire HELD (phase 1 reads no fire input [M 0x192860:79-121]).
@@ -613,6 +623,22 @@ mod grapple_tests {
         for _ in 0..30 { assert!(!grapple_tick(&mut pos, &mut state, true), "held fire must NOT detach"); }
         // The RELEASE detaches [M 0x192860:64-66].
         assert!(grapple_tick(&mut pos, &mut state, false), "the fire release detaches");
+    }
+
+    #[test]
+    fn a_multiplayer_reel_caps_its_pull_at_half_a_unit_per_tick() {
+        // [M Player_SSGrapple 0x192860:96-104]: pull += 0.05 per reel tick, capped at 1.5 when
+        // MPSettings+0x180 == 0 and at 0.5 in a multiplayer match. A point 100 units straight up.
+        for (mp, cap) in [(false, 1.5f32), (true, 0.5f32)] {
+            let mut state = GrappleState { point: [0.0, 100.0, 0.0], phase: 1, pull: 0.0, mp };
+            let mut pos = [0.0f32, 0.0, 0.0];
+            for _ in 0..40 { grapple_tick(&mut pos, &mut state, true); }
+            assert!((state.pull - cap).abs() < 1e-5, "mp {mp}: the pull settles at {cap}, got {}", state.pull);
+            // One more tick moves Bond exactly the cap along the rope.
+            let y0 = pos[1];
+            grapple_tick(&mut pos, &mut state, true);
+            assert!((pos[1] - y0 - cap).abs() < 1e-4, "mp {mp}: a capped reel tick moves {cap}, got {}", pos[1] - y0);
+        }
     }
 
     #[test]
