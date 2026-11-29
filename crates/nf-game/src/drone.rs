@@ -4397,8 +4397,7 @@ impl Drone {
     /// drone enters state 0x42 `KnockedOut_Anim` (mode 0x1E, the bot-punch mode, would go to 0xF2 — bots are not
     /// ported). Alive with `allow`: the stagger anim 0x51 with follow-on `+0x118` and both flinch stamps; otherwise
     /// the resume state (for the common (ATTACK, false) pairs this is what turns a punched guard hostile at once).
-    /// `DroneFunc_SendHurtMessage` (the hurt broadcast, prop 0x32) and the level-7/9-A mission-fail reasons are not
-    /// modelled, matching the port's `bullet_impact`.
+    /// `DroneFunc_SendHurtMessage` (the hurt broadcast, prop 0x32) runs here and in `bullet_impact` alike.
     fn punch_impact(&mut self, d: &Data, rng: &mut Rng, frame: u32, p3: u8, allow: bool) -> bool {
         let valid = |x: u8| x != 0 && !(0x53..=0x55).contains(&x);
         // 0x145f28:23-42: the value STAMPED into +0x118 is p3 (or the current state when p3 == 0) if valid;
@@ -4468,7 +4467,9 @@ impl Drone {
     /// deviation kept for the party-guest reactions (WORKLOG fix-guest-reactions); the cel word
     /// obj+0x20 has no port model.
     fn send_hurt_scream(&mut self, d: &Data) {
-        if self.prop(d, 0x32) && !self.screamed {
+        // The three gates [M 0x145e28:10-13]: prop 0x32, the +0x4F8 & 8 once-per-life bit, and the
+        // mode byte `+0xC5 != 2`.
+        if self.prop(d, 0x32) && !self.screamed && self.mode != 2 {
             self.screamed = true;
             // The bit observers take the alarm from [M 0x145e28:14]: PCSX2 07000007, a punched guest's
             // neighbours get msg 0x1f, guests hide and guards draw. The broadcast itself moves nobody.
@@ -4546,6 +4547,13 @@ impl Drone {
         let u8_ = if p3 != 0 { p3 } else { self.state };
         let p3 = if p3 == self.state { 0 } else { p3 };
         self.do_hit_effects(d, rng, frame);
+        // `DroneFunc_SendHurtMessage` 0x145e28 — called on EVERY bullet hit, right after
+        // DoHitEffects and BEFORE the death test [M 0x1461c8:29-30], so a shot drone with prop 0x32
+        // (and a killed one) sets `+0x4FC |= 2` and broadcasts msg 0x12. The bit is what
+        // `ConsiderAlerted` 0x176250 hands to watching observers with prop 0x27 (the accept chain
+        // :119-193): a guard who sees a shot colleague, or his body, is forced into the attack. The
+        // old port called it from the punch path only, so shot victims were never alert sources.
+        self.send_hurt_scream(d);
         if self.health <= 0.0 {
             // The death selector by the mode byte +0xc5 [M NDrone2_BulletImpact 0x1461c8:40-52]:
             // 0x1e → BotDeathAnim 0xf2 (not ported — no Bot row in the port's roster), 0x1b/0x1c →
@@ -10410,11 +10418,17 @@ impl Drone {
             // Civilian (0x15d118) ENTER: stand idle; the scare radius `+0xCF8` = 10 on 07000007, else 20.
             // UPDATE: armed person within it → CivilianScared.
             (CIVILIAN, msg::ENTER) => {
+                // [M 0x15d118:19-28] the voice redirects come FIRST: voice 0xd (the party girls) →
+                // PartyGirl 0x2f, voice 0xf (the truck driver) → TruckDriverIdle 0x34, before any
+                // flag, anim or talk write. 07000007's kind-8 walker guests (voice 0xd, PartyGirlInit
+                // → CivilianMission) reach here on arrival [M 0x15d860:47-66 → SetState(0x11)], so
+                // the game hands them back to PartyGirl (AssignAIPath(4), the prop-0x47 idle cycle
+                // 0x24 + Rand(4) every 5..9 s) — the old port kept them in Civilian on one stand idle.
+                if self.voice_type == 0xd { self.set_state(PARTY_GIRL); return true; }
+                if self.voice_type == 0xf { self.set_state(TRUCK_DRIVER_IDLE); return true; }
                 self.vision_on = true;
                 self.scared_radius = if d.level == 0x0700_0007 { 10.0 } else { 20.0 };
-                if !matches!(self.voice_type, 0xd | 0xf) {
-                    self.bond_talk_count = 0xff; self.bond_talk_cooldown = 0; // [M 0x15d118:35-44]
-                }
+                self.bond_talk_count = 0xff; self.bond_talk_cooldown = 0; // [M 0x15d118:35-44]
                 self.set_stand_idle(d, rng, frame, true);
                 true
             }
@@ -27608,6 +27622,122 @@ mod abseil_tests {
         assert_eq!(dr3.team, 3, "the unarmed sight never flips the team (the drawn-weapon gate) [M 0x17a4b8]");
         assert_ne!(dr3.state, state::ATTACK, "the unarmed sight never attacks");
         assert!(!dr3.scare_shouted, "the unarmed sight never reaches the shout arm [M 0x15d860:69]");
+    }
+
+    /// civ-senses-1129: `NDrone2_DSTATE_Civilian` 0x15d118 case 1 redirects by voice BEFORE any
+    /// flag or anim write: voice 0xd → PartyGirl 0x2f, voice 0xf → TruckDriverIdle 0x34 [M
+    /// 0x15d118:19-28]. 07000007's kind-8 walker guests (voice 0xd) reach Civilian on arrival [M
+    /// 0x15d860:47-66], so the game returns them to PartyGirl; the old port kept them in Civilian.
+    #[test]
+    fn civilian_enter_hands_party_girls_and_the_driver_back_by_voice() {
+        const LEVEL: u32 = 0x0700_0007;
+        let keep = (
+            CollisionWorld::empty(),
+            nf_formats::drone::DroneAnimData { states: Vec::new(), info: Vec::new(), tables: Vec::new() },
+            nf_formats::drone::PropertyTables { descs: vec![[0u8, 0u8]; 0x40], masks: vec![1u32], types: Vec::new() },
+            std::collections::HashMap::<u32, nf_formats::anim::Script>::new(),
+            nf_formats::weapon::WeaponData { records: Vec::new(), ammo_cap: Vec::new(), ammo_raw: Vec::new() },
+            nf_formats::tuning::Tuning::default(),
+            std::collections::HashMap::<u32, nf_formats::anim::Sequence>::new(),
+            std::collections::HashMap::<u32, nf_formats::character::Skin>::new(),
+            std::collections::HashMap::<u8, nf_formats::character::Skeleton>::new(),
+            crate::nav::Network::default(),
+            Vec::<crate::cover::CoverNode>::new(),
+            nf_formats::hitbox::CollisionBones { human: Vec::new(), astronaut: Vec::new() },
+            Vec::<crate::aivolume::AiVolume>::new(),
+            std::collections::HashMap::<u32, crate::pickup::Model>::new(),
+            Vec::<crate::aipoint::AiPoint>::new(),
+        );
+        let d = Data { tables: &keep.1, props: &keep.2, scripts: &keep.3, weapons: &keep.4, world: &keep.0, level: LEVEL,
+            sequences: &keep.6, skins: &keep.7, skeletons: &keep.8, nav: &keep.9, covers: &keep.10, tuning: &keep.5,
+            hitboxes: &keep.11, volumes: &keep.12, sfx: None, models: &keep.13, surfaces: None, voices: None,
+            difficulty: 2, ai_points: &keep.14 };
+        let mut rng = Rng::new(0x5eed);
+        let mut girl = drone_at([10.0, 0.0, 10.0]);
+        girl.voice_type = 0xd;
+        girl.team = 3;
+        girl.state = state::CIVILIAN_HIDING;
+        girl.set_state(state::CIVILIAN);
+        girl.send(&d, &mut rng, 100, msg::UPDATE);
+        assert!(girl.log.iter().any(|&(_, n)| n == state::PARTY_GIRL),
+            "voice 0xd: Civilian ENTER → SetState(0x2f PartyGirl) [M 0x15d118:20-22]; log {:?}", girl.log);
+        assert_eq!(girl.state, state::PARTY_GIRL, "no kind-4 route here: PartyGirl's ENTER stays [M 0x160140:24-32]");
+        let mut driver = drone_at([10.0, 0.0, 10.0]);
+        driver.voice_type = 0xf;
+        driver.team = 3;
+        driver.state = state::CIVILIAN_HIDING;
+        driver.set_state(state::CIVILIAN);
+        driver.send(&d, &mut rng, 100, msg::UPDATE);
+        assert!(driver.log.iter().any(|&(_, n)| n == state::TRUCK_DRIVER_IDLE),
+            "voice 0xf: Civilian ENTER → SetState(0x34 TruckDriverIdle) [M 0x15d118:23-24,26-27]; log {:?}", driver.log);
+        let mut guest = drone_at([10.0, 0.0, 10.0]);
+        guest.voice_type = 0xe;
+        guest.team = 3;
+        guest.state = state::CIVILIAN_HIDING;
+        guest.set_state(state::CIVILIAN);
+        guest.send(&d, &mut rng, 100, msg::UPDATE);
+        assert_eq!(guest.state, state::CIVILIAN, "every other voice stays a Civilian [M 0x15d118:25-34]");
+        assert_eq!(guest.bond_talk_count, 0xff, "+0xCD8 = 0xff on the stay arm [M 0x15d118:32]");
+    }
+
+    /// civ-senses-1129: `NDrone2_BulletImpact` 0x1461c8 calls `DroneFunc_SendHurtMessage` 0x145e28 on
+    /// every hit, after DoHitEffects and before the death test [M 0x1461c8:29-30]: prop 0x32, the
+    /// +0x4F8 & 8 once bit and mode `+0xC5 != 2` [M 0x145e28:10-13] → `+0x4FC |= 2` [M :14] and the
+    /// msg-0x12 broadcast [M :34-56], once per life [M :57]. The old port ran it from the punch only.
+    #[test]
+    fn a_shot_drone_with_the_scream_property_becomes_an_alert_source() {
+        const LEVEL: u32 = 0x0700_0007;
+        let keep = (
+            CollisionWorld::empty(),
+            nf_formats::drone::DroneAnimData { states: Vec::new(), info: Vec::new(), tables: Vec::new() },
+            nf_formats::drone::PropertyTables { descs: vec![[0u8, 0u8]; 0x40], masks: vec![1u32], types: Vec::new() },
+            std::collections::HashMap::<u32, nf_formats::anim::Script>::new(),
+            nf_formats::weapon::WeaponData { records: Vec::new(), ammo_cap: Vec::new(), ammo_raw: Vec::new() },
+            nf_formats::tuning::Tuning::default(),
+            std::collections::HashMap::<u32, nf_formats::anim::Sequence>::new(),
+            std::collections::HashMap::<u32, nf_formats::character::Skin>::new(),
+            std::collections::HashMap::<u8, nf_formats::character::Skeleton>::new(),
+            crate::nav::Network::default(),
+            Vec::<crate::cover::CoverNode>::new(),
+            nf_formats::hitbox::CollisionBones { human: Vec::new(), astronaut: Vec::new() },
+            Vec::<crate::aivolume::AiVolume>::new(),
+            std::collections::HashMap::<u32, crate::pickup::Model>::new(),
+            Vec::<crate::aipoint::AiPoint>::new(),
+        );
+        let d = Data { tables: &keep.1, props: &keep.2, scripts: &keep.3, weapons: &keep.4, world: &keep.0, level: LEVEL,
+            sequences: &keep.6, skins: &keep.7, skeletons: &keep.8, nav: &keep.9, covers: &keep.10, tuning: &keep.5,
+            hitboxes: &keep.11, volumes: &keep.12, sfx: None, models: &keep.13, surfaces: None, voices: None,
+            difficulty: 2, ai_points: &keep.14 };
+        let mut rng = Rng::new(0x5eed);
+        let mut dr = drone_at([10.0, 0.0, 10.0]);
+        dr.state = state::CIVILIAN;
+        d.props.set(0x32, &mut dr.props, 1);
+        dr.bullet_impact(&d, &mut rng, 100, state::CIVILIAN_SCARED, false);
+        assert!(dr.alert_bits & 2 != 0, "+0x4FC |= 2 on the shot [M 0x145e28:14]");
+        assert!(dr.screamed, "+0x4F8 |= 8 — the once-per-life bit [M 0x145e28:57]");
+        assert!(matches!(dr.pending_shout, Some((msg::SCREAM, _))), "the msg-0x12 broadcast [M 0x145e28:34-56]");
+        dr.pending_shout = None;
+        dr.bullet_impact(&d, &mut rng, 101, 0, false);
+        assert!(dr.pending_shout.is_none(), "a second hit does not re-broadcast [M 0x145e28:11]");
+        // The killing shot screams too: SendHurtMessage runs before the health test [M 0x1461c8:30-31].
+        let mut dead = drone_at([10.0, 0.0, 10.0]);
+        dead.state = state::IDLE;
+        dead.health = 0.0;
+        d.props.set(0x32, &mut dead.props, 1);
+        dead.bullet_impact(&d, &mut rng, 100, 0, false);
+        assert!(dead.alert_bits & 2 != 0, "the kill also sets the bit [M 0x1461c8:30]");
+        // Mode 2 never screams [M 0x145e28:12].
+        let mut m2 = drone_at([10.0, 0.0, 10.0]);
+        m2.state = state::IDLE;
+        m2.mode = 2;
+        d.props.set(0x32, &mut m2.props, 1);
+        m2.bullet_impact(&d, &mut rng, 100, 0, false);
+        assert_eq!(m2.alert_bits & 2, 0, "+0xC5 == 2 is exempt [M 0x145e28:12]");
+        // No prop 0x32, no scream.
+        let mut quiet = drone_at([10.0, 0.0, 10.0]);
+        quiet.state = state::IDLE;
+        quiet.bullet_impact(&d, &mut rng, 100, 0, false);
+        assert_eq!(quiet.alert_bits & 2, 0, "prop 0x32 gates the call [M 0x145e28:10]");
     }
 
     /// level-audit-hostages-1129: HostageKiller case 0x1f → `DroneFunc_DoForcedAttack` 0x148c60 [M
