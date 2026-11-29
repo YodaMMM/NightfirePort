@@ -549,6 +549,16 @@ pub mod msg {
     /// msg 8) reach hostages through the impact handlers instead — so the arm waits like the game's
     /// dispatch.
     pub const DIE: u8 = 0x0b;
+    /// Game message 10, the hostage killer's execution clock. Two senders, both self-sends with no
+    /// state filter (`Drone_SM_SendMsgSelf(10, 0, delay, 0)` [M 0x175a38: param_4 = 0 → the
+    /// RouteMsgDCV state filter is open, 0x171df8:58-66]), so the message reaches whatever state
+    /// the killer is in when it falls due: the first sighting of a mode-4 drone
+    /// (`DroneVision_HaveOpponentSight` 0x175ef0:88-90, delay `FRAME_RATE_INT << 3` = 8 s) and
+    /// HostageKillerAttack's ENTER (0x15c940:28, delay FRAME_RATE_INT = 1 s). Readers: HostageKiller
+    /// case 10, HostageKillerAttack case 10 (the execution anim 0x58), `NDrone2_DSTATE_Global`
+    /// case 10 (mode 4, AI-active, alive → HostageKillerAttack 9 [M 0x15b830:50-57]); the stun,
+    /// knock-out, death and fade states swallow it (`case 10: return 1`).
+    pub const EXECUTE: u8 = 0x0a;
 }
 
 /// Anim states (`DroneAnimStates` index).
@@ -2085,6 +2095,10 @@ pub struct Drone {
     /// the hostage's `+0x4D0` live through hostage obj+0xE0 → its drone struct [M 0x144340:47-56]):
     /// 0 no line, 1 busy (a pending `talks` entry or a playing voice), 2 a finished voice.
     pub hostage_voice: u8,
+    /// The linked hostage's health > 0 (`+0x2B0 → obj+0xE0 → +0xAC`), the tick-head snapshot the
+    /// killer's msg-10 arms read [M 0x15c728 case 10, 0x15c940:25-26] (the handler cannot reach
+    /// the other drone; refreshed in `Drones::tick` beside `hostage_voice`).
+    pub hostage_alive: bool,
     /// The monitor's step-2 clear request — the game clears the hostage's finished `+0x4D0` in
     /// place [M 0x144340:53]; the walk's borrow can't reach the hostage, so the monitor flags it
     /// and the post-walk pass in `Drones::tick` takes and applies it before the speech pass (a
@@ -2421,7 +2435,7 @@ impl Drone {
             head_yaw: 0.0, head_pitch: 0.0, tracking: false, track_recheck: 0, aim_pitch: 0.0,
             captain: false, snap: 0.0, event_20: false, event_21: false, holstered: false, anim_sounds: Vec::new(), voice_type: voice_type(skin), female: matches!(skin & 0xffff, 0x0e | 0x0f | 0x10 | 0x11 | 0x52 | 0x15 | 0x20 | 0x22..=0x24 | 0x17 | 0x18 | 0x2b | 0x2d | 0x34 | 0x3b | 0x3c | 0x5e), voice: None, voice_finished: true, talks: Vec::new(), patrol_cooldown: 0,
             facial_talk: None, facial_talk_start: 0, facial_talk_fired: 0, facial_talk_pending: None, facial_played: Vec::new(), talk_line: None, talk_track: false, talk_track_until: 0, facial_last_stamp: None,
-            talk_step: 0, hostage_voice: 0, hostage_voice_clear: false,
+            talk_step: 0, hostage_voice: 0, hostage_voice_clear: false, hostage_alive: false,
             // obj+0xFE bit 0 (delete-me; docs/fields/obj-tag.md:44) — see the field.
             delete_me: false,
             talk_script: 0, talk_cooldown: 0,
@@ -8718,7 +8732,9 @@ impl Drone {
             // The game's MP / level-07 party gate is checked at the sender (`Drones::tick`'s ConsiderAlerted loop
             // [M 0x148c60:13-15]); msg 0x1f has no other sender. A gate failure returns 0 → the base state's default —
             // nothing (the assisting guard's own msg 0x1f is swallowed like the game's).
-            (PLAY_SCRIPT | IDLE | ALERT | PATROL, msg::FORCED_ATTACK) => { // PlayScript too [L PCSX2 07000012: DoForcedAttack from 0x15be64]
+            // HostageKiller 0x15c728 case 0x1f is the same `DroneFunc_DoForcedAttack` call [M :90-92]: a
+            // neighbour's alarm pulls the captor into combat (the old port dropped the message in GLOBAL).
+            (PLAY_SCRIPT | IDLE | ALERT | PATROL | HOSTAGE_KILLER, msg::FORCED_ATTACK) => { // PlayScript too [L PCSX2 07000012: DoForcedAttack from 0x15be64]
                 if self.alerted_by_drone && !self.first_attack_done {
                     self.alerted_by_drone = false;
                     self.alert_pending |= 0x2000_0000;
@@ -10533,12 +10549,55 @@ impl Drone {
             // anim 9; without one, combat 0x56. Timer 10 [M :86-96]: the execute anim 0x58.
             (HOSTAGE_KILLER_ATTACK, msg::ENTER) => {
                 self.vision_on = true;
-                if self.hostage_target.is_some() { self.timer_c = Some(frame + 60); }
-                else { self.set_state(ATTACK); return true; }
-                self.call_anim(d, 9, 0, 0);
+                self.alert_status_set(1, frame); // [M 0x15c940:23]
+                // A linked hostage with health > 0 [M :25-26]: `SetupHostageExecute` (the facing
+                // writes, unported), the 1 s execution clock — `SendMsgSelf(10, 0, FRAME_RATE_INT,
+                // 0)` [M :28], a queued self-message, not timer C — and the aim anim 9 [M :29].
+                if self.hostage_target.is_some() && self.hostage_alive {
+                    self.msg_out.push((self.index, msg::EXECUTE, crate::sky::FRAME_RATE as u32));
+                    self.call_anim(d, 9, 0, 0);
+                    return true;
+                }
+                // No live hostage: the hold bit `+0x4F8 & 0x10` clears unless a special-death
+                // script is set (`+0xBD4`), then Attack 0x56 [M :35-50; the `SM+4 == 1` arm reads
+                // the CURRENT state, already 9 at ENTER — RouteMsgDCV 0x171df8:178].
+                if self.special_death == 0 { self.stationary = false; }
+                self.set_state(ATTACK);
                 true
             }
-            (HOSTAGE_KILLER_ATTACK, msg::UPDATE) => { if self.seen { self.set_state(ATTACK); } true }
+            // Case 3 is `NDrone2_SeenAndAttacking` 0x145150 ONLY [M 0x15c940:53-55] — the combat-music
+            // tally, no state change: the killer holds his aim on the hostage through the 1 s clock
+            // even with Bond in sight. (The old `seen → Attack` arm left the state on the first
+            // UPDATE after a sighting, so the execution never ran.)
+            (HOSTAGE_KILLER_ATTACK, msg::UPDATE) => true,
+            // Msg 10 [M 0x15c728 case 10]: the hostage alive → the execution anim 0x58, done-msg 5.
+            (HOSTAGE_KILLER, msg::EXECUTE) => {
+                if self.hostage_target.is_some() && self.hostage_alive { self.call_anim(d, 0x58, 0, msg::ANIM_DONE); }
+                true
+            }
+            // Msg 10 [M 0x15c940 case 10]: a link (no health test) → the hold bit clears without a
+            // special-death script, then the execution anim 0x58, done-msg 5.
+            (HOSTAGE_KILLER_ATTACK, msg::EXECUTE) => {
+                if self.hostage_target.is_some() {
+                    if self.special_death == 0 { self.stationary = false; }
+                    self.call_anim(d, 0x58, 0, msg::ANIM_DONE);
+                }
+                true
+            }
+            // The states whose own switch swallows msg 10 (`case 10: return 1`) [M 0x162b98,
+            // 0x162eb0, 0x1630b8, 0x1631c0, 0x163350, 0x163430, 0x163570, 0x163700, 0x1637f8,
+            // 0x163a80, 0x163c68, 0x163fe8, 0x169b28, 0x172a30, 0x172b48, 0x172bb0, 0x172cd8]:
+            // a stunned, darted, knocked-out or dying killer loses the clock.
+            (TASER | STUNNED | STUNNED_RECOVER | STUN_GRENADE_IMPACT | STUN_GRENADE_LOOP | STUN_GRENADE_RECOVER
+                | STUN_DART_IMPACT | STUN_DART_LOOP | STUN_DART_RECOVER | DEATH_ANIM | DEATH_BY_EXPLOSION
+                | SPECIAL_DEATH | DEAD | ABSEIL_DEATH | KNOCKED_OUT_ANIM | KNOCKED_OUT | FADE, msg::EXECUTE) => true,
+            // `NDrone2_DSTATE_Global` case 10 [M 0x15b830:50-57]: every other state leaves msg 10
+            // unhandled; a mode-4 killer with the AI-active bit (`+0x4F8 & 0x100`) and health > 0
+            // goes to HostageKillerAttack 9.
+            (GLOBAL, msg::EXECUTE) => {
+                if self.mode == 4 && self.enabled && self.health > 0.0 { self.set_state(HOSTAGE_KILLER_ATTACK); }
+                true
+            }
             // Hostage 0x15cb78 case 0x1A → `NDrone2_TalkToMissionObj` 0x14a8b8 (the mission dialogue
             // sequencer's ping; nothing sends 0x1A in the port yet — see the fn's doc).
             (HOSTAGE, msg::MISSION_TALK) => { self.talk_to_mission_obj(rng); true }
@@ -21651,7 +21710,13 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                             // (+0xc5) 4 posts `Music_Event(0xf, 1)` — the spotted cue MayhewB/C's
                             // updaters read (0x112270:97 / 0x112730:42, ch 15 ∥ ch 16; the
                             // game's self-msg 0xf/10 pair stays unported).
-                            if dr.mode == 4 { self.music.event(0xf, 1); }
+                            // The same arm's execution clock [M 0x175ef0:88-90]: `SendMsgSelf(10, 0,
+                            // FRAME_RATE_INT << 3, 0)` — 8 s after a hostage killer first sees Bond,
+                            // msg 10 reaches him in whatever state he is in (`msg::EXECUTE`).
+                            if dr.mode == 4 {
+                                self.music.event(0xf, 1);
+                                dr.msg_out.push((dr.index, msg::EXECUTE, (crate::sky::FRAME_RATE as u32) << 3));
+                            }
                         }
                     }
                     // `NDrone2_SetOpponent` 0x1422d0 → `DroneFunc_AllocateTargetID` 0x141f28: a team-1
@@ -23378,6 +23443,11 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             // — nearest unpaired hostage-state drone; none → the fail arm's Idle 4 [M :27-29]) and the
             // execution beat (HostageKiller timer 10 [M :63-68] / HostageKillerAttack timer 10
             // [M 0x15c940:86-96] — with a live hostage link the execution anim 0x58 fires).
+            // Any linked killer, whatever his state: msg 10 can reach him in Attack and route through
+            // Global into HostageKillerAttack, whose ENTER reads the hostage's health [M 0x15c940:25-26].
+            if dr.hostage_target.is_some() {
+                dr.hostage_alive = dr.hostage_target.and_then(|hi| hostage_pool.get(hi)).is_some_and(|h| h.2 > 0.0);
+            }
             if dr.state == state::HOSTAGE_KILLER || dr.state == state::HOSTAGE_KILLER_ATTACK {
                 // The monitor's step-2 input: the hostage's tick-head voice state (voice_pool above).
                 if let Some(hi) = dr.hostage_target { dr.hostage_voice = voice_pool.get(hi).copied().unwrap_or(0); }
@@ -23395,23 +23465,19 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                         if q < 5.0 && best.map_or(true, |(bq, _)| q < bq) { best = Some((q, hi)); }
                     }
                     dr.hostage_target = best.map(|(_, hi)| hi);
-                    if let Some(hi) = dr.hostage_target { killer_binds.push((hi, index)); }
+                    dr.hostage_alive = dr.hostage_target.and_then(|hi| hostage_pool.get(hi)).is_some_and(|h| h.2 > 0.0);
+                    // A pairing holds the killer at his post: `+0x4F8 |= 0x10` [M 0x15c728:24-25],
+                    // the bit `stays()` reads — cleared again by HostageKillerAttack's no-hostage
+                    // ENTER and its execution (msg 10) without a special-death script [M 0x15c940].
+                    if let Some(hi) = dr.hostage_target { killer_binds.push((hi, index)); dr.stationary = true; }
                     if dr.state == state::HOSTAGE_KILLER && dr.hostage_target.is_none() {
                         dr.set_state(state::IDLE); // the ENTER fail arm [M 0x15c728:27-29]
                     }
                 }
-                // Timer 10: HostageKiller needs the hostage alive (+0xAC > 0) [M 0x15c728 case 10];
-                // HostageKillerAttack only the link [M 0x15c940 case 10]. Both call the execution anim
-                // 0x58 with done-msg 5 → the ANIM_DONE arm (the hostage's DIE + Attack).
-                if dr.timer_c == Some(frame) {
-                    dr.timer_c = None;
-                    if let Some(hi) = dr.hostage_target {
-                        let alive = hostage_pool.get(hi).is_some_and(|h| h.2 > 0.0);
-                        if dr.state == state::HOSTAGE_KILLER_ATTACK || alive {
-                            dr.call_anim(d, 0x58, 0, msg::ANIM_DONE);
-                        }
-                    }
-                }
+                // Msg 10 (the execution clock) is a queued self-message (`msg::EXECUTE`, delivered
+                // from `delayed_msgs` at the tick head) — HostageKiller needs the hostage alive
+                // (+0xAC > 0) [M 0x15c728 case 10], HostageKillerAttack only the link [M 0x15c940
+                // case 10]; both call the execution anim 0x58 with done-msg 5 → the ANIM_DONE arm.
             }
             for (t, m, delay) in dr.msg_out.drain(..) { self.delayed_msgs.push((t, m, frame + delay)); }
             dr.voice_finished = dr.voice.is_none_or(|v| self.audio.finished(v.0));
@@ -26216,7 +26282,7 @@ mod tests {
             melee_min_dist: 4.0, attack_hold: 0,
             captain: false, snap: 0.0, event_20: false, event_21: false, holstered: false, anim_sounds: Vec::new(),
             no_impact: false, voice_type: 0, female: false, voice: None, voice_finished: true, talks: Vec::new(), patrol_cooldown: 0,
-            talk_step: 0, hostage_voice: 0, hostage_voice_clear: false,
+            talk_step: 0, hostage_voice: 0, hostage_voice_clear: false, hostage_alive: false,
             // obj+0xFE bit 0 (delete-me; docs/fields/obj-tag.md:44) — see the field.
             delete_me: false,
             talk_script: 0, talk_cooldown: 0,
@@ -27446,6 +27512,25 @@ mod abseil_tests {
         assert_eq!(dr3.team, 3, "the unarmed sight never flips the team (the drawn-weapon gate) [M 0x17a4b8]");
         assert_ne!(dr3.state, state::ATTACK, "the unarmed sight never attacks");
         assert!(!dr3.scare_shouted, "the unarmed sight never reaches the shout arm [M 0x15d860:69]");
+    }
+
+    /// level-audit-hostages-1129: HostageKiller case 0x1f → `DroneFunc_DoForcedAttack` 0x148c60 [M
+    /// 0x15c728:90-92]: an observer latched by a neighbour's alert (+0x4F8 & 0x20000, the port's
+    /// `alerted_by_drone`) without the first-attack bit 0x2000000 goes to Attack 0x56 [M
+    /// 0x148c60:28-36]. The old port had no arm: the message fell to GLOBAL and dropped.
+    #[test]
+    fn hostage_killer_joins_a_neighbours_alarm() {
+        empty_data!(0x0700_0002, d_keep, d);
+        let mut rng = Rng::new(0x5eed);
+        let mut dr = drone_at([10.0, 0.0, 10.0]);
+        dr.state = state::HOSTAGE_KILLER;
+        dr.alerted_by_drone = true;
+        dr.send(&d, &mut rng, 100, msg::FORCED_ATTACK);
+        assert!(dr.log.iter().any(|&(f, n)| f == 100 && n == state::ATTACK), "DoForcedAttack → SetState(0x56) [M 0x148c60:31-36]; log {:?}", dr.log);
+        let mut cold = drone_at([10.0, 0.0, 10.0]);
+        cold.state = state::HOSTAGE_KILLER;
+        cold.send(&d, &mut rng, 100, msg::FORCED_ATTACK);
+        assert_eq!(cold.state, state::HOSTAGE_KILLER, "no +0x20000 latch: DoForcedAttack refuses [M 0x148c60:28]");
     }
 
     /// guard-noise-attack-states: HostageKiller's msg-0x14 arm — the game's case 0x11/0x12/0x14/
