@@ -3404,7 +3404,10 @@ fn the_plate_refuses_bond_alone() {
     // moved and guard #3 shot the contact in his spawn room while Bond fought blocker #2, so
     // the mission-fail restart posted. Lever: a 30-tick stop at tick 100 [L the 18-value
     // sweep: 100/30, 1000/60, 2000/30 and 3500/200 keep the contact alive].
-    walker::with_pause(100, 30, the_plate_refuses_bond_alone_body)
+    // The combat-step choice refuses a destination in no cel (NDrone2_MoveTest's cel-aware
+    // AINetwork_BoundsTest): 100/30 let guard #3 shoot the contact at (-30.0, 8.6) again.
+    // Lever: 1000/60 [L the 10-value sweep: all but 100/30 and 250/30 keep the contact alive].
+    walker::with_pause(1000, 60, the_plate_refuses_bond_alone_body)
 }
 
 fn the_plate_refuses_bond_alone_body() {
@@ -4367,4 +4370,59 @@ fn walk_from_the_spawn_to_the_exit_with_the_contact_real_damage_agent() {
 #[ignore = "00 Agent (s/hard-walks-d): Bond now leaves the ch-0xF pocket at 57.4 (the hit-box shield + torso aim in the lane: the old death was the cylinder shield holding every tap while #12 stepped out beside the contact, not sight), but the lane stand kills only #17; #12 and the captain #3 outlast it behind the contact, the mouth rounds then hold 16 rounds on the walled stairwell #2 (y 10.2) and the contact dies in the pocket at t50960 (mission fail). Route: the contact's settle spot in the 1-u lane blocks every jamb-free line"]
 fn walk_from_the_spawn_to_the_exit_with_the_contact_real_damage_00agent() {
     walker::with_real_damage(|| walk_from_the_spawn_to_the_exit_with_the_contact_at(3));
+}
+
+/// Guards crowded by Bond's body at the west stairwell keep the floor. Real input only: the walk
+/// from the spawn to the west corridor, across the ch-0xF slab, then Bond walks INTO the nearest
+/// live guard for 60 s. Guard #4 retreats into the stairwell and side-steps west (0x74): the
+/// 1.8 step's destination (x ≈ -34.8) lies past the stair's west edge in no cel, and the
+/// stairwell carries no AI boundary wall there. The game's step probe refuses it —
+/// `NDrone2_CanStepRight` 0x14f808 → `NDrone2_MoveTest` 0x155330 → `AINetwork_BoundsTest`
+/// 0x157d80 returns 0 unless the destination's `build_FindCel` cel is on the straddle list
+/// [M]. Before the fix the step ran, the guard crossed the wall at x -33.99 and fell out of the
+/// level at tick 6306 (removed by `Drone_FellOutMap` 0x13a878 once he left every cel).
+#[test]
+fn guards_crowded_at_the_west_stairwell_keep_the_floor() {
+    let mut w = Walker::new(nf_view::load(&iso(), "07000001.bin", false).expect("load 07000001"));
+    nf_view::settle_start_draw(w.scene.sim.as_mut().unwrap());
+    for _ in 0..4000u32 {
+        w.tick(Default::default(), false);
+        if w.scene.sim.as_ref().unwrap().drones.channels.on(0xb) { break; }
+    }
+    w.wait_enabled(6000, "the intro tail");
+    w.wait(300);
+    w.walk_nav_to([-22.0, 6.4, 15.0], "the west corridor", 0.8);
+    // The TOUCH slab out 0xF (x -26.13..-24.73, z 13.25..16.84 [D]) pops the stairwell pair.
+    w.walk_nav_to([-25.4, 6.4, 15.0], "cross the ch-0xF slab", 0.3);
+    let mut pressed = 0u32;
+    for k in 0..3600u32 {
+        if k % 300 == 0 {
+            let sim = w.scene.sim.as_ref().unwrap();
+            let live: Vec<String> = sim.drones.list.iter().enumerate().filter(|(_, d)| d.present && !d.corpse && d.team == 1 && walker::dxz(d.pos, sim.bond.pos) < 15.0)
+                .map(|(i, d)| format!("d#{i} en {} st {:#x} ({:.1},{:.1},{:.1})", d.enabled, d.state, d.pos[0], d.pos[1], d.pos[2])).collect();
+            eprintln!("[01] crowd +{k} bond ({:.1},{:.1},{:.1}) ch0xF {} near: {}", sim.bond.pos[0], sim.bond.pos[1], sim.bond.pos[2], sim.drones.channels.on(0xf), live.join(" | "));
+        }
+        if w.guard_fell.is_some() { break; }
+        let sim = w.scene.sim.as_ref().unwrap();
+        let bp = sim.bond.pos;
+        let near = sim.drones.list.iter().filter(|d| d.present && d.enabled && !d.corpse && d.team == 1
+                && (d.pos[1] - bp[1]).abs() < 2.0 && walker::dxz(d.pos, bp) < 10.0)
+            .min_by(|a, b| walker::dxz(a.pos, bp).total_cmp(&walker::dxz(b.pos, bp))).map(|d| d.pos);
+        let input = match near {
+            Some(g) => {
+                // Walk through the guard toward the wall north of him.
+                let goal = [g[0], g[1], g[2] + 1.5];
+                let desired = (goal[0] - bp[0]).atan2(goal[2] - bp[2]);
+                let err = walker::wrap_pi(desired - sim.bond.yaw);
+                if walker::dxz(g, bp) < 1.2 { pressed += 1; }
+                Input { turn: err.clamp(-0.1, 0.1), forward: 1.0, ..Default::default() }
+            }
+            None => Input::default(),
+        };
+        w.tick(input, false);
+    }
+    eprintln!("[01] crowd: {pressed} ticks within 1.2 u of a guard");
+    if let Some((t, i, p)) = w.guard_fell {
+        panic!("guard d#{i} left the floor at tick {t}: ({:.2},{:.2},{:.2})", p[0], p[1], p[2]);
+    }
 }
