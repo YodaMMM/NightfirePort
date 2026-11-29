@@ -986,6 +986,8 @@ fn walk_the_west_route_to_the_switch_band(mut w: &mut Walker) {
         };
         match loop_pts {
             Some(pts) => {
+                // The scoops' refused drops (see the dry-gun scoop below): walked once, then skipped.
+                let mut scoop_skip: Vec<[f32; 3]> = Vec::new();
                 for (k, p) in pts.iter().enumerate() {
                     let _ = w.walk_to(Wp::new(p[0], p[1], p[2]).r(1.3),
                         &format!("the south loop to the west corridor node {k}"));
@@ -1028,8 +1030,29 @@ fn walk_the_west_route_to_the_switch_band(mut w: &mut Walker) {
                     // here — no scan-noise re-rolls (the d1 chain's own note). Real pickups
                     // through the game's own take path.
                     {
-                        let dry = { let sim = w.scene.sim.as_ref().unwrap();
+                        let mut dry = { let sim = w.scene.sim.as_ref().unwrap();
                             sim.gun.clip + sim.gun.spare < 10 };
+                        // The dry test reads the gun IN HAND. Measured: Bond carried the 0x2
+                        // pistol (clip 6, spare 0) through the whole loop while the 0x14 rifle's
+                        // pool filled 38 -> 90 from these scoops (the cap; then every 0x14 take
+                        // refused) [L the scoop dump]. A player with a full rifle draws it first:
+                        // the real weapon cycle (bounded 8 draws) until a gun with 10+ rounds is in
+                        // hand, and scoops only if still dry.
+                        if dry && {
+                            let sim = w.scene.sim.as_ref().unwrap();
+                            (0..sim.drones.inventory.owned.len().min(0x48)).any(|i| i != sim.gun.weapon as usize
+                                && sim.drones.inventory.owned[i] && (2..=0x47).contains(&i)
+                                && sim.drones.inventory.carried.get(sim.weapons.ammo_type(i)).copied().unwrap_or(0) >= 10) } {
+                            for c in 0..8 {
+                                let deep = { let sim = w.scene.sim.as_ref().unwrap();
+                                    (2..=0x47).contains(&sim.gun.weapon) && sim.gun.clip + sim.gun.spare >= 10 };
+                                if deep { break; }
+                                eprintln!("[walk] the loop's dry-gun draw (node {k}): cycling ({c})");
+                                w.tick(nf_game::player::Input { weapon_cycle: 1, ..Default::default() }, false);
+                                for _ in 0..60 { w.tick(nf_game::player::Input::default(), false); } // the holster/draw cycle
+                            }
+                            dry = { let sim = w.scene.sim.as_ref().unwrap(); sim.gun.clip + sim.gun.spare < 10 };
+                        }
                         // the PEACE gate (v14's lesson): the scoop walks run the walk's own
                         // fight machinery, and a dry gun mid-scoop fires the fights' resupply
                         // — v14's node-2 scoop was dragged into #1's convergence zone (45.0 in
@@ -1051,10 +1074,21 @@ fn walk_the_west_route_to_the_switch_band(mut w: &mut Walker) {
                                 let t = w.scene.sim.as_ref().unwrap().drones.pickups.iter().filter(|p| !p.gone && !p.hidden)
                                     .map(|p| [p.m[3][0], p.m[3][1], p.m[3][2]])
                                     .filter(|q| walker::dxz(*q, bp) < 4.0 && (q[1] - bp[1]).abs() < 1.5)
+                                    .filter(|q| !scoop_skip.iter().any(|s| walker::dxz(*s, *q) < 0.05))
                                     .min_by(|a, b| walker::dxz(*a, bp).total_cmp(&walker::dxz(*b, bp)));
                                 let Some(t) = t else { break };
                                 w.try_walk_to(Wp::new(t[0], t[1], t[2]).r(0.4),
                                     &format!("the loop's dry-gun scoop {j} (node {k})"));
+                                // A drop still lying after its walk is one the take refuses or Bond
+                                // cannot reach. Measured: the node-13 0x14 drop (27.11, 0.03, -1.12)
+                                // sat inside the touch radius (1.075 < 1.415, ray clear) while every
+                                // take returned None [L NF_PICKUPLOG]: an owned kind-0 drop is ammo
+                                // only and Player_EquipAmmo refuses a pool at its cap [M Pickup_Handler
+                                // 0x18e650 case 0; Player_EquipAmmo 0x1a8d18]. The scoop re-picked it
+                                // and stood 10 x 6000 ticks across nodes 13/14. A player walks on.
+                                let still = w.scene.sim.as_ref().unwrap().drones.pickups.iter()
+                                    .any(|p| !p.gone && !p.hidden && walker::dxz([p.m[3][0], p.m[3][1], p.m[3][2]], t) < 0.05);
+                                if still { scoop_skip.push(t); }
                             }
                             let _ = w.walk_to(Wp::new(p[0], p[1], p[2]).r(1.3), &format!("back to node {k}"));
                         }
@@ -1129,6 +1163,15 @@ fn walk_the_west_route_to_the_switch_band(mut w: &mut Walker) {
     {
         let p = w.scene.sim.as_ref().unwrap().bond.pos;
         eprintln!("[014] the Kiko scene released Bond at {p:?}");
+        // 00 Agent: the walker's tracked position is written only inside its walk legs, so it
+        // still read the #381 band spot east of the closed 0x85 door. The clear's walk home
+        // (walk_nav_to) routed from that stale spot and pressed the locked door (-52.2, 1.2,
+        // 40.1) for the 6000-tick cap [L this walk: ch_lock 133, Bond at (-52.79, 1.10, 39.65)].
+        // A player starts walking from where the scene left him: a zero-length leg on the spot
+        // re-reads the position (the walk leg writes it before its arrival test).
+        if w.scene.sim.as_ref().unwrap().drones.difficulty >= 3 {
+            w.walk_to(Wp::new(p[0], p[1], p[2]).r(1.0), "the Kiko release spot");
+        }
     }
     if !w.tops_up() { clear_hostiles(w, 24.0, 900); }
     w.walk_to(Wp::new(-57.9, 0.1, 40.77).r(1.5), "the west corridor's north lane");
@@ -1334,7 +1377,9 @@ fn walk_the_infiltration_to_the_delta_exit_real_damage_agent() {
 /// land nothing at that range (the "rounds die on the corridor corners" shape the 07000013
 /// chain measured) — the squad must be pulled closer or the stands moved south first.
 #[test]
-#[ignore = "hard-walks-c (2026-11-22, the stream batch 3 head): the 1121b stops died at t6223 in the descent corridor (#5/#8/#3, 0x14 inside 3 u, every round lands [M DroneWeap_DoBulletAccuracy 0x179740: dist < 3.0]); the re-measured stops (D3_PAUSES) carry the walk back to Rook's wake legs: death t51196 at (-0.79,1.03,-22.98), into the wake legs on 19.8 health; the node-26 fight ran the clip dry and the 0x1a squad (#40 skin 0x50000b2 at 1.5 u, 7.0 a round; #39/#55) finished him. Checked against the decompile, no port bug: hit chance, TooClose x2 [M Drone_ModBulletDamage 0x139f50], burst size and delay [M DroneWeap_NextBulletTime 0x179d40, DroneWeap_BurstDelay 0x179ba8], Plr_DMod_Hard 1.0 on 14-16 [M ReadTuningVars 0x1d3a80]. Route facts: Door_Slide_14A/B (#437/#438) carry p11 = 1 (never player-opened) and open only on keypad lock #1102's ch 0x3C, create-unlocked on Operative only [M 0x1ae1f8:67-69]; on 00 Agent the lock needs the laser burn, so armour #1020 behind it is shut and the resupply/nav legs that route through the pair wedge (6000-tick caps at (-41.93,1.13,29.33)); armour #1019 wedges the resupply 1.82 u short (2 x 6000 ticks at (-29.10,0.68,30.96), a solid face 0.64 u east). NEXT: the health budget into the wake legs. Earlier: walks-1121-14 (stream batch 1121b): deepest run dies on Rook's wake legs, t65108 at (−15.11,1.12,−22.83) with 28.4 health after the hand-back hold [L 2026-11-21]; fixed this round: the 1.72-landing arrival mid-step (fell under the band guard #6, death t5849), the band guard's body east of the 33.4-line band (overhang wedge), the scans' strafe-off-line fights (stand_fire: #16 killed in 18 ticks, #20 in 66, was 300-tick zero-land windows into a wall), guard grenades walked onto (round_dodge steps away; #33's 0x34 blast 42.5 → 11.6); the budget is the problem: 45 lost in the descent corridor (t5000-8300, 12 guards converge), ~25 on the south loop nodes 36-63, the 0x1a squad on the wake route (#43 7.0 a round inside 3 u); both route-side armours ((−27.29,0.87,30.96), (−41.29,1.53,36.48)) measured unreachable (behind doors that never open); NEXT: the descent corridor tax, then the wake legs' node-by-node answers"]
+/// UN-IGNORED s/walk-14-00agent-1129 (master 6d4c6e626): the two 6000-tick waits are gone (the Kiko
+/// release walk home now starts from the release spot; the east lane ends at its wall face) and the
+/// D3_PAUSES chain below walks out to 07000015 on 15.0 health in 28113 ticks [L this tree].
 fn walk_the_infiltration_to_the_delta_exit_real_damage_00agent() {
     walker::with_real_damage_head_hunting(|| with_agent_path_clear(|| walk_the_infiltration_to_the_delta_exit_at(3)));
 }
@@ -1344,8 +1389,14 @@ fn walk_the_infiltration_to_the_delta_exit_real_damage_00agent() {
 /// 1121b stops 4400/90, 39500/60, 55000/60 died at t6223 in the descent corridor): a greedy
 /// chain over ~70 sweep runs [L hard-walks-c]: 3500/30 alone t41616 (28 first-stop candidates
 /// t2500-4480 x 30-150, the rest t4684-33119), + 12000/60 t49582 (27 candidates t8000-40000),
-/// + 47500/60 t51196 (21 candidates t30000-47500), the deepest.
-const D3_PAUSES: &[(u32, u32)] = &[(3500, 30), (12000, 60), (47500, 60)];
+/// + 47500/60 t51196 (21 candidates t30000-47500), the deepest. s/hard-walks-b-1128 (the scoop
+/// draw + refused-drop skip re-rolled the walk): 3500/30 + 12000/60 kept, + 29500/60 t36402
+/// (42 candidates t13000-33500), + 36000/120 t37896 (42 candidates t30500-36200), + 37700/120
+/// t39053 (42 candidates t35800-37850), the deepest [L this tree].
+/// s/walk-14-00agent-1129 (both 6000-tick waits removed, the stream re-rolled from t17000): 3500/30
+/// + 12000/60 kept (death t21376 at the hand-back), + 14500/60 t24650 (54 candidates t12500-21000),
+/// + 23500/60 GREEN (102 candidates t15000-27000; 24500/60 also green, neighbours red) [L this tree].
+const D3_PAUSES: &[(u32, u32)] = &[(3500, 30), (12000, 60), (14500, 60), (23500, 60)];
 
 fn walk_the_infiltration_to_the_delta_exit_at(difficulty: u32) {
     let iso = iso();
@@ -1563,7 +1614,12 @@ fn walk_the_infiltration_to_the_delta_exit_at(difficulty: u32) {
         // -10.0 at d 2.6, #22's last -25.0 at d 3.5) — death t37624. The measured lane is this
         // one.)
         w.lenient = true;
-        w.walk_to(Wp::new(-44.5, 0.9, 34.0).r(1.2), "the east lane above the pocket line");
+        // s/walk-14-00agent-1129: the lane's end point sits behind a wall face. Measured on two
+        // streams: Bond stops at (-47.96, 1.13, 33.25) and (-46.82, 1.01, 32.43), the segment to
+        // (-44.5, 34.0) blocked at 16 % / 24 %, d 3.54 / 2.80, and stood the 6000-tick cap
+        // [L this walk's STUCK dumps]. The lane is walked to that face (arrive 3.0) and the
+        // walk goes on; the sighted-guard pass below and the nav route carry on from there.
+        w.walk_to(Wp::new(-44.5, 0.9, 34.0).r(3.0), "the east lane above the pocket line");
         w.lenient = false;
         // An aimed pass on whoever the lane's end can see (the pocket #30 at d ~6.7) before
         // the nav route's d 1.0 point-blank pass (3 x 5.0 auto-hits + the fight's hit there).
