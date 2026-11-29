@@ -201,9 +201,14 @@ impl Spawner {
         }
         if !self.spawn_on { return Action::None; }
         // The slot walk [M 0x137e68:212-232]: every empty slot of the +0xA-long array calls
-        // `DroneSpawner_SpawnDrone` until one succeeds; a failure moves on to the next slot in the
-        // same tick (the `DAT_00299092` line-of-sight counter only moves in the sight code, and
-        // `Drone_PositionVisible` does not touch it). Each attempt is its own draw.
+        // `DroneSpawner_SpawnDrone` until one succeeds. A failed attempt moves on to the next slot
+        // in the same tick ONLY while the `DAT_00299092` line-of-sight counter is unchanged
+        // (0x137e68:218-225 snapshots it before the call and returns when it moved). The counter
+        // moves inside `Drone_PositionVisible` 0x13a7a0: its ray is
+        // `DroneVision_LineOfSightToObject` 0x178390, which bumps the counter (0x178390:19) before
+        // `Collide_LineOfSight` whenever the cel test passes. A spot visible to Bond has passed
+        // that ray, so a visible-spot abort always ends the tick's walk; a draw past the last
+        // usable template casts no ray and the next empty slot tries. Each attempt is its own draw.
         for _ in 0..self.max_alive.saturating_sub(living) {
             // Selection [M 0x137cb0:21-43]: one `Rand_Rand(+0x2E)` — the group's TEMPLATE COUNT,
             // set once by `DroneSpawner_Init` 0x137aa0:32 — walked down once per usable template.
@@ -222,8 +227,10 @@ impl Spawner {
             let Some(k) = pick else { continue };
             let i = self.templates[k];
             // The POST-selection abort [M 0x137cb0:43]: with screening on, a spot visible to Bond
-            // fails the attempt (returns 0) — the same spot can win a later draw.
-            if !self.immediate && visible(i) { continue; }
+            // fails the attempt (returns 0) and, its sight ray having moved the line-of-sight
+            // counter, ends this tick's slot walk [M 0x137e68:224-225, 0x178390:19]. The same spot
+            // can win a later tick's draw.
+            if !self.immediate && visible(i) { return Action::None; }
             // The game's spawn is a new object, so a corpse of the same template lies on untouched;
             // the port adds a guard for a template still in use, while it has a body to draw.
             if !free(i) { continue; }
@@ -279,6 +286,30 @@ mod tests {
         assert_eq!(moduli, vec![4], "the draw modulus is the whole template list [M 0x137cb0:21]");
         assert_eq!(a, Action::Spawn(3), "rank 1 of usable [2, 3] → the second usable template [M 0x137cb0:41-56]");
         assert!(s.used[3], "the picked template is used this epoch [M :82]");
+    }
+
+    /// A visible-spot abort ends the tick's slot walk: `Drone_PositionVisible`'s ray
+    /// (`DroneVision_LineOfSightToObject` 0x178390:19) bumps the line-of-sight counter and
+    /// `Control` returns when the counter moved [M 0x137e68:218-225]. The old walk tried the next
+    /// empty slot with a fresh draw and could bring a guard in at another spot the same tick.
+    #[test]
+    fn a_visible_spot_ends_the_ticks_slot_walk() {
+        let mut s = spawner(2);
+        s.immediate = false; // screening on (+0x1F clear): the visibility abort runs
+        let mut moduli: Vec<u32> = Vec::new();
+        let mut draws = [0u32, 1].into_iter();
+        let a = s.update(&mut Channels::default(), 0, 0, |_| false, |_| false, |_, _| true, |i| i == 0, |_| true,
+            &mut |n| { moduli.push(n); draws.next().unwrap_or(0) });
+        assert_eq!(a, Action::None, "the visible pick aborts and nothing else spawns this tick [M 0x137e68:224-225]");
+        assert_eq!(moduli, vec![2], "one draw: the second empty slot is not tried after the sight ray [M 0x178390:19]");
+        assert_eq!(s.this_wave, 0);
+        // A missed rank casts no ray: the walk goes on to the next empty slot.
+        let mut moduli: Vec<u32> = Vec::new();
+        let mut draws = [5u32, 1].into_iter();
+        let a = s.update(&mut Channels::default(), 1, 0, |_| false, |_| false, |_, _| true, |i| i == 0, |_| true,
+            &mut |n| { moduli.push(n); draws.next().unwrap_or(0) });
+        assert_eq!(moduli, vec![2, 2], "a missed rank tries the next empty slot [M 0x137cb0:88-96]");
+        assert_eq!(a, Action::Spawn(1));
     }
 
     /// A rank inside the usable count spawns even with used templates before it — the used ones
