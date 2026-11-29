@@ -75,3 +75,45 @@ fn the_mp_rows_move_the_mp_fields() {
     fe.opt_step(&menu::MP_ROWS[0], 1);
     assert_eq!((fe.opt_value(0x1000_0128), fe.mp_player_radar), (1, 1));
 }
+
+/// audit-options-1129: a fresh profile's music volume is the game's 70, not 80. Both shipped
+/// codename templates carry music 0x46 [D def_codename 0x2e1b18 +0x10], applied by
+/// `Menu_MapDefaultCodename` 0x1f7fa8:73 through SFXMusicSetVolume [M], and the AV page's
+/// Defaults row writes slider 0xe · 5 = 70 [M P_CNAVOPTIONS_Handler 0x214818:97]. Sister: the
+/// effects slider stays at 100 (template +0x14 = 0x64; Defaults 0x14 · 5).
+#[test]
+fn a_fresh_profile_boots_the_music_at_the_games_70() {
+    let d = menu::default_opts();
+    assert_eq!(d.get(&0x1000_0135), Some(&70), "music default [D def_codename +0x10 = 0x46; M 0x214818:97]");
+    assert_eq!(d.get(&0x1000_0134), Some(&100), "sfx default [M 0x214818:98]");
+}
+
+/// audit-options-1129: the volume sliders move in steps of 5, 21 positions 0..100. The game's
+/// slider is a scroll ranged 0..0x14 [M P_CNAVOPTIONS_Handler 0x214818:25/28 msg 0x27 (0, 0x14);
+/// Scroll_SendMessage 0x221810 case 0x27], one press moves the index by 1 [M Scroll_Update
+/// 0x221b20:186-208], and the page applies index · 5 [M 0x214818:72-75]. The old port stepped
+/// by 10 (11 positions), so the game's 5-unit levels (65, 75, ...) were unreachable.
+#[test]
+fn the_volume_sliders_step_by_five() {
+    let mut fe = menu::FrontEnd::new();
+    for ctrl in [0x1000_0135u32, 0x1000_0134] {
+        let row = menu::AV_ROWS.iter().find(|r| r.ctrl == ctrl).unwrap();
+        fe.opts.insert(ctrl, 70);
+        fe.opt_step(row, 1);
+        assert_eq!(fe.opt_value(ctrl), 75, "{ctrl:#x}: one Right from 70");
+        fe.opt_step(row, -1);
+        fe.opt_step(row, -1);
+        assert_eq!(fe.opt_value(ctrl), 65, "{ctrl:#x}: two Lefts from 75");
+        // 0 → 100 takes exactly 20 presses (the scroll's 0..0x14), and the bound holds.
+        fe.opts.insert(ctrl, 0);
+        let mut presses = 0;
+        while fe.opt_value(ctrl) < 100 {
+            fe.opt_step(row, 1);
+            presses += 1;
+            assert!(presses <= 20, "{ctrl:#x}: more than 20 presses to reach 100");
+        }
+        assert_eq!(presses, 20, "{ctrl:#x}: 0 to 100 is 20 steps");
+        fe.opt_step(row, 1);
+        assert_eq!(fe.opt_value(ctrl), 100, "{ctrl:#x}: the top clamps");
+    }
+}
