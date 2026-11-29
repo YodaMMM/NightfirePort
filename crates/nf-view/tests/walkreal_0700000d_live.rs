@@ -137,6 +137,7 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
     let platform_pool = w.scene.sim.as_ref().unwrap().drones.health.health;
     let dock_killed = kill_guard_at(&mut w, [194.0, -232.2], [5.5, 3.0], "the dock patroller #33 (the platform shot)");
     let perch_platform = kill_guard_at(&mut w, [161.1, -235.2], [2.0, 2.5], "the perch sniper #31 (the platform shot)");
+    dump_roof(&w, "platform");
     {
         let sim = w.scene.sim.as_ref().unwrap();
         let h = sim.drones.health.health;
@@ -204,6 +205,8 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
             "the ~11 m platform slide-off deals no fall damage [M 0x1949a8:97-127 + L probe4], was {pre_platform_health}, got {}",
             sim.drones.health.health);
     }
+    dump_roof(&w, "drop");
+    scan_roof(&w, "drop");
     // THE STRIP-MOUTH KILLS — the climb's cover work, a player taking the shooters out from
     // cover before climbing into their crossfire (the driver's third lever). The perch #31 owns
     // the whole climb: vis 1.68 with a clear ray at every ladder point, its blind wedge covering
@@ -257,6 +260,8 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
     ] {
         assert!(w.try_walk_to(Wp { at, act: Act::None, arrive: r }, label), "{label} must walk");
     }
+    dump_roof(&w, "s1");
+    if container_drop { strip_roof_act(&mut w, 1); }
     // 00 Agent twin of the yard-armour leg: TRIED and DEAD (retune-nb-0d, run3 2026-11-18):
     // the kind-3 pickup at (205.4, 0.1, -205.3) did NOT arm at 00 Agent — the nav arrived
     // (205.97, 1.13, -205.17), 0.57 dxz off the placement, and armour stayed 2.0 → 2.0 (at
@@ -269,6 +274,8 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
     ] {
         assert!(w.try_walk_to(Wp { at, act: Act::None, arrive: r }, label), "{label} must walk");
     }
+    dump_roof(&w, "s2");
+    if container_drop { strip_roof_act(&mut w, 2); }
     // LEVER (b), retune-nb-0d-4: the deck sniper #22 re-roll. The round-1 ledger below: the
     // strip-mouth head act LANDED the #22 kill (the scan's west reposition puts it at
     // (204.21, 12.09, -290.15), inside the [209.0, -289.3] tol [7.0, 3.5] box) but the re-deal
@@ -328,6 +335,9 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
     ] {
         assert!(w.try_walk_to(Wp { at, act: Act::None, arrive: r }, label), "{label} must walk");
     }
+    dump_roof(&w, "s3");
+    scan_roof(&w, "s3");
+    if container_drop { strip_roof_act(&mut w, 3); strip_followups(&mut w, "NF_0D_S3_MORE", ""); }
     // Operative real damage: the yard's armour (kind 3 at (205.4, 0.1, -205.3), 24 u north of the
     // blind strip) before the climb - the ladder-top snipers land 16 a hit from 55-65 u and the
     // climb arrived with no armour. Measured: armour 50 taken (34 left back at the strip, one
@@ -369,8 +379,18 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
         let sim = w.scene.sim.as_ref().unwrap();
         eprintln!("[0d] yard armour: {} ticks armour {:.1} health {h0:.1} -> {:.1}", w.total_ticks - t0, sim.drones.health.armour, sim.drones.health.health);
     }
+    assert!(w.try_walk_to(Wp { at: [212.0, 0.5, -230.0], act: Act::None, arrive: 1.5 }, "the blind strip east 4"),
+        "the blind strip east 4 must walk");
+    dump_roof(&w, "s4");
+    if container_drop {
+        let env = |k: &str, d: i64| std::env::var(k).ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(d);
+        if env("NF_0D_S4_KILL", 1) > 0 {
+            let _ = kill_guard_head_present_fast(&mut w, [198.4, -260.7], [4.0, 4.0], "the deck guard #20 (from the blind strip east 4)", 400);
+            w.wait(env("NF_0D_S4_WAIT", 60) as u32);
+            eprintln!("[0d] strip east 4: health {:.1} t{}", w.scene.sim.as_ref().unwrap().drones.health.health, w.total_ticks);
+        }
+    }
     for (at, r, label) in [
-        ([212.0, 0.5, -230.0], 1.5, "the blind strip east 4"),
         ([215.0, 0.8, -233.2], 1.2, "east of the crane leg"),
         ([213.2, 1.5, -234.8], 0.8, "at the ladder base"),
     ] {
@@ -396,6 +416,7 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
     // ticks (the [0d:ray] trace). The d2 #20-leg geometry does NOT transfer to #16's line;
     // the -1/-2 law's own stand is the LADDER TOP (down-hill rays clear the crane), so the
     // act's FIRST turn moved up there (below).
+    if container_drop { base_bay_act(&mut w); }
     if difficulty >= 2 {
         // The deck guard #20 (d ~30 from the base) lands one 28.0 on the ~800-tick climb (the
         // climb rate is the game's 1.2 u/s); the ladder top has no cover to absorb it later.
@@ -407,6 +428,7 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
     {
         let p = bond_pos(&w);
         assert!(p[1] > 16.0, "the ladder tops at y ~17.37, got {p:?}");
+    dump_roof(&w, "top");
     }
     // THE WEST-ROOF SPAWN KILLS (level-0d-real-health-crossfire-5) — ALL THREE AT THE LADDER
     // TOP. The wake spawns the west roof DIRECTLY at stable combat spots (probe_0d_roof_rays
@@ -433,6 +455,10 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
     // (the act-proof gate reaches the ALL-difficulty sweeps below; declared here, set in the
     // d2 block)
     let mut act_proof_live = false;
+    // NF_0D_TOP_SKIP (walk-0d-00agent-1129b, 00 Agent): the ladder-top acts the strip work made
+    // idle exposure, as a mask: 1 the #17 wait/second pass/south-roof sweep, 2 the deck #16
+    // act, 4 the ground-band sweeps, 8 the #19 pre-ride act.
+    let top_skip: u32 = if container_drop { std::env::var("NF_0D_TOP_SKIP").ok().and_then(|v| v.parse().ok()).unwrap_or(11) } else { 0 };
     // THE AGENT LADDER-TOP CROUCH (rh-0d-agent-1128 [L the runs on that branch]): crouched, the
     // ladder top drops Bond's sight target 0.45 [M Player_GetHeadPos 0x195aa0:39-51] and his
     // visibility 0.75 [M Drone_ProcessOpponents 0x1390c0:40-42]. Standing, every single stop
@@ -506,6 +532,7 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
             w.tick(nf_game::player::Input { crouch: true, ..Default::default() }, false);
             for _ in 0..20 { w.tick(nf_game::player::Input::default(), false); }
         }
+        if container_drop { south_roof_watch(&mut w); }
         // (the #27 direct act moved UP into the trio loop above — the run-4140 ledger's reorder.)
         // THE #17 WAKE-LAG SECOND PASS (level-0d-agent-ladder-top ledger): the first pass's own
         // shot (d 38.9 from the ladder-top eye (213.1,18.1,−234.5) to the fire spot — inside the
@@ -517,7 +544,7 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
         // duo's exposure starts. The wait rides 150 (the window's lower bound — the run-8110
         // ledger has the trio/bay cadence eating every standing tick). Log-only: when the first
         // pass already caught him the pick finds nobody and only the wait is spent.
-        if difficulty >= 2 {
+        if difficulty >= 2 && top_skip & 1 == 0 {
             // Agent: no wait (walk-0d-1129 [L]): crouched, the second pass finds nobody, and
             // the 150 standing ticks only fed the yard landing's budget (the landing reads 8.6
             // health + 32.2 armour without the wait vs + 7.3 with it, same stops).
@@ -637,7 +664,7 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
         // past him (0.21 u from origin, no box) while he landed 28.0 at d 29.5. The box act aims
         // at a REAL posed box centre (the part-5 head first) — the +209 landing wire-jump-grab
         // measured.
-        let _ = if !act_proof { kill_guard_head_present(&mut w, [198.9, -260.4], [6.0, 4.0], "the deck guard #16 (the box act — his fire anims pose the boxes low [M 0x140e90:91-121])", 600) } else { false };
+        let _ = if !act_proof && top_skip & 2 == 0 { kill_guard_head_present(&mut w, [198.9, -260.4], [6.0, 4.0], "the deck guard #16 (the box act — his fire anims pose the boxes low [M 0x140e90:91-121])", 600) } else { false };
         // (the act-proof gate reaches the ALL-difficulty sweeps below)
         act_proof_live = act_proof;
     } else {
@@ -923,7 +950,7 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
     // sweep kills them before the ride on any roll where the band spawns live. The plain
     // replay (top-ups on) and the d2 twin keep their streams (the arm adds the d1 real-damage
     // path only).
-    if difficulty >= 2 || (difficulty == 1 && real_damage) {
+    if top_skip & 4 == 0 && (difficulty >= 2 || (difficulty == 1 && real_damage)) {
         // THE OPERATIVE CAP TRIM (level-0d-operative-walk-7): the top rays to the Operative
         // stream's band spots are MEASURED BLOCKED every roll (0.967-0.988 — her west and NE
         // corners, two rolls) — the 600-tick caps are pure cadence exposure under the roof
@@ -992,7 +1019,7 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
         w.tick(nf_game::player::Input { crouch: true, ..Default::default() }, false);
         for _ in 0..20 { w.tick(nf_game::player::Input::default(), false); }
     }
-    if difficulty >= 2 && real_damage && !agent_crouch {
+    if difficulty >= 2 && real_damage && !agent_crouch && top_skip & 8 == 0 {
         for k in 0..2 {
             let live = w.scene.sim.as_ref().unwrap().drones.list.iter().any(|d| {
                 d.present && !d.corpse && d.health > 0.0
@@ -1488,7 +1515,7 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
     // batch 3: container roll only. On the batch-3 stream the d1 corner crouch hung Bond 1.5 u
     // east of the plain twin's spot and dropped him onto the trolley's raised side (y 15.42), not
     // the aboard plate (y 14.59): ch 0x67 never fired. Standing, the d1 walk boards and completes.
-    if container_drop {
+    if container_drop && std::env::var("NF_0D_CORNER_CROUCH").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) > 0 {
         for _ in 0..5 {
             w.scene.sim.as_mut().unwrap().step_bond(nf_game::player::Input { crouch: true, ..Default::default() }, false, false, false);
             w.total_ticks += 1;
@@ -1506,6 +1533,7 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
     // kept (it was the l2c roll's config); pause_at fires inside tick_inner and the boarding
     // WAIT is the first phase that runs w.tick after the corner.
     let ride_fire_agent = container_drop;
+    let break_ox: f32 = std::env::var("NF_0D_BREAK_OX").ok().and_then(|v| v.parse().ok()).unwrap_or(162.0);
     if container_drop {
         w.pause_at = Some((w.total_ticks + 20, 3));
     }
@@ -1515,6 +1543,7 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
         if ox > 174.5 { break; }
         w.tick(nf_game::player::Input::default(), false);
     }
+    eprintln!("[0d] the boarding wait ended: beam x {:.2} t{}", w.scene.sim.as_ref().unwrap().drones.scripts.entity_matrix((0x0600_09ef, 1)).map_or(0.0, |m| m[3][0]), w.total_ticks);
     let mut latched = false;
     for _ in 0..60 {
         let sim = w.scene.sim.as_mut().unwrap();
@@ -1566,6 +1595,10 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
     {
         let sim = w.scene.sim.as_ref().unwrap();
         assert!(sim.bond.grounded && sim.bond.pos[1] > 13.5, "Bond lands on the gantry, got {:?}", bond_pos(&w));
+        if !sim.drones.channels.on(0x67) {
+            let ox = sim.drones.scripts.entity_matrix((0x0600_09ef, 1)).map_or(0.0, |m| m[3][0]);
+            eprintln!("[0d] the gantry landing missed the aboard plate: Bond {:?} beam x {ox:.2} max_ox {max_ox:.2} t{}", sim.bond.pos, w.total_ticks);
+        }
         assert!(sim.drones.channels.on(0x67), "the aboard plate fires ch 0x67 [D stream 2]");
     }
     // s-crouch-latch-walks: crouch again aboard (one press, real damage). The claw's substate
@@ -1798,7 +1831,7 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
         // still over the yard's containers (entity x < 153.5) break the ride and hop west onto
         // the container top — the slot apex's 10 m fall costs 30 at 00 Agent, the container
         // landing ~5 m costs nothing (raw < 10 [M 0x1949a8]).
-        if container_drop && ox < 153.5 { break; }
+        if container_drop && ox < break_ox { break; }
         let _ = k;
     }
     if ride_fire { let sim = w.scene.sim.as_ref().unwrap(); let h = sim.drones.list.iter().find(|d| d.pos[1] < 3.0 && walker::dxz(d.pos, [177.0, 1.0, -280.8]) < 8.0 && d.skin == 0x5000087).map(|d| (d.health, d.corpse)); eprintln!("[0d] ride fire: {taps} taps, #15 {h:?}, in hand {:#x} sw {} {}+{}", sim.gun.weapon, sim.gun.switch_state, sim.gun.clip, sim.gun.spare); }
@@ -2220,6 +2253,8 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
         // the flat clear rays the probe read, and the 0.75 visibility cut does not hide a
         // stand inside four rifles' engage range.
         let skip_env = difficulty == 1;
+        let yard_mode: f32 = std::env::var("NF_0D_YARD_MODE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3);
+        let yard_cap: u32 = std::env::var("NF_0D_YARD_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(260);
         if container_drop {
             // THE CROUCH SWEEP (real-health-00agent-0d-2): the Operative ledger's proven kill
             // posture — the crouch carries into the sweep (the aim/sight target drops 0.45 [M
@@ -2254,7 +2289,7 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
                 // clip 0 spare 10 — the 20-tick reload PULSE restarts the anim and never
                 // fills; the walker's reload_full holds the R ~100 ticks and does).
                 if w.scene.sim.as_ref().unwrap().gun.clip == 0 && w.scene.sim.as_ref().unwrap().gun.spare > 0 { w.reload_full(); }
-                shoot_far_box_fast(&mut w, di, "the container drop-then-sweep (the fast act, the nearest first)", 260);
+                shoot_far_aim(&mut w, di, "the container drop-then-sweep (the fast act, the nearest first)", yard_cap, yard_mode, true);
             }
             // THE STAND RE-OPEN (real-health-00agent-0d-2): whatever survived the landing sweep
             // gets a second pass from the probe's proven-clear band (142, -291.5) — the walk
@@ -2285,7 +2320,7 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
                 };
                 let Some((_, di)) = pick else { break };
                 if w.scene.sim.as_ref().unwrap().gun.clip == 0 && w.scene.sim.as_ref().unwrap().gun.spare > 0 { w.reload_full(); }
-                shoot_far_box_fast(&mut w, di, "the container stand sweep (the second pass)", 260);
+                shoot_far_aim(&mut w, di, "the container stand sweep (the second pass)", yard_cap, yard_mode, true);
             }
         } else {
         let mut failed: Vec<usize> = Vec::new();
@@ -2575,8 +2610,20 @@ fn walk_arrival_to_the_c5_door_real_damage_agent() {
 /// x 170: the hop assert fails. Standing up ~3.5 u or ~16 u before the break settles him at
 /// y 14.50 (the boarding stand reads 14.60) and the same freeze follows, or the early stand
 /// dies to g18 on the ride. Base died later (t19772, the yard floor).
+/// GREEN (walk-0d-00agent-1129b, 2026-11-29 [L, the runs on that branch]): the west-roof pair
+/// #32/#33 that owned the climb and the top die FROM THE STRIP before they ever fire. They wake
+/// with the platform drop and settle at (151.4, 22.7, -241.3)/(151.4, -248.5); from the strip
+/// stand 2 (194.3, 1.1, -228.4) both torso boxes are clear at d 45-48, and the highest clear box
+/// centre clears the roof lip the torso line clips (the bullet audit: the torso rounds stopped
+/// at x 152.72, y 22.3-22.4). The deck guard #20 follows from the same stand, the bay duo #11/#22
+/// dies from the ladder base (+36/+149) and the clip is refilled there, so the top's five rounds
+/// go to the south-roof team as each reaches its post (#9, #19, #16, #15 in fire order): Bond
+/// tops and leaves the top at 100. The corner crouch is dropped (crouched, the hang drops Bond
+/// on the trolley's raised side, y 15.42, and ch 0x67 never fires), the ride breaks at beam x
+/// 162 (153.5 now flies the hop past the container to the floor, fall timer 116), and the yard
+/// sweeps aim at the chest (the head-box acts missed two rounds in 200 ticks at d 22). Full
+/// mission 25012 ticks, end health 30.6, no health, armour or ammo writes.
 #[test]
-#[ignore = "walk-0d-1129 on origin/master 6d4c6e626 [L, ~60 runs on that branch]: still dies at the ladder #435 top (t4205: the deck guard #20 lands 46.0 on the climb and 48.0 at the top, #11 6.0). Measured levers: (1) #20 dies from the blind strip east 4 (210.5, 1.1, -229.9): his chest line is CLEAR there (a ray grid over the strip; the ladder-base line dies 0.037 out on the crane), kill_guard_head_present_fast kills him at +49. Shot and walked on at once, the west roof #32 lands 46.0 + 48.0 on the climb (t3672); with a 60-120 tick wait after the shot the climb is CLEAN (Bond tops at 100, the d3 2.0 armour eats #32's round). (2) The top then dies to 0x1e rounds 46-48 from every side: #11 (bay, t3499, sight-keyed, every roll), #33 (west roof, d 63, ~180-tick cadence), #16/#9/#19 (south roof). The Agent ladder-top crouch, the d2 south-roof cover sweep at d3, a west-roof-first act (450 cap, chest or head), dropping the 150-tick #17 wait, and skipping every top act (straight to the deck and wire, with or without the south-roof sweep) all die at t3713-4479 at the top or on the deck. Single stops 500-2500 before the ladder die earlier (t2623-4226). NEXT LEVER: the top cannot be held at d3 (two rounds kill); a route that leaves the ladder top inside ~600 ticks with #11 and the west roof pair blind to it (a crouched deck walk under the crane cab, or the bay duo killed from the strip before the climb). The older ledger follows. nb-scan-all (the spacing scan everywhere + CanAltAttack in the fire states), retune-nb-0d + retune-nb-0d-2 measured ledger, twenty-three real runs 2026-11-18 [L]: (0) the original roll — boarded 25.8 (the deck sniper #22 0x5000090/0x1e landed 46.0 at t2609 on the ladder-base pin; corner chips 5 x 1.8 from #3/#2/#1), the ride took ZERO chips ~900 ticks, then g18 (owner 18 [M player_hits (frame, owner, damage) drone.rs 13525], skin 0x5000087, 0x12, (177.90, 0.98, -283.26) state 0x68, d ~18.4 off the rider's crouched eye) landed ONE 25.8 0x12 round = death t19197 at (164.71, 14.60, -296.08); (1) the retune-nb-0d levers — the deck-duo kill LANDED but the roll re-dealt #20 46.0 + #32 48.0 worse; the yard-armour twin did NOT arm at d3 (armour 2.0 -> 2.0); the zone-35 rider-distance taps re-aimed g18 (d 13.9-14.4), zero lands (the girder-spawn law holds at d 14), the same-margin death t19222 — all reverted; (2) the retune-nb-0d-2 dice knobs (env-tunable harness, master defaults except the committed ride shift): the hang pause 12/48 SATURATES to one roll (death t18999 — time shifts alone move nothing in the pre-ride phases, the guard fire is sight-event-keyed not absolute-tick-keyed, the 3/12/48-tick pauses pair into two roll classes); NF_0D_RIDE_SHIFT=30/60 (the committed default 30) RE-ROLLED THE RIDE ALIVE — 2 ride chips (25.8 -> 22.2 on the girder), the container landing CLEAN (fall timer 63 [M 0x1949a8 raw = timer - 60], 18.6), the exit clean (16.8) — the death moved OFF the ride to the YARD-FLOOR fight: the scan-era garrison CONVERGES on the container during the ride and the exit landing eats a 4-guard chip burst (frames 19676-19682: #1 (151.8,-286.0) d 14.6, #2 (136.3,-298.9) d 5.7, #0 (156.2,-286.1) d 18.0, #3 (133.0,-297.6) d 8.3 — 6 chips of 1.8 in 6 ticks), death t19772 at the landing spot (141.22, 4.88, -296.08) at 16.8; the shift-60 twin died t19722 the same way; the family map is ALIVE exactly at {30, 60} and dead at {0, 12, 20, 25, 35, 40, 45, 50, 70, 80, 90} — the alive band is ~30-tick quantized and both alive rolls land at 16.8-18.6; the tap knobs zone 50/cadence 3 (99 taps — the 18-round 0x1e budget spent early) rode 4 chips but the container HOP flew LONG (fall timer 99 = raw 39 x 1.2 [M the d3 Plr_DMod] = 46.8 at 18.6 = death AT the landing; the hop timer is config-tied: the same break spot gives timer 63 under the shift-30 roll and 99 under the zone-50 roll; the hop stagger wait 30/60 does NOT fix it); the crouch-timing levers REGRESS: the crouched E-plate park wait is inside the west band's sight (#0 (157.6,-289.9) + #1 25.8 of chips, dead t21174; the standing wait is the measured-quiet stand) and the crouched rim dwell doubles the exposure time (#1 18.0 in 10 hits, dead t21538) — both reverted. FACTS: the pre-ride costs are 46.0 (#22, every roll) + 19.2 (the annex fall raw 16 x the d3 factor 1.2 [M 0x1949a8 + 0x1902c8]) + the corner chips 5.4-14.4 -> boarding 20.4-29.4; the ride CAN be ridden alive and the landing CAN be clean; the container-top sweep is measured-dead (the 0d-1 roll burned its passes on #1 at 6.8 u); the ride taps CANNOT kill anything (33+ taps at d 13.9-43, zero lands); g18 is outside the 25 u tap zone AND the bay-enter scan's wake window; the corner rim and the high stands see nothing into the yard pit. NEXT LEVER: the floor-fight budget — the alive-ride rolls land at 16.8-18.6 and the converged garrison's 4-chip/6-tick burst outraces the sweep's first kill (+39 ticks in the 0d-2-era roll); the sweep needs the ~28-31 the 0d-2-era roll landed with, i.e. ~+12 health from the pre-ride phases: (a) shave the corner chips 5.4-9.0 WITHOUT extra dwell time (the crouch-timing levers are dead; a faster rim approach — trim the 20-tick claw switch poll, pre-arm the latch — or a rim stand outside the #3/#2 sight cone, geometry needs a probe), (b) re-roll the #22 sniper round (the deck-duo kill landed it but re-dealt #20+#32 — the re-deal is its own dice, a kill act with a different draw count may re-deal kinder), or (c) fight the converged garrison from the container rim BEFORE dropping (the down-rays from the rim need a probe — the 0d-1 passes burned on #1 at 6.8 u with the box act; the head act is the untried variant). (3) THE retune-nb-0d-3 LEDGER (six real runs 2026-11-18, each its own roll): lever (c) is MEASURED DEAD with two audit-proven laws — NF_0D_AUDIT on the rim sweep (the machinery stays in the tree behind NF_0D_RIM_MAX, committed default 0 = OFF): (i) THE ARMING LAW: the first kill-shot from the container top (a part-5 head hit on g3 at +34 [NF_0D_AUDIT: b0 SPAWN dir (-0.972,-0.218,-0.088) -> part Some(5,0.099)]) ARMS the yard — g0 lands its first 1.8 chip ~24 ticks later, then g0 AND g1 sustain 1.8 every ~6 ticks (0.3 damage/tick EACH; 9 chips in 51 ticks ate the 18.6 pool mid-sweep) — one shot buys one kill and hands the pool to the pack; the floor landing burst is the same pack already armed by flat sight. (ii) THE POST-KILL SWALLOW: a trigger tick ~36 ticks after a landed kill spawns NO bullet ([NF_0D_AUDIT: pass 1's tap at +34, trigger in, NO SPAWN line]; the ride fire's ~28-tick taps never killed, so they never hit this law) — the sweep gets ONE shot per ~200 ticks vs an armed pack draining 0.3-0.6/tick. Sub-laws measured the same wall: the CROUCHED stand breaks Bond's OWN head-rays to the north pair at the container's north rim (three head-aim taps at g1 = zero; the standing stand holds them clear — the v1 roll's one-tap g1 kill) and the standing chest-aim bullet lands LOW on down-shots (the g3 chest-aim hit part 4, the lower torso [b0 dir (-0.979,-0.179,-0.096) vs the geometric (-0.989,-0.111,-0.107)] — the muzzle drop law); the 0.12 u tap gate (half the ride law) still missed the steeper g2 line twice — the drop outruns the gate at d 12. (iii) THE DICE KNOBS DO NOT MOVE THE FLOOR FIGHT: NF_0D_TAP_CADENCE=17 (17 taps) reproduced the shift-30 roll tick for tick (the same ride chips at 18877/19384, the same landing 18.6, the same death t19772 — the guard fire is sight-event-keyed, the tap draws are invisible to it); NF_0D_RIDE_SHIFT=0 + the tap defaults (19 taps) reproduced the ROUND-1 death exactly (g18's ONE 25.8 0x12 at t19197, the owner-resolved log) — the shift-0 ride is dead on this timeline. NEXT LEVER (round 4): the pre-ride budget is the only remaining source of the ~+12 the floor sweep needs — (a) shave the corner chips 5.4-9.0 WITHOUT extra dwell time (trim the 20-tick claw switch poll, pre-arm the latch before the rim walk — the corner phase's own code comments name it; the chip cadence is 12-tick 0x12 from #3/#2/#1 at the rim), (b) re-roll the #22 46.0 (the deck-duo kill re-dealt #20+#32; a kill act with a different draw count may re-deal kinder — each act variant is its own roll), (c) hunt the 18-tap zero-chip ride roll (the dice-knob comment's own measurement: an 18-tap roll re-rolled the ride to ZERO chips, boarding 31.2 through the landing, a ZERO-COST exit — the exact budget the floor sweep needs; the exact old tap config is not on this branch — sweep NF_0D_TAP_ZONE x NF_0D_TAP_CADENCE x NF_0D_RIDE_SHIFT for a ride with 0 chips at the {30,60}-like alive band), (d) the floor-landing crouch — MEASURED DEAD this session (two runs): the pre-exit crouch walls the crouched rim walk on the container's ridge (541 ticks for 1.25 u, the walk-off never fired — the rim walk must run standing) and the landing-tick crouch press toggles across the exit's MULTI-LANDING structure (the yard floor has sub-6.0 steps — three landings in one exit) while the longer exit ate 16.8 -> 9.6 of chips before the sweep (death t19846). The rim walk runs standing; the floor sweep's own crouch carries the posture from there. The round-4 lever list stands at (a)/(b)/(c). (4) THE retune-nb-0d-4 LEDGER (seventeen real runs 2026-11-19, each its own roll): (i) THE DICE HUNT (lever (c)) is DEAD IN THIS NEIGHBOURHOOD — twelve fresh rolls: NF_0D_TAP_CADENCE {7,9,11,13,14,16,18,20} at the committed shift 30 ALL died ON THE RIDE to g18's 22.2-24.0 0x12 draw (t19194-19292; the default cadence 15 = 19 taps is the roll where g18 MISSES — every neighbouring tap schedule re-rolls it onto the rider); the shift-60 family (cadence 14/16) died the same way; NF_0D_TAP_ZONE 20/30 SATURATE to the default roll exactly (the same chips t18877/t19384, the same landing 18.6, the same death t19772). The old branch's 18-tap zero-chip config is not reachable in this gate law's neighbourhood. (ii) LEVER (b) — the #22 re-roll — MEASURED DEAD with a NEW LAW: the strip-mouth head act (the round-1 box [209.0, -289.3] tol [7.0, 3.5], d3-gated env NF_0D_DECK_KILL=1, default 0) LANDED each time but the box picks the NEAREST PRESENT guard — g11 (0x5000093, the bay captain, nearer the box centre than #22's repositioned spot), NOT #22 — and the re-deal is NOT stream-keyed: NF_0D_DECK_EXTRA = 1/2/3 deliberate pre-shot draws produced the IDENTICAL deal tick for tick (#20 46.0 t2022, #36 48.0 t2060, #32 6.0 t2599/2600, death at the ladder base t2599/2600). The 0x1e snipers' fire is sight-cadence-keyed and LANDS at d3 Accuracy row 2 regardless of the draw count — 'each act variant is its own roll' is measured FALSE for this act (the stream only rolls the damage VALUE 46/48; the hit/miss at row 2 saturates). (iii) THE ARMOUR TAKE — THE ROUND-5 BREAKTHROUGH: the kind-3 pickup EXISTS at 00 Agent (pickup 1, kind 3, weapon 0x6, rounds 50, at (205.41, 0.11, -205.31), bounds radius 0.81, gone false hidden false state 1 [L the probe run]; the placed pickups spawn with NO difficulty filter [D scene.rs placed_pickups: every flags&0xff==0xf0 placement]) and the TIGHT approach (walk_nav_to arrive 0.2 + a 40-tick stand on the spot, NF_0D_ARMOUR_PROBE=1, default 0) TAKES it — armour 2.0 -> 50.0 [L] — the round-1 refusal was the LOOSE arrival (arrive 0.6 stopped 0.57 dxz / 1.03 dy off; the touch is the radius+1.1 sphere from the player's position + the LOS mask-0x721 ray from his world-sphere centre [M Pickup_Update 0x18e148:203-214, two different origins]). The probe roll still DIED (t4023 at the ladder base, before the climb): the 1388-tick walk-over dwell sits in the snipers' sight (#32 100.0 in 4 hits; the fresh armour 50 absorbed ~1-2 rounds then spent — the probe ledger shows both -0.00 armour-eaten entries AND a -46.00 health entry, so the exact absorb order needs the [M] pin of Player_HandlePain 0x1902c8:84-104). Lever (a) (the corner shave) went untried — the budget went to the dice hunt, the deck act and the armour probe. NEXT LEVERS (round 5): (A) THE ARMOUR WALK-OVER RESHAPE — the take is proven; the cost is the walk-over dwell itself (the snipers fire on their own cadence while Bond stands visible). Reshape it: a shorter/faster path (the walk-out 24 u north + the walk-back is ~1388 ticks of exposure), or fold the take into an existing north-bound leg, or take it and hold the armour UNTIL the climb (the ladder-top snipers' rounds then eat the 50 instead of Bond's health); the absorb law first needs the [M] read (the probe's -0.00 vs -46.00 mix). With the armour alive at the pre-ride phases, #22's 46.0 every-roll round EATS ARMOUR and the floor sweep's budget lands ~+40. (B) lever (a) — shave the corner chips 5.4-9.0 without extra dwell (trim the 20-tick claw switch poll, pre-arm the latch). (C) the exit-fall crouch press AFTER the exit's last multi-landing step (the (d) variant pressed AT the landing tick and toggled across the sub-6.0 steps; a press ~20-40 ticks before the ground is ONE press — the burst's visibility 0.75x [M Drone_ProcessOpponents 0x1390c0:40-42] + the 0.45 sight drop [M Player_GetHeadPos 0x195aa0:39-51] may cut the landing burst's 6 chips; the crouched SWEEP posture then carries from the landing). (iv) LEVERS (B)/(C) MEASURED THIS SESSION: the corner-shave pre-arm (NF_0D_FAST_SWITCH=1, the claw switch moved into the quiet E-plate wait + a poll-until-up, default 0) re-rolled the ride onto g18's 25.8 at t19354 — the same dice law, one roll, dead for this roll; the EXIT-FALL CROUCH PRESS (NF_0D_EXIT_CROUCH=1, one press tick in the drift loop at grounded-false y < 6.2, default 0) ENGAGES — Bond lands crouched (crouch_drop 0.29, the landing 4.64 vs the standing 5.06 [L]) — but the landing burst is NOT cut (the same ~6 chips at d 5.1-13.8 point-blank, 11.4 in 12 ticks, death t19777 vs t19772): the 0x12 cadence fires through the 0.75 visibility + the 0.45 drop at that range. The armour absorb law is now PINNED [M Player_HandlePain 0x1902c8:60-72 — the decompile]: the armour absorbs min(damage, armour) and ONLY for the default damage types (case default = 1.0); damage types 1-7 bypass the armour entirely (fVar4 = 0.0). The d1 evidence (the armour 50 -> 34 by one 16.0 sniper hit) says the sniper rounds ARE armour-applicable; the probe's mixed ledger (-0.00 entries beside -46.00 health entries with the armour fresh) needs the round-5 re-measure with NF_PICKUPLOG + the hit trace (the take's exact tick vs the hits decides it). ROUND-5 LEVERS: (A) the armour walk-over reshape (the take proven; the walk-over dwell 1388 ticks attracts the sniper cadence — a shorter path, a fold into an existing leg, or the take held until the climb; the [M] absorb law + the bullet damage type decide the net); (B') the g18 ride lottery at other knob families (each config its own roll); (C') the landing burst answer — the crouched landing works mechanically but does not cut the point-blank burst; the sweep's first-kill race (+39 ticks) remains the wall to beat with the armour alive. (5) THE retune-nb-0d-5 LEDGER (two real runs 2026-11-19, each its own roll): the armour walk-over reshape is MEASURED DEAD — three new laws: (i) THE ABSORB LAW PINNED WITH THE FIELD ADDRESSES [M Player_HandlePain 0x1902c8:84-96]: absorbed = min(damage x the type factor, armour), armour at BLData+0x8B0, health at +0x894, the default damage type = 1.0 (types 1-4 = 0.0, bypass); the trace run PROVES the fresh 50 fully ate a 48.0 0x1e roll (armour 2.0 at the leg end, health unchanged) AND ate #22's round at t2999 in the reshaped roll — the absorbed hits sit in player_hits as 0.0 HEALTH DELTAS (the trace's dmg != 0.0 filter hides them: round 4's 'mixed ledger' was this display law, not a mixed absorb; the d3 spawn armour is 2.0 — the loadout line's armour 0 is the pre-spawn print). (ii) THE WAKE LAW: ANY pocket visit (the 1388-tick committed leg AND the reshaped leg) wakes the west-roof #32's sight-cadence onto the climb phases — the no-leg baseline stand eats only #22's 46.0 and survives, both probe rolls ate #32 rounds after the leg (the committed-leg roll died t4023 AT the ladder-base stand 46+8; the reshaped roll died t3790 IN THE POCKET), and in the reshaped roll the armour DID eat #22's round (t2999) and the roll STILL died — the woken cadence alone is lethal. The armour's one-absorb budget is spent in the measured-hit corridors (the walk-out east corridor x~213, the walk-back west detour to (183.5,-216.8) at 32 u from #32's roof spot) before #22's round: net NEGATIVE vs the no-leg baseline. (iii) THE POCKET-BUMP LAW: the pocket exit bump at (206.65,-205.04) (y 1.91) is climbable east->west (the out path) but the direct-steer east return west->east WEDGED on it (the reshaped roll sat at (206.5,-204.9) 180+ ticks in the cadence). ROUND-6 LEVERS: (A) the g18 ride lottery at the untried knob families (NF_0D_TAP_ZONE {40,45} x NF_0D_TAP_CADENCE {15,17} x NF_0D_RIDE_SHIFT {30,60} — each config its own roll; the alive band is ~30-tick quantized at {30,60}); (B) the armour lever is CLOSED unless a sight-blocked pocket corridor appears (every nav-graph yard node on the leg is measured-hit; a live check could map #32's sight mask along the x~213 corridor); (C) the pre-ride corner shave that does NOT re-roll the ride (the FAST_SWITCH pre-arm re-rolled it — dead; a rim stand outside the #3/#2 sight cone needs geometry)."]
 fn walk_arrival_to_the_c5_door_real_damage_00agent() {
     walker::with_real_damage(|| walk_arrival_to_the_c5_door_at(3, true));
 }
@@ -2720,6 +2767,33 @@ fn clear_box_aim_torso(sim: &nf_view::scene::Sim, i: usize) -> Option<([f32; 3],
         if b.part == 5 { head = Some((c, b.part)); } else { torso = torso.or(Some((c, b.part))); }
     }
     torso.or(head)
+}
+
+/// The HIGHEST clear box (walk-0d-00agent-1129b): an up-hill shot at a roof guard set back
+/// from the roof lip clips the lip on the torso line (the audit's bullets stopped at
+/// x 152.72, y 22.3-22.4, below the roof top); the highest clear box centre gives the line
+/// the most clearance over the lip.
+fn clear_box_aim_high(sim: &nf_view::scene::Sim, i: usize) -> Option<([f32; 3], i16)> {
+    let d = &sim.drones.list[i];
+    let bp = sim.bond.pos;
+    let eye = [bp[0], bp[1] + sim.bond.eye - sim.bond.crouch_drop, bp[2]];
+    let data = nf_game::drone::Data {
+        tables: &sim.tables, props: &sim.props, scripts: &sim.scripts, weapons: &sim.weapons,
+        world: &sim.world, level: sim.level, sequences: &sim.seqs, skins: &sim.skins,
+        skeletons: &sim.skeletons, nav: &sim.nav, covers: &sim.covers, tuning: &sim.tuning,
+        hitboxes: &sim.hitboxes, volumes: &sim.volumes, sfx: sim.sfx.as_ref(), models: &sim.models,
+        surfaces: sim.surfaces.as_ref(), voices: sim.voices.as_deref(), difficulty: sim.drones.difficulty,
+        ai_points: &sim.ai_points,
+    };
+    let mut best: Option<([f32; 3], i16)> = None;
+    for b in d.hit_boxes(&data) {
+        let c = [b.m[3][0], b.m[3][1], b.m[3][2]];
+        let ray = [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]];
+        if nf_game::damage::ray_box(eye, ray, &b).is_none() { continue; }
+        if sim.world.segment_bullet_scoped(sim.world.find_cel(eye), eye, c).is_some() { continue; }
+        if best.map(|(bc, _)| c[1] > bc[1]).unwrap_or(true) { best = Some((c, b.part)); }
+    }
+    best
 }
 
 /// The cap variant: a landed kill costs ~200 ticks (the aimed first shot); a FAILED ray burns
@@ -2924,6 +2998,229 @@ fn kill_guard_head_present_fast(w: &mut Walker, at: [f32; 2], tol: [f32; 2], lab
 /// TORSO box over a head-only one (the head box is graze-prone at d 60+: the 0.12 u tap box
 /// at d 63 is the head's own angular size), (3) returns None when every band line is blocked
 /// or blacklisted — the caller waits, no pass burned.
+/// THE WEST ROOF FROM THE STRIP (walk-0d-00agent-1129b): the pair #32/#33 wakes with the
+/// platform drop and walks to its roof spots (151.4, 22.7, -241.3)/(151.4, -248.5); once
+/// settled both torso boxes clear from the strip (the NF_0D_SCAN grid) while the ladder top
+/// reads them at d 63. `at` names the strip stand the act runs from (NF_0D_WR_AT).
+fn strip_roof_act(w: &mut Walker, at: i64) {
+    let env = |k: &str, d: i64| std::env::var(k).ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(d);
+    if env("NF_0D_WR_AT", 2) == at {
+        let t0 = w.total_ticks;
+        let h0 = w.scene.sim.as_ref().unwrap().drones.health.health;
+        let cap = env("NF_0D_WR_CAP", 300) as u32;
+        let mode = env("NF_0D_WR_MODE", -3);
+        for _pass in 0..env("NF_0D_WR_PASSES", 4) {
+            let pick = {
+                let sim = w.scene.sim.as_ref().unwrap();
+                sim.drones.list.iter().enumerate()
+                    .filter(|(_, d)| d.present && !d.corpse && d.health > 0.0 && d.pos[1] > 18.0
+                        && (d.pos[0] - 151.0).abs() < 8.0 && (d.pos[2] + 245.0).abs() < 10.0)
+                    .filter(|(i, _)| if mode == -2 { clear_box_aim_torso(sim, *i).map(|(_, p)| p != 5).unwrap_or(false) } else { clear_box_aim(sim, *i).is_some() })
+                    .map(|(i, _)| i).next()
+            };
+            let Some(di) = pick else {
+                let live = w.scene.sim.as_ref().unwrap().drones.list.iter().any(|d| d.present && !d.corpse && d.health > 0.0 && d.pos[1] > 18.0
+                    && (d.pos[0] - 151.0).abs() < 8.0 && (d.pos[2] + 245.0).abs() < 10.0);
+                if !live { break; }
+                w.wait(env("NF_0D_WR_POLL", 30) as u32);
+                continue;
+            };
+            let _ = shoot_far_aim(w, di, "the west roof pair (from the strip, the highest clear box)", cap, mode as f32, true);
+        }
+        dump_roof(w, "after the strip roof act");
+        // The follow-ups from the same stand: the shots wake the deck guard #20 and the
+        // ground-band sniper #21; both lines are clear from here after the pair falls.
+        strip_followups(w, "NF_0D_WR_MORE", "20");
+        dump_roof(w, "after the follow-ups");
+        eprintln!("[0d] the strip roof act: +{} ticks health {h0:.1} -> {:.1}", w.total_ticks - t0, w.scene.sim.as_ref().unwrap().drones.health.health);
+    }
+}
+
+/// THE SOUTH-ROOF WATCH (walk-0d-00agent-1129b, 00 Agent): the south-roof team (#9/#15/#16/
+/// #17/#18/#19, 0x1e) walks from z ~-292 to its posts (172.9..186.6, 21.2, -271) and opens
+/// fire ~650 ticks after the climb. The ladder top waits for each to reach a clear line and
+/// takes it on arrival (NF_0D_SR_* knobs: the total window, the per-guard cap, the aim mode,
+/// a crouched watch).
+fn south_roof_watch(w: &mut Walker) {
+    let env = |k: &str, d: i64| std::env::var(k).ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(d);
+    let window = env("NF_0D_SR_WINDOW", 800) as u32;
+    if window == 0 { return; }
+    let cap = env("NF_0D_SR_CAP", 500) as u32;
+    let mode = env("NF_0D_SR_MODE", -2) as f32;
+    let prio = env("NF_0D_SR_PRIO", 1) > 0;
+    if env("NF_0D_SR_CROUCH", 0) > 0 && !w.scene.sim.as_ref().unwrap().bond.crouched {
+        w.tick(nf_game::player::Input { crouch: true, ..Default::default() }, false);
+        for _ in 0..20 { w.tick(nf_game::player::Input::default(), false); }
+    }
+    let t0 = w.total_ticks;
+    let in_band = |d: &nf_game::drone::Drone| d.present && !d.corpse && d.health > 0.0 && d.pos[1] > 18.0
+        && (158.0..=200.0).contains(&d.pos[0]) && (-298.0..=-262.0).contains(&d.pos[2]);
+    let mut stalled: Vec<usize> = Vec::new();
+    while w.total_ticks - t0 < window {
+        let (live, pick) = {
+            let sim = w.scene.sim.as_ref().unwrap();
+            let live = sim.drones.list.iter().any(|d| in_band(d));
+            let b = sim.bond.pos;
+            let pick = sim.drones.list.iter().enumerate()
+                .filter(|(i, d)| in_band(d) && !stalled.contains(i))
+                .filter(|(i, _)| if mode < -1.5 { clear_box_aim_torso(sim, *i).map(|(_, p)| p != 5).unwrap_or(false) } else { clear_box_aim(sim, *i).is_some() })
+                .min_by_key(|(i, d)| if prio { [9usize, 19, 16, 15, 17, 18].iter().position(|g| g == i).unwrap_or(9) as u32 * 10000 } else { 0 } + (walker::dxz(b, d.pos) * 10.0) as u32)
+                .map(|(i, _)| i);
+            (live, pick)
+        };
+        if !live { break; }
+        let Some(di) = pick else {
+            // The idle poll tops the clip up (the reload is the shot cycle's own cost, paid
+            // here instead of mid-fight): a reload press while the clip is short.
+            let reload_idle = env("NF_0D_SR_RELOAD", 0) > 0 && {
+                let sim = w.scene.sim.as_ref().unwrap();
+                sim.gun.spare > 0 && sim.gun.clip < sim.weapons.clip_size(sim.gun.weapon as usize).max(1) as u32
+            };
+            for k in 0..10 {
+                w.scene.sim.as_mut().unwrap().step_bond(nf_game::player::Input { aiming: !reload_idle, ..Default::default() }, false, reload_idle && k == 0, false);
+                w.total_ticks += 1;
+                w.after_step();
+            }
+            continue;
+        };
+        // The early reload (NF_0D_SR_RELOAD_AT n): with the clip at n or under, the reload
+        // press rides the previous shot's re-raise wait.
+        {
+            let n = env("NF_0D_SR_RELOAD_AT", -1);
+            let (clip, spare) = { let g = &w.scene.sim.as_ref().unwrap().gun; (g.clip as i64, g.spare) };
+            if clip <= n && spare > 0 {
+                w.scene.sim.as_mut().unwrap().step_bond(nf_game::player::Input::default(), false, true, false);
+                w.total_ticks += 1;
+                w.after_step();
+                eprintln!("[0d] the south-roof watch: reload pressed at clip {clip} t{}", w.total_ticks);
+            }
+        }
+        let hp0 = w.scene.sim.as_ref().unwrap().drones.list[di].health;
+        let down = shoot_far_aim(w, di, &format!("the south-roof watch g{di}"), cap, mode, true);
+        if !down && w.scene.sim.as_ref().unwrap().drones.list[di].health >= hp0 { stalled.push(di); }
+    }
+    dump_roof(w, "after the south-roof watch");
+    eprintln!("[0d] the south-roof watch: +{} ticks health {:.1}", w.total_ticks - t0, w.scene.sim.as_ref().unwrap().drones.health.health);
+}
+
+/// The strip follow-up kills named by the env list `var` ("20,21,11,22"): each picks the
+/// live guard in that guard's box and runs the clear-box act on him.
+fn strip_followups(w: &mut Walker, var: &str, default: &str) {
+    let env = |k: &str, d: i64| std::env::var(k).ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(d);
+    let more = std::env::var(var).unwrap_or_else(|_| default.into());
+    for k in more.split(',').filter(|k| !k.is_empty()) {
+        let (c, tol): ([f32; 2], [f32; 2]) = match k {
+            "20" => ([197.5, -263.0], [4.0, 4.0]),
+            "21" => ([157.8, -215.0], [5.0, 7.0]),
+            "11" => ([209.3, -289.0], [7.0, 3.0]),
+            "22" => ([209.3, -289.0], [7.0, 3.0]),
+            _ => continue,
+        };
+        let pick = {
+            let sim = w.scene.sim.as_ref().unwrap();
+            sim.drones.list.iter().enumerate()
+                .filter(|(_, d)| d.present && !d.corpse && d.health > 0.0
+                    && (d.pos[0] - c[0]).abs() < tol[0] && (d.pos[2] - c[1]).abs() < tol[1])
+                .map(|(i, _)| i).next()
+        };
+        if let Some(di) = pick {
+            let _ = shoot_far_aim(w, di, &format!("the strip follow-up g{di}"), env("NF_0D_WR_MCAP", 250) as u32, env("NF_0D_WR_MMODE", -3) as f32, true);
+        }
+    }
+}
+
+/// THE BAY DUO FROM THE LADDER BASE (walk-0d-00agent-1129b, 00 Agent): the bay captain #11
+/// and the annex sniper #22 read clear torso lines from the base (the NF_0D_SCAN grid, x 212
+/// z -234), so their two rounds leave the ladder top's clip for the south-roof team; the
+/// reload then runs at the base, out of every roof line (NF_0D_BASE_BAY, NF_0D_BASE_RELOAD).
+fn base_bay_act(w: &mut Walker) {
+    let env = |k: &str, d: i64| std::env::var(k).ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(d);
+    let t0 = w.total_ticks;
+    if env("NF_0D_BASE_BAY", 1) > 0 {
+        for _ in 0..3 {
+            let pick = {
+                let sim = w.scene.sim.as_ref().unwrap();
+                sim.drones.list.iter().enumerate()
+                    .filter(|(_, d)| d.present && !d.corpse && d.health > 0.0
+                        && (d.pos[2] + 289.5).abs() < 4.0 && (195.0..=217.0).contains(&d.pos[0]))
+                    .filter(|(i, _)| clear_box_aim(sim, *i).is_some())
+                    .map(|(i, _)| i).next()
+            };
+            let Some(di) = pick else { break };
+            let _ = shoot_far_aim(w, di, &format!("the bay duo g{di} (from the ladder base)"), env("NF_0D_BASE_CAP", 300) as u32, env("NF_0D_BASE_MODE", -1) as f32, true);
+        }
+    }
+    if env("NF_0D_BASE_RELOAD", 1) > 0 {
+        for k in 0..400 {
+            let (full, spare) = {
+                let sim = w.scene.sim.as_ref().unwrap();
+                (sim.gun.clip >= sim.weapons.clip_size(sim.gun.weapon as usize).max(1) as u32, sim.gun.spare)
+            };
+            if full || spare == 0 { break; }
+            w.scene.sim.as_mut().unwrap().step_bond(nf_game::player::Input::default(), false, k % 10 == 0, false);
+            w.total_ticks += 1;
+            w.after_step();
+        }
+    }
+    eprintln!("[0d] the ladder-base act: +{} ticks health {:.1} clip {}", w.total_ticks - t0,
+        w.scene.sim.as_ref().unwrap().drones.health.health, w.scene.sim.as_ref().unwrap().gun.clip);
+}
+
+/// NF_0D_DUMP: the west-roof band census from Bond's stand (live guards above y 18 west of
+/// x 165, their state and the clear-box line from the eye).
+fn dump_roof(w: &Walker, tag: &str) {
+    if std::env::var_os("NF_0D_DUMP").is_none() { return; }
+    let sim = w.scene.sim.as_ref().unwrap();
+    let b = sim.bond.pos;
+    eprintln!("[0d:dump] {tag} t{} bond ({:.1},{:.1},{:.1}) health {:.1} armour {:.1}", w.total_ticks, b[0], b[1], b[2], sim.drones.health.health, sim.drones.health.armour);
+    for (i, d) in sim.drones.list.iter().enumerate() {
+        if !(d.present && !d.corpse && d.health > 0.0) { continue; }
+        if walker::dxz(b, d.pos) > 90.0 { continue; }
+        eprintln!("[0d:dump]   g{i} skin {:#x} w {:#x} ({:.1},{:.1},{:.1}) state {:#x} d {:.1} box {:?}", d.skin, d.weapon, d.pos[0], d.pos[1], d.pos[2], d.state,
+            walker::dxz(b, d.pos), clear_box_aim_torso(sim, i).map(|(_, p)| p));
+    }
+}
+
+/// NF_0D_SCAN: from a grid of strip eyes (ground y 1.1 + the standing eye), which band guards
+/// have a clear posed box (the clear_box_aim law from that eye).
+fn scan_roof(w: &Walker, tag: &str) {
+    if std::env::var_os("NF_0D_SCAN").is_none() { return; }
+    let sim = w.scene.sim.as_ref().unwrap();
+    let data = nf_game::drone::Data {
+        tables: &sim.tables, props: &sim.props, scripts: &sim.scripts, weapons: &sim.weapons,
+        world: &sim.world, level: sim.level, sequences: &sim.seqs, skins: &sim.skins,
+        skeletons: &sim.skeletons, nav: &sim.nav, covers: &sim.covers, tuning: &sim.tuning,
+        hitboxes: &sim.hitboxes, volumes: &sim.volumes, sfx: sim.sfx.as_ref(), models: &sim.models,
+        surfaces: sim.surfaces.as_ref(), voices: sim.voices.as_deref(), difficulty: sim.drones.difficulty,
+        ai_points: &sim.ai_points,
+    };
+    let ids: Vec<usize> = sim.drones.list.iter().enumerate().filter(|(_, d)| d.present && !d.corpse && d.health > 0.0 && d.pos[1] > 10.0).map(|(i, _)| i).collect();
+    let boxes: Vec<(usize, Vec<nf_game::damage::HitBox>)> = ids.iter().map(|&i| (i, sim.drones.list[i].hit_boxes(&data))).collect();
+    for zi in 0..5 {
+        let z = -226.0 - zi as f32 * 2.0;
+        let mut line = String::new();
+        for xi in 0..18 {
+            let x = 178.0 + xi as f32 * 2.0;
+            let gy = 1.1f32;
+            let eye = [x, gy + sim.bond.eye, z];
+            let mut seen = Vec::new();
+            for (i, bs) in &boxes {
+                let mut ok = false;
+                for b in bs {
+                    let c = [b.m[3][0], b.m[3][1], b.m[3][2]];
+                    let ray = [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]];
+                    if nf_game::damage::ray_box(eye, ray, b).is_none() { continue; }
+                    if sim.world.segment_bullet_scoped(sim.world.find_cel(eye), eye, c).is_some() { continue; }
+                    if b.part != 5 { ok = true; }
+                }
+                if ok { seen.push(format!("{i}")); }
+            }
+            line.push_str(&format!(" {x:.0}:[{}]", seen.join(",")));
+        }
+        eprintln!("[0d:scan] {tag} t{} z {z:.0}{line}", w.total_ticks);
+    }
+}
+
 fn pick_trio_target(w: &Walker, at: [f32; 2], tol: [f32; 2], skip: &[usize]) -> Option<(usize, i16)> {
     let sim = w.scene.sim.as_ref().unwrap();
     sim.drones.list.iter().enumerate()
@@ -3117,7 +3414,7 @@ fn shoot_far_aim(w: &mut Walker, di: usize, label: &str, cap: u32, aim_dy: f32, 
             // (the part-5 head first — clear_box_aim); no clear box → hold fire. The fixed-dy
             // modes aim at the pos offset as before.
             let (aim_pt, mut aim_part) = if aim_dy < 0.0 {
-                match clear_box_aim(sim, di) {
+                match if aim_dy < -2.5 { clear_box_aim_high(sim, di) } else if aim_dy < -1.5 { clear_box_aim_torso(sim, di) } else { clear_box_aim(sim, di) } {
                     Some((c, part)) => (c, Some(part)),
                     None => ([dp[0], dp[1] + 0.3, dp[2]], None),
                 }
@@ -3168,6 +3465,9 @@ fn shoot_far_aim(w: &mut Walker, di: usize, label: &str, cap: u32, aim_dy: f32, 
             let op_real = walker::no_topup_env() && sim.drones.difficulty == 1;
             let trigger = !clip_empty && on_target && world_clear && (sim.aiming || (!agent_fast && !op_real));
             if trigger { last_tap = t; }
+            if std::env::var_os("NF_0D_TAPLOG").is_some() && (trigger || t % 10 == 0) {
+                eprintln!("[0d:tap] {label} +{t} trig {trigger} on {on_target} clear {world_clear} aiming {} err {err:.4}/{err_tol:.4} perr {perr:.4}/{perr_tol:.4} clip {} part {:?}", sim.aiming, sim.gun.clip, aim_part);
+            }
             // The stick drives the RAY ~1:1 (turn: the cursor's angular response is
             // 0.76966·(T/0.76966) = T; look: 0.57724·(L·π/2/0.57724) = L·π/2 — the overflow
             // beyond the ±0.4 window carries the view the same direction), so the same
