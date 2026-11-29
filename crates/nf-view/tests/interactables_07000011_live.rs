@@ -375,7 +375,13 @@ fn the_vent_route_reaches_the_storeroom() {
     let gp = scene.sim.as_ref().unwrap().drones.grapple_points[0].pos;
     { let sim = scene.sim.as_mut().unwrap(); sim.bond.pos = LEDGE_11; sim.bond.vel = [0.0; 3]; }
     tick(&mut scene, 20, nf_game::player::Input { switch_to: Some(0x50), ..Default::default() }, false, false);
-    for _ in 0..60 {
+    // The claw must be up before the press: a press during the raise is spent on a refused tick
+    // and a held trigger never re-fires [M Player_WeaponFiring 0x1a5460:601-629].
+    for _ in 0..120 { let s = scene.sim.as_mut().unwrap(); if !s.gun.refire_blocked && !s.gun.switching() { break; } s.step_bond(Default::default(), false, false, false); }
+    // qclaw-bolt: the claw's fire script releases the bolt at frame +0x44 = 20 [L record 0x50; the live
+    // 07000014 press saw BL+0x160 rise 21 frames in] and the bolt flies 0.6667 a tick — the latch window
+    // covers both.
+    for _ in 0..150 {
         let sim = scene.sim.as_mut().unwrap();
         let h = sim.bond.head();
         let d = [gp[0] - h[0], gp[1] - h[1], gp[2] - h[2]];
@@ -387,8 +393,14 @@ fn the_vent_route_reaches_the_storeroom() {
     }
     assert!(scene.sim.as_ref().unwrap().bond.grapple.is_some(), "the claw latches from the ledge [M 0x195da0]");
     tick(&mut scene, 200, Default::default(), true, false);
+    // qclaw-bolt: from this ledge the reel ends on the feet exit — the feet reach the bridge roof
+    // after the 15-tick hold and Bond stands there [M Player_SSGrapple 0x192860:85-90; the reel
+    // survey's 07000011 icon-0 row]. The old step off the hang (south 30 ticks) is the hang's; a
+    // standing Bond already sits back from the grill, and the same step would put him on its edge
+    // (the open grill then swallowed him at y 51.98). A hang (no feet exit) keeps the old step.
+    let standing = scene.sim.as_ref().unwrap().bond.grapple.is_none();
     { let sim = scene.sim.as_mut().unwrap(); sim.bond.yaw = std::f32::consts::PI; sim.bond.pitch = 0.0; }
-    tick(&mut scene, 30, nf_game::player::Input { forward: 1.0, ..Default::default() }, false, false);
+    if !standing { tick(&mut scene, 30, nf_game::player::Input { forward: 1.0, ..Default::default() }, false, false); }
     tick(&mut scene, 40, Default::default(), false, false);
     assert!(scene.sim.as_ref().unwrap().bond.pos[1] > 53.0, "Bond stands on the bridge roof");
     let grill = |s: &nf_view::scene::Scene, k: usize| s.sim.as_ref().unwrap().drones.sss.list[k].pos();
@@ -428,12 +440,18 @@ fn grapple_point_reels_bond_up() {
         sim.bond.vel = [0.0; 3];
         for _ in 0..20 { sim.step_bond(nf_game::player::Input { switch_to: Some(0x50), ..Default::default() }, false, false, false); }
     }
+    // The claw must be up before the press: a press during the raise is spent on a refused tick
+    // and a held trigger never re-fires [M Player_WeaponFiring 0x1a5460:601-629].
+    for _ in 0..120 { let s = scene.sim.as_mut().unwrap(); if !s.gun.refire_blocked && !s.gun.switching() { break; } s.step_bond(Default::default(), false, false, false); }
     assert!(scene.sim.as_ref().unwrap().bond.grapple.is_none(), "sister: no grapple before the fire");
     assert_eq!(scene.sim.as_ref().unwrap().bond.icon_ctx, 2, "Bond stands in the type-2 icon's arm [D]");
     // Aim up at the point and fire through the Scene's step (the real input path with the latch).
     let y0 = scene.sim.as_ref().unwrap().bond.pos[1];
+    // qclaw-bolt: the claw's fire script releases the bolt at frame +0x44 = 20 [L record 0x50; the live
+    // 07000014 press saw BL+0x160 rise 21 frames in] and the bolt flies 0.6667 a tick — the latch window
+    // covers both.
     let mut latched = false;
-    for _ in 0..20 {
+    for _ in 0..150 {
         let (h, p) = { let s = scene.sim.as_ref().unwrap(); (s.bond.head(), gp) };
         let d = [p[0] - h[0], p[1] - h[1], p[2] - h[2]];
         let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-4);

@@ -4,6 +4,19 @@
 
 use nf_formats::level::{Instance, Level};
 use nf_formats::placement::transform;
+/// The cylinder test's arithmetic as the PS2 (PCSX2's EE) rounds it: the VU0 macro ops (`vadd`,
+/// `vsub`, `vmul`, `vmulbc`, `vaddbc`) toward zero; the FPU `add.s`/`sub.s` toward zero after the
+/// smaller operand loses the bits past one guard position (ps2float::add_noguard); `mul.s` toward
+/// zero; `div.s` and `sqrt.s` to nearest (PCSX2 runs both under a nearest MXCSR; the shared EE
+/// interpreter's div.s/sqrt.s match [L ee.rs]).
+mod pf {
+    use nf_formats::ps2float as q;
+    pub use q::{add, mul, sub};
+    pub fn div(a: f32, b: f32) -> f32 { a / b }
+    pub fn sqrt(a: f32) -> f32 { a.sqrt() }
+    pub fn fadd(a: f32, b: f32) -> f32 { q::add_noguard(a, b, true) }
+    pub fn fsub(a: f32, b: f32) -> f32 { q::add_noguard(a, -b, true) }
+}
 use std::collections::HashMap;
 
 pub type V3 = [f32; 3];
@@ -970,6 +983,21 @@ fn winding_plane(t: &[V3; 3]) -> [f32; 4] {
     [n[0], n[1], n[2], -dot(n, t[0])]
 }
 
+/// The identity matrix a static cel with the `Ident` flag uses (see [`cel_ident`]).
+const CEL_IDENT: [[f32; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+
+/// Whether a static placement's cel carries the identity flag (cel+0x3c bit 0x8000000), set by
+/// `parseentity_fixup_entity` 0x1d00c0: kinds 0x8017/0x8018/0x8019 when the cel's rotation (+0x60)
+/// and translation (+0x70) both equal the zero vector, and always for 0xc023/0xc047 [M].
+/// `Collide_Intersect` 0x1ebaa8 then tests the stored geometry with no matrix at all.
+fn cel_ident(p: &nf_formats::placement::Placement) -> bool {
+    match p.flags & 0xffff {
+        0xc023 | 0xc047 => true,
+        0x8017 | 0x8018 | 0x8019 => p.rotation == [0.0; 3] && p.translation == [0.0; 3],
+        _ => false,
+    }
+}
+
 /// An object-space plane record (n, d) moved into world space by the rigid placement `m` (rows =
 /// the basis, row 3 = the translation, the `transform` convention): n' = R·n, d' = d − n'·T.
 /// A NaN record (degenerate) stays NaN.
@@ -992,21 +1020,21 @@ fn plane_world(m: &[[f32; 4]; 4], n: V3, d: f32) -> [f32; 4] {
 /// - returns |q − p|.
 fn game_dist2tri(p: V3, t: &[V3; 3], pl: [f32; 4]) -> (f32, V3, u16) {
     let n = [pl[0], pl[1], pl[2]];
-    let s = dot(n, p) + pl[3];
+    let s = pf::add(vdot(n, p), pl[3]);
     if s < 0.0 { return (s, p, 99); }
     let mut flags: u16 = 0;
     for k in 0..3 {
-        let e = sub(t[k], t[(k + 2) % 3]);
-        let c = cross(e, n);
-        if dot(sub(p, t[k]), c) > 0.0 { flags |= 1 << k; }
+        let e = vsub(t[k], t[(k + 2) % 3]);
+        let c = vcross(e, n);
+        if vdot(vsub(p, t[k]), c) > 0.0 { flags |= 1 << k; }
         if k < 2 && flags >= 2 { break; }
     }
     let seg = |from: V3, to: V3, past: V3| -> V3 {
-        let e = sub(to, from);
-        let l2 = dot(e, e);
+        let e = vsub(to, from);
+        let l2 = vdot(e, e);
         if l2.abs() <= 1e-20 { return from; }
-        let u = dot(e, sub(p, from)) / l2;
-        if u > 1.0 { past } else if u < 0.0 { from } else { [from[0] + e[0] * u, from[1] + e[1] * u, from[2] + e[2] * u] }
+        let u = pf::div(vdot(e, vsub(p, from)), l2);
+        if u > 1.0 { past } else if u < 0.0 { from } else { vadd(from, vscale(e, u)) }
     };
     let q = match flags {
         1 => seg(t[0], t[2], t[2]),
@@ -1015,10 +1043,10 @@ fn game_dist2tri(p: V3, t: &[V3; 3], pl: [f32; 4]) -> (f32, V3, u16) {
         4 => seg(t[2], t[1], t[1]),
         5 => t[2],
         6 => t[1],
-        _ => [p[0] - n[0] * s, p[1] - n[1] * s, p[2] - n[2] * s],
+        _ => vadd(p, vscale(n, -s)),
     };
-    let v = sub(q, p);
-    (dot(v, v).sqrt(), q, flags)
+    let v = vsub(q, p);
+    (pf::sqrt(vdot(v, v)), q, flags)
 }
 
 /// The game's per-triangle cylinder push, [M Intersect_CylGeom 0x109da0] read with the
@@ -1045,38 +1073,63 @@ fn game_dist2tri(p: V3, t: &[V3; 3], pl: [f32; 4]) -> (f32, V3, u16) {
 #[allow(clippy::too_many_arguments)]
 fn cyl_game_contact(t: &[V3; 3], pl: [f32; 4], a: &mut V3, b: &mut V3, r: f32, total: &mut V3, walkable: &mut bool, pick: &mut bool, nopush: bool) -> bool {
     let n = [pl[0], pl[1], pl[2]];
-    let ab = sub(*b, *a);
-    let denom = dot(n, ab);
+    let ab = vsub(*b, *a);
+    let denom = vdot(n, ab);
     let (p, dist, q, flags) = if denom.abs() > 0.0002 {
-        let s = dot(n, *a) + pl[3];
-        let f = -s / denom;
+        let s = pf::add(vdot(n, *a), pl[3]);
+        let f = pf::div(-s, denom);
         let f = if f >= 0.0 { if f <= 1.0 { f } else { 1.0 } } else { 0.0 };
         if (denom > 0.999 && f > 0.5) || (denom < -0.999 && f < 0.5) { return false; }
-        let p0 = [a[0] + ab[0] * f, a[1] + ab[1] * f, a[2] + ab[2] * f];
+        let p0 = vadd(*a, vscale(ab, f));
         let (dist, q, flags) = game_dist2tri(p0, t, pl);
-        let p = if flags != 0 && flags != 99 { closest_on_segment(*a, *b, q) } else { p0 };
+        let p = if flags != 0 && flags != 99 { vu_closest_on_segment(*a, *b, q) } else { p0 };
         (p, dist, q, flags)
     } else {
-        let c = [0, 1, 2].map(|k| (t[0][k] + t[1][k] + t[2][k]) * 0.333_333_34);
-        let p = closest_on_segment(*a, *b, c);
+        let c = [0, 1, 2].map(|k| pf::mul(pf::fadd(pf::fadd(t[0][k], t[1][k]), t[2][k]), 0.333_333_34));
+        let p = vu_closest_on_segment(*a, *b, c);
         let (dist, q, flags) = game_dist2tri(p, t, pl);
         (p, dist, q, flags)
     };
     if !(dist >= 0.0) || flags == 99 || nopush { return false; }
-    let v = sub(p, q);
-    if dot(v, n) <= 0.0 { return false; }
-    let dist = dot(v, v).sqrt();
+    let v = vsub(p, q);
+    if vdot(v, n) <= 0.0 { return false; }
+    let dist = pf::sqrt(vdot(v, v));
     if dist >= r { return false; }
-    let push = if dist > 0.0 { let s = (r - dist) / dist; [v[0] * s, v[1] * s, v[2] * s] } else { [0.0; 3] };
+    // v̂ = v·(1/|v|) (the FPU reciprocal, then the VU scale), the magnitude r − |v| (FPU sub) [M
+    // 0x109da0:436-456; asm 0x10a590 sqrt.s, 0x10a5a4 div.s, 0x10a5d8 sub.s], in the rounding of
+    // the `pf` module above.
+    let push = if dist > 0.0 { vscale(vscale(v, pf::div(1.0, dist)), pf::fsub(r, dist)) } else { [0.0; 3] };
     if caps_log() {
         eprintln!("[cap] GAME cent=({:.3},{:.3},{:.3}) q=({:.4},{:.4},{:.4}) p=({:.4},{:.4},{:.4}) d={dist:.4} push=({:.4},{:.4},{:.4}) n=({:.3},{:.3},{:.3}) flags={flags}",
             (t[0][0]+t[1][0]+t[2][0])/3.0, (t[0][1]+t[1][1]+t[2][1])/3.0, (t[0][2]+t[1][2]+t[2][2])/3.0,
             q[0], q[1], q[2], p[0], p[1], p[2], push[0], push[1], push[2], n[0], n[1], n[2]);
     }
-    for k in 0..3 { a[k] += push[k]; b[k] += push[k]; total[k] += push[k]; }
+    *a = vadd(*a, push);
+    *b = vadd(*b, push);
+    *total = vadd(*total, push);
     if n[1] > 0.7 && q[1] < b[1] { *walkable = true; }
     if n[1] > 0.7 { *pick = true; }
     true
+}
+
+/// The VU0 vector ops the cylinder test runs, each lane rounded toward zero (ps2float): the
+/// lane-wise add/sub/scale and the `vmul` + two `vaddbc` dot ((x + y) + z).
+fn vadd(a: V3, b: V3) -> V3 { [pf::add(a[0], b[0]), pf::add(a[1], b[1]), pf::add(a[2], b[2])] }
+fn vsub(a: V3, b: V3) -> V3 { [pf::sub(a[0], b[0]), pf::sub(a[1], b[1]), pf::sub(a[2], b[2])] }
+fn vscale(a: V3, s: f32) -> V3 { [pf::mul(a[0], s), pf::mul(a[1], s), pf::mul(a[2], s)] }
+fn vdot(a: V3, b: V3) -> f32 { pf::add(pf::add(pf::mul(a[0], b[0]), pf::mul(a[1], b[1])), pf::mul(a[2], b[2])) }
+/// `cross(e, n)` as the `vopmula`/`vopmsub` pair computes it.
+fn vcross(a: V3, b: V3) -> V3 {
+    [pf::sub(pf::mul(a[1], b[2]), pf::mul(a[2], b[1])), pf::sub(pf::mul(a[2], b[0]), pf::mul(a[0], b[2])), pf::sub(pf::mul(a[0], b[1]), pf::mul(a[1], b[0]))]
+}
+/// The spine re-projection [M 0x109da0:333-360]: t = (q − A)·(B − A) / |B − A|², |B − A|² ≤ 1e-20
+/// → A, t > 1 → B, t < 0 → A.
+fn vu_closest_on_segment(a: V3, b: V3, q: V3) -> V3 {
+    let e = vsub(b, a);
+    let l2 = vdot(e, e);
+    if !(l2.abs() > 1e-20) { return a; }
+    let u = pf::div(vdot(e, vsub(q, a)), l2);
+    if u > 1.0 { b } else if u < 0.0 { a } else { vadd(a, vscale(e, u)) }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1542,7 +1595,8 @@ impl CollisionWorld {
             // The 0x1000-flagged objects (the player-missile cage) never block the actor capsule [M
             // Collide_Pick 0x1eb320 — the cel flags 0x1000 skip for queries with HITTEST+0x98 bit 0x20].
             if level.maps[inst.map].objects[inst.object].flags & 0x1000 != 0 {
-                missile.push_flags(c.triangles_with_material().into_iter().map(|(t, m)| (t.map(|p| transform(&inst.matrix, p)), m)), node_pass);
+                let cel_m = if cel_ident(&inst.placement) { &CEL_IDENT } else { &inst.matrix };
+                missile.push_flags(c.triangles_with_material().into_iter().map(|(t, m)| (t.map(|p| transform(cel_m, p)), m)), node_pass);
                 continue;
             }
             if graph.is_some() {
@@ -1557,8 +1611,17 @@ impl CollisionWorld {
             // (the flight's door stops ride it), so the aim query needs the per-instance flag.
             stat_aim_pick.push(inst.placement.flags & 0x8000 != 0);
             let pushed = stat_aim_pick.len() - 1;
-            stat.push_kept(c.triangles_with_material().into_iter().map(|(t, m)| (t.map(|p| transform(&inst.matrix, p)), m)), node_pass);
-            stat.set_tail_planes(&c.triangles_with_planes().into_iter().map(|(_, _, n, d)| plane_world(&inst.matrix, n, d)).collect::<Vec<_>>());
+            // The cel's identity flag (cel+0x3c bit 0x8000000): `Collide_Intersect` 0x1ebaa8 reads
+            // it as `Ident` and then tests the stored geometry with NO matrix at all (no
+            // RotTransMatrix, no RotPreTransVec of the spine, the push used as is). The flag is
+            // set by `parseentity_fixup_entity` 0x1d00c0 for the kinds 0x8017/0x8018/0x8019 when
+            // the cel's rotation (+0x60) and translation (+0x70) both equal the zero vector, and
+            // always for 0xc023/0xc047 [M]. Transforming those through `object_matrix` instead
+            // (its sinf(pi/2) diagonal is 1.0000002) moved every plane ~1e-5 at |p| ~ 50 [L 16 ring
+            // kerb landing push 0.0065899 game vs 0.0065792 through the matrix, 0.0065903 without].
+            let cel_m = if cel_ident(&inst.placement) { &CEL_IDENT } else { &inst.matrix };
+            stat.push_kept(c.triangles_with_material().into_iter().map(|(t, m)| (t.map(|p| transform(cel_m, p)), m)), node_pass);
+            stat.set_tail_planes(&c.triangles_with_planes().into_iter().map(|(_, _, n, d)| plane_world(cel_m, n, d)).collect::<Vec<_>>());
             // The folded hurt planes' object-hit pairs (level-05-basin-floor-4): the sim
             // delivers these when the capsule contacts the run (`Level::folded_hurt` is the
             // static fold's own filter — one source, no drift).
@@ -2164,6 +2227,59 @@ impl CollisionWorld {
             }
         }
         nodes.into_values().filter(|&(_, k)| !aim_drops(stat.pass[k], stat.mats[k], glass)).map(|(t, _)| t).min_by(f32::total_cmp)
+    }
+
+    /// The Q-Claw bolt's world stop on one flight segment, in the fraction of `from → to`. The
+    /// claw's contact rule differs from every other round's in one arm: `Bullet_CollisionHandler`
+    /// 0x12ce80:145-160 skips the surface-byte pass (`hit+0x50 & 0x40` → pass, the `& 0x80` roll)
+    /// for the weapon bases 0x50/0x51, so the bolt passes a contact only on its HITDATA+0x51 bit 1
+    /// (the node flags: a glist node / cel with 0x40 [M Collide_Intersect 0x1ebaa8:93-97,
+    /// :142-145]; the surface byte's 0x40/0x80 only feed the intersect's local drop test and never
+    /// reach +0x51 [M 0x1ebaa8:304-310]) or on the glass pass (surface 0x10 with the record's
+    /// `+0x6c & 0x800` clear [M 0x12ce80:136-139]). So a pass-surface triangle that every bullet
+    /// flies through — a vent grating's 0x40 mesh — stops the claw. The cel scope, the missile
+    /// cage and the dynamic set are the flight's own (`segment_flight_scoped`).
+    pub fn segment_claw_scoped(&self, cell: Option<usize>, from: V3, to: V3, glass: bool) -> Option<f32> {
+        let d = sub(to, from);
+        let mut best = None::<f32>;
+        let claw_pass = |pass: bool, mat: u8| pass || (glass && mat & 0x3f == 0x10);
+        let scoped_runs = cell.filter(|&c| self.scope.as_ref().is_some_and(|sc| c < sc.graph.cells.len()))
+            .and_then(|c| self.scoped_runs(c, &mut Self::ray_portal_hit(from, to)));
+        match scoped_runs {
+            Some(runs) => {
+                for r in &runs {
+                    let o = &self.stat.objects[*r as usize];
+                    for k in o.tris.clone() {
+                        if claw_pass(self.stat.pass[k], self.stat.mats[k]) { continue; }
+                        if let Some(tt) = ray_tri_t(from, d, &self.stat.tris[k]) { if best.is_none_or(|b| tt < b) { best = Some(tt); } }
+                    }
+                }
+            }
+            None => {
+                for o in along(&self.stat, from, to) {
+                    for k in o.tris.clone() {
+                        if claw_pass(self.stat.pass[k], self.stat.mats[k]) { continue; }
+                        if let Some(tt) = ray_tri_t(from, d, &self.stat.tris[k]) { if best.is_none_or(|b| tt < b) { best = Some(tt); } }
+                    }
+                }
+            }
+        }
+        let dynamic = self.dynamic.read().unwrap();
+        for o in along(&self.missile, from, to) {
+            for k in o.tris.clone() {
+                if claw_pass(self.missile.pass[k], self.missile.mats[k]) { continue; }
+                if let Some(tt) = ray_tri_t(from, d, &self.missile.tris[k]) { if best.is_none_or(|b| tt < b) { best = Some(tt); } }
+            }
+        }
+        for (i, o) in dynamic.geo.objects.iter().enumerate() {
+            if dynamic.movers.get(i).is_some_and(|&(id, _, _)| id & PANE_PART != 0) { continue; }
+            if !seg_box(from, d, o.lo, o.hi) { continue; }
+            for k in o.tris.clone() {
+                if claw_pass(dynamic.geo.pass[k], dynamic.geo.mats[k]) { continue; }
+                if let Some(tt) = ray_tri_t(from, d, &dynamic.geo.tris[k]) { if best.is_none_or(|b| tt < b) { best = Some(tt); } }
+            }
+        }
+        best
     }
 
     /// The flat twin of [`CollisionWorld::segment_flight_scoped`] (no cel scope).

@@ -423,7 +423,15 @@ fn open_safe(scene: &mut nf_view::scene::Scene) {
     for out in [134u16, 135] {
         let bolt = sim.drones.locks.iter().position(|l| l.out == out).expect("the safe bolt exists");
         let bp = sim.drones.locks[bolt].pos;
-        sim.bond.pos = [bp[0], bp[1] - 0.55, bp[2] + 1.5];
+        {
+            // Root at least 1.1 above the floor under the stand: a placement whose spine crosses
+            // the floor plane gets the zero push [M Intersect_CylGeom 0x109da0 `fVar30 == 0.0`;
+            // L PCSX2 07000008 frame trace: DeltaP 0 every frame at the bolt-135 placement] and stays
+            // sunk, where the old round-to-nearest push lifted it to the rest height.
+            let at = [bp[0], bp[1] - 0.55, bp[2] + 1.5];
+            let floor = sim.world.segment([at[0], at[1] + 0.5, at[2]], [at[0], at[1] - 2.0, at[2]]).map(|t| at[1] + 0.5 - 2.5 * t);
+            sim.bond.pos = match floor { Some(f) if at[1] - f < 1.1 => [at[0], f + 1.1, at[2]], _ => at };
+        }
         for _ in 0..10 { sim.step_bond(Input::default(), false, false, false); }
         for _ in 0..200 {
             let head = sim.bond.head();

@@ -52,21 +52,48 @@ fn the_q_claw_reels_bond_to_the_grapple_point_and_releases() {
         "no latch sound before the fire");
     let mut hung = false;
     let mut latch_sounds = 0;
-    for _ in 0..1200 {
+    let mut latched_at: Option<u32> = None;
+    let mut bolt_seen = false;
+    let stand = scene.sim.as_ref().unwrap().bond.pos;
+    for t in 0..1200u32 {
         let (turn, look) = aim_inputs(&scene, target);
         let was_walk = scene.sim.as_ref().unwrap().bond.grapple.is_none();
         scene.sim.as_mut().unwrap().step_bond(Input { turn, look, ..Default::default() }, true, false, false);
         let sim = scene.sim.as_mut().unwrap();
+        // qclaw-bolt: the bolt flies first (0.6667 a tick [L record 0x50 +0x20]); while it does,
+        // `BL+0x160` freezes the walk's turn/strafe/forward [M Player_Move 0x191dd0:78-83].
+        if sim.claw_bolt_live() {
+            // The release frame: the fire script spawns the bolt at frame +0x44 = 20 [L record 0x50;
+            // M Player_SetWeaponAnimObj 0x1a2e38:416-420]; the live 07000014 press saw BL+0x160 rise
+            // 21 frames after the pad write [L PCSX2 2026-11-29, live-1129-qclaw run.txt — one more
+            // frame for the pad read].
+            if !bolt_seen { assert!((18..=21).contains(&t), "the bolt spawns on the fire script's frame 20, got tick {t}"); }
+            bolt_seen = true;
+            let p = sim.bond.pos;
+            assert!((p[0] - stand[0]).abs() < 1e-3 && (p[2] - stand[2]).abs() < 1e-3, "Bond stands still while the bolt flies: {p:?}");
+        }
         // The latch tick plays 0x28d once [M Bullet_Delete 0x12e660:53].
         if was_walk && sim.bond.grapple.is_some() {
+            latched_at = Some(t);
             latch_sounds = sim.drones.audio.live_ids().iter().filter(|&&id| id == nf_view::scene::GRAPPLE_LATCH_SFX).count();
         }
         let sim = scene.sim.as_ref().unwrap();
-        let d = ((sim.bond.pos[0] - target[0]).powi(2) + (sim.bond.pos[1] - target[1]).powi(2) + (sim.bond.pos[2] - target[2]).powi(2)).sqrt();
-        if sim.bond.grapple.as_ref().map(|g| g.phase) == Some(2) && d < 2.5 { hung = true; break; }
-        assert!(!(sim.bond.substate == nf_game::player::SS_WALK && sim.bond.grapple.is_none()),
-            "the grapple must not detach while the fire is held (the game holds the hang [M 0x192860:57-62])");
+        if let Some(g) = sim.bond.grapple.as_ref() {
+            // The hang point is where the bolt stopped [M Bullet_Delete 0x12e660:55], short of the
+            // hook's centre along the aim, never past its own sphere's far side.
+            let off = ((g.point[0] - target[0]).powi(2) + (g.point[1] - target[1]).powi(2) + (g.point[2] - target[2]).powi(2)).sqrt();
+            assert!(off < 1.4, "the hang point is the bolt's stop on the hook (off {off:.2})");
+            let d = ((sim.bond.pos[0] - g.point[0]).powi(2) + (sim.bond.pos[1] - g.point[1]).powi(2) + (sim.bond.pos[2] - g.point[2]).powi(2)).sqrt();
+            if g.phase == 2 && d < 2.0 { hung = true; break; }
+        }
+        if latched_at.is_some() {
+            assert!(!(sim.bond.substate == nf_game::player::SS_WALK && sim.bond.grapple.is_none()),
+                "the grapple must not detach while the fire is held (the game holds the hang [M 0x192860:57-62])");
+        }
     }
+    assert!(bolt_seen, "the claw fires a bolt");
+    // The hook sits ~15 units out: at 0.6667 a tick the bolt needs > 15 ticks to reach it.
+    assert!(latched_at.is_some_and(|t| t > 15), "the latch waits for the bolt's flight, got {latched_at:?}");
     assert_eq!(latch_sounds, 1, "the latch plays the claw's 0x28d once [M Bullet_Delete 0x12e660:53]");
     let sim = scene.sim.as_ref().unwrap();
     assert!(hung, "the reel must hang Bond at the point (pos {:?}, phase {:?})",

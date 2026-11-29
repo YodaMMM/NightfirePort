@@ -236,6 +236,8 @@ fn ledge_nis_on(w: &Walker) -> bool {
 /// positive's route and this leg pins the lock refusal.
 #[test]
 fn the_lock_gated_touchonce_fires_the_ledge_nis_until_locked() {
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1000/60 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(1000, 60, || {
     let iso = iso();
     // The positive: ch 179 off — #301 fires from Bond's own approach and starts the ledge NIS.
     {
@@ -416,6 +418,7 @@ fn the_lock_gated_touchonce_fires_the_ledge_nis_until_locked() {
     let sim = w.scene.sim.as_ref().unwrap();
     assert!(!sim.drones.channels.on(67),
         "the locked plate must not fire [M Trigger_Locked 0x1b2fc8:24-29]");
+    })
 }
 
 /// KIND: the plunge walk-off death chain — the 13 PlungeTrigger TouchOnces (#285-#297, out

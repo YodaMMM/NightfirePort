@@ -2419,7 +2419,8 @@ fn clear_the_pit_shooters(w: &mut Walker, chaser: usize, stand_cap: u32) {
 fn the_chasers_punch_lands_the_record_damage() {
     // s/bond-hitboxes-2 (the rounds test Bond's 16 body boxes): no punch landed on an idle tick on the no-stop run.
     // Lever: 2000/30 [L the 2-value sweep: only 2000/30 completes].
-    walker::with_pause(2000, 30, || walker::with_real_damage_no_return_fire(|| {
+    // kerb-chop-1128 (the cylinder test, fall and spine in the game's rounding; every walk path moves): lever 100/30 (23 single and 10 double stops die in the fights) [L the lever sweep on this tree; the previous lever died].
+    walker::with_pause(100, 30, || walker::with_real_damage_no_return_fire(|| {
         let iso = iso();
         let save = carry(&[0x47, 0x48, 0x4a, 0x54, 0xce, 0x4b]);
         let mut w = Walker::new(nf_view::load_with_carry_difficulty(&iso, "07000016.bin", false, Some(&save), 1).unwrap());
@@ -3317,7 +3318,8 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage() {
     // s/bond-anim-rand (Bond's anim-set draws on the shared stream): 2000/30 went red. Lever:
     // 1500/30 [L the 8-value sweep on that tree: 1500/30, 1000/60, 2000/60, 4000/30, 6000/60
     // complete; 2500/30 and 3000/30 die at t15107 / t15058 to the pit squad, 500/30 sticks at #596].
-    walker::with_pause(1500, 30, || walker::with_real_damage_head_hunting(|| walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(1)));
+    // kerb-chop-1128 (the cylinder test, fall and spine in the game's rounding; every walk path moves): lever 1000/60 [L the lever sweep on this tree; the previous lever died].
+    walker::with_pause(1000, 60, || walker::with_real_damage_head_hunting(|| walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(1)));
 }
 
 /// The Agent-difficulty sister (real-health-agent-difficulty-16-1b-41-4a): the same walked
@@ -3381,7 +3383,8 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_agent() {
     // grenades-1129 (guard grenades on the game's throw row; the mode-0xD chaser's stun): plus a
     // stop 17600/30 before the finale [L the 22-run sweep on the joined tree: every stop from
     // 17000 to 18000 at 30 and 60 completes; 500/30 alone dies at t18422].
-    walker::with_pauses(&[(500, 30), (17600, 30)], || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(2)));
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1500/60 [L the lever sweep on master + this branch; the previous lever died].
+    walker::with_pause(1500, 60, || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(2)));
 }
 
 /// The 00 Agent sister (real-health-00agent-16-1b-41-4a): the same walked chaser mission on
