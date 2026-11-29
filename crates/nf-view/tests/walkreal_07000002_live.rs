@@ -1131,11 +1131,81 @@ fn walk_the_castle_all_objectives_real_health_at(difficulty: u32) {
         // audits/live-1129-hostage/near.txt]. A player re-enters along the plate's north side:
         // the vantage, then the room's own nav nodes (-37.34, 6.70) → (-41.56, 7.83).
         w.walk_nav_to([-35.2, 6.5, 8.2], "back north of the ch-0x17 plate", 1.0);
+        // The killer clock, re-tuned (walk-02-00agent-1129). The hall's west wall (x -35.59)
+        // opens into the room only at z < 5 [L this task's runs: every north-side route slid
+        // down the wall into the gap], inside killer #5's sight strip, so the re-entry is seen
+        // whatever the route; the game's clock from that sighting is 8 s to state 9, a 1 s aim,
+        // then the execution [M 0x175ef0:88-90, 0x15c940:22-51]. The repro's answer fight (the
+        // helper's run-in, then the shoot loop's reposition/flank) spent that clock walking:
+        // shot at +450 ticks, dry at +938, geisha 1 executed. A player who knows the captain
+        // will see him steps into the gap and fights from there: the rounds pass the room's
+        // glass both ways (the helper's own glass-sight rule), and the gap is a stand, not a
+        // run. Measured: the return fire kills #5 at the gap ~380 ticks after his sighting
+        // (60.0 -> 32.4), well inside the clock, and geisha 1 is saved [L this task's run].
+        // The rifle is armed first (the repro's fight ran dry on the P99's 2+15); the shared
+        // quiet re-arm still answers on the silenced P99 (the loud variant drew the west-end
+        // rifle #10 onto the stair bottom and the lane [L the run ledgers]).
+        arm_weapon(&mut w, 0x12, "the geisha-1 re-entry rifle");
+        let ki = hostage_killer(&w, at);
+        let was = w.answer_hostage_killers;
+        w.answer_hostage_killers = false;
+        w.leg_abort_on_spotted = ki;
         w.lenient = true;
+        w.walk_to(Wp::new(-35.75, 6.43, 4.6).r(0.6), "the geisha-1 plate gap");
+        w.leg_abort_on_spotted = None;
+        walker::with_glass_sight(|| {
+            // Into the gap until the killer is in sight within 9 u (the leg's own return fire
+            // answers him the moment he shoots).
+            w.leg_abort_on_sight = ki;
+            w.leg_abort_sight_within = 9.0;
+            for (k, p) in [[-36.4, 6.43, 4.1], [-37.3, 6.43, 4.0], [-38.9, 6.43, 4.7], [-38.95, 6.40, 7.3], [-40.76, 6.43, 7.74]].iter().enumerate() {
+                if w.walk_to(Wp::new(p[0], p[1], p[2]).r(0.6), &format!("the geisha-1 gap run-in {k}")) == u32::MAX - 1 { break; }
+            }
+            w.leg_abort_on_sight = None;
+            w.leg_abort_sight_within = f32::INFINITY;
+        });
+        w.answer_hostage_killers = was;
+        if let Some(ki) = ki {
+            // The stand itself (no-op when the run-in's return fire already killed him).
+            let killed = walker::with_glass_sight(|| {
+                let seen = hold_for_sight(&mut w, ki, 240);
+                eprintln!("[02] the geisha-1 gap stand: killer {ki} exposed {seen}");
+                settle_aim(&mut w, ki, 60, 0.06);
+                w.stand_and_fire(ki, 480)
+            });
+            eprintln!("[02] the geisha-1 gap stand: killer {ki} killed {killed}");
+            status(&w, "the geisha-1 gap stand");
+        }
+        // A killer still alive is answered from range (the run-in spent his clock).
+        w.killer_close_in_over = 14.0;
         w.walk_to(Wp::new(-37.34, 6.43, 6.70).r(1.0), "the geisha-1 room mouth");
         w.walk_to(Wp::new(-41.56, 6.43, 7.83).r(1.0), "the geisha-1 room");
+        w.killer_close_in_over = 6.0;
         w.lenient = false;
         w.walk_nav_to(at, "back to the geisha-1 room", 1.0);
+        // The room's shotgun (walk-02-00agent-1129): the gap kills are return-fire kills, so the
+        // per-round scoop in `clear_captors_real` never runs, and the stair-bottom lane arm then
+        // cycled a wheel without the 0x1c in the sniper's lane until he killed Bond [L this
+        // task's 16-value stop sweep: every stop dead at the stair bottom]. The captain's 0x1c
+        // drop lies ~4 u from her. Only the shotgun: the 0x0e drop beside her pushed the 0x12
+        // off the wheel (the stair-top arm then read no rifle [L]).
+        let sg = {
+            let sim = w.scene.sim.as_ref().unwrap();
+            let bp = sim.bond.pos;
+            sim.drones.pickups.iter().filter(|p| !p.gone && p.kind == 0 && p.weapon == 0x1c)
+                .map(|p| [p.m[3][0], p.m[3][1], p.m[3][2]])
+                .find(|q| dxz(*q, bp) < 8.0 && (q[1] - bp[1]).abs() < 2.2)
+        };
+        if let Some(q) = sg {
+            eprintln!("[02] the geisha-1 room shotgun: scooping ({:.1},{:.1},{:.1})", q[0], q[1], q[2]);
+            // 0.9 arrive, lenient: the 0.4 walk wedged 3000 ticks on the drop's ledge [L].
+            w.lenient = true;
+            w.walk_nav_to(q, "the geisha-1 room shotgun", 0.9);
+            w.lenient = false;
+            let took = w.scene.sim.as_ref().unwrap().drones.pickups.iter().any(|p| p.gone && p.weapon == 0x1c && dxz([p.m[3][0], p.m[3][1], p.m[3][2]], q) < 0.1);
+            eprintln!("[02] the geisha-1 room shotgun: taken {took}");
+        }
+        arm_weapon(&mut w, 0x02, "the geisha-1 room re-arm");
     }
     clear_captors_real(&mut w, at, "geisha 1", difficulty >= 3, difficulty >= 3);
     for _ in 0..240 {
@@ -2250,7 +2320,9 @@ fn walk_the_castle_all_objectives_real_health_agent() {
 /// fight (zero cost), and the walk cleared the ambush, the computer shot and geisha-2 at
 /// 8.4 health [L the 2026-11-19 runs I-L].
 #[test]
-#[ignore = "hostage clock (level-audit-hostages-1129): the 00 Agent return to the geisha-1 room crosses killer #5's line on the plate strip (z 3.2-4.8; sighted frame 16438 at (-35.6, 4.6)); the answer fight has only the silenced P99 at 2+15 rounds, runs dry before the 24-hp captain dies, and geisha 1 is executed (geisha 1 saved, :1145). Next lever: an armed re-entry (the 0x1c or a scoop before the room) plus a stop sweep"]
+// walk-02-00agent-1129: GREEN again under the 8 s killer clock (the ignore removed). The re-entry
+// is seen at the plate gap whatever the route; the gap stand on glass sight kills killer #5
+// inside his clock, and the captain's 0x1c drop is scooped for the lane (see the re-entry block).
 // Stream batch 1121: the walk stalled before the bunker (ch 0x81 never rose): the lane
 // drop's loot nav routed back over the west wing and left Bond on the ledge north of the lane,
 // and the bunker-door legs looped. GREEN with the at-the-feet drops walked straight at 00 Agent
