@@ -4,7 +4,7 @@ Scope: `walk_the_infiltration_to_the_delta_exit_real_damage_00agent` (crates/nf-
 The 13, 16 and 1b items of the task moved to other branches.
 
 ## Base run (master 13531b226)
-Death t94732 at (-30.27,1.05,-20.81) on Rook's wake legs. 72000 of those ticks were twelve lenient
+Death t94732 at (-30.27,1.05,20.81) on Rook's wake legs. 72000 of those ticks were twelve lenient
 6000-tick caps. Ten were the south loop's dry-gun scoop on one 0x14 rifle drop at (27.11,0.03,-1.12):
 Bond stood inside the touch radius (1.075 < 1.415, ray clear) and every take returned None
 [L NF_PICKUPLOG]. An owned kind-0 drop is ammo only and Player_EquipAmmo refuses a pool at its cap
