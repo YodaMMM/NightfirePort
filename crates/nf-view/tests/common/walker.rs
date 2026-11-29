@@ -264,7 +264,7 @@ pub struct Walker {
     /// everywhere else; a pure flag read.
     pub leg_abort_on_spotted: Option<usize>,
     /// `leg_abort_on_sight`'s range: the abort fires only with the guard within this many units
-    /// (`f32::INFINITY` by default — every existing user unchanged).
+    /// (`f32::INFINITY` by default — every existing caller unchanged).
     pub leg_abort_sight_within: f32,
     /// Opt-in crouched legs for `walk_to` (real-health-00agent-01-hall-4, d3 only): the dance's
     /// RETREAT legs run crouched — the peek runs measured crouched Bond in the lane taking 0
