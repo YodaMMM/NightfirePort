@@ -4240,6 +4240,9 @@ impl Drone {
             self.set_state(match self.mode { 0x1b | 0x1c => ABSEIL_DEATH, 0x0d => DEATH_ANIM, 0x1d => ASTRONAUT_DEATH, _ => DEATH_BY_EXPLOSION });
             return true;
         }
+        // The inline scream [M 0x146480:116-137]: a blast that leaves a prop-0x32 drone alive
+        // sets +0x4FC |= 2 and broadcasts msg 0x12, before the allow split (no +0xC5 gate).
+        self.hurt_scream(d);
         if !allow {
             // 0x146958-0x14697c: PainTalk, then the resume entry (SetState(0) is a no-op when the
             // resume equals the current state).
@@ -4254,7 +4257,9 @@ impl Drone {
         // mode==0x0d — the old `kind == 0x1d/0x0d` read the wrong field and dropped the +0xD8
         // arm. (The prop-0x32 arm above the gates plays anim 0x47 with the 0xCF datum [M
         // 0x146480 @0x1467f0-0x1467f8] — behaviour_util_getProperty(0x32) with +0x4F8 bit 8
-        // clear — unported here; the old comment's "0x1E plays anim 0x47" misread that gate.)
+        // clear — unported here; the old comment's "0x1E plays anim 0x47" misread that gate.
+        // Correction: 0x1467f0 is the mode-0x1e (bot) arm's CallAnim; the prop-0x32 block at
+        // :116-137 is the scream, ported above.)
         if self.mode == 0x1d { return true; }
         if self.kind == 0x14 { return true; }
         if self.mode == 0x0d { return true; }
@@ -4509,6 +4514,14 @@ impl Drone {
     /// deviation kept for the party-guest reactions (WORKLOG fix-guest-reactions); the cel word
     /// obj+0x20 has no port model.
     fn send_hurt_scream(&mut self, d: &Data) {
+        // The third gate: the mode byte +0xC5 (the port's `mode`) is not 2 [M 0x145e28:11-12].
+        if self.mode != 2 { self.hurt_scream(d); }
+    }
+
+    /// The scream arm shared by `DroneFunc_SendHurtMessage` 0x145e28 and `NDrone2_ExplosiveImpact`
+    /// 0x146480's inline copy [M :116-137]: prop 0x32 and the once-per-life `+0x4F8 & 8` clear →
+    /// `+0x4FC |= 2`, the msg-0x12 broadcast, `+0x4F8 |= 8`. The inline copy has no mode gate.
+    fn hurt_scream(&mut self, d: &Data) {
         if self.prop(d, 0x32) && !self.screamed {
             self.screamed = true;
             // The bit observers take the alarm from [M 0x145e28:14]: PCSX2 07000007, a punched guest's
@@ -4587,6 +4600,9 @@ impl Drone {
         let u8_ = if p3 != 0 { p3 } else { self.state };
         let p3 = if p3 == self.state { 0 } else { p3 };
         self.do_hit_effects(d, rng, frame);
+        // `DroneFunc_SendHurtMessage` [M 0x1461c8:30], after DoHitEffects and BEFORE the death
+        // test: a shot civilian screams (+0x4FC |= 2) whether the bullet kills or not.
+        self.send_hurt_scream(d);
         if self.health <= 0.0 {
             // The death selector by the mode byte +0xc5 [M NDrone2_BulletImpact 0x1461c8:40-52]:
             // 0x1e → BotDeathAnim 0xf2 (not ported — no Bot row in the port's roster), 0x1b/0x1c →
@@ -7749,7 +7765,7 @@ impl Drone {
                 // 0x162d0c-0x162d40] — prop 0x32 set (`behaviour_util_getProperty(0x32, +0x4d8)`), the
                 // once-per-life bit CLEAR (+0x4F8 & 8 — the same bit the hurt scream sets,
                 // DroneFunc_SendHurtMessage 0x145e28:11-13/32, the port's `screamed`), and the active
-                // type id not 2 (`lbu 197($a0)` = +0xC5, the port's `dtype`); then +0x4FC |= 2 and the
+                // type id not 2 (`lbu 197($a0)` = +0xC5, the port's `mode`); then +0x4FC |= 2 and the
                 // msg-0x12 broadcast `NDrone2_DroneAlertToPosition(0,0,0,obj,0x12,obj+0x30,obj+0x20)`
                 // from the victim's position — the same SCREAM queue `send_hurt_scream` uses. The
                 // game's delivery: `DroneAlertToPosition` fills the alert record (source obj +4,
@@ -7764,10 +7780,9 @@ impl Drone {
                 // (MP bots) [M 0x16e060:547-563, 0x1437a0:219-231]. The port's drain (same tick,
                 // flat 20 u, guards → `enemy_alerts`, civilians → CivilianScared) is the documented
                 // deviation; obj+0x20 has no port model.
-                if self.prop(d, 0x32) && !self.screamed && self.dtype != 2 {
-                    self.screamed = true;
-                    self.pending_shout = Some((msg::SCREAM, self.pos));
-                }
+                // +0xC5 is the mode byte (`mode`; `dtype` is +0xC7), and the arm sets the scream
+                // bit +0x4FC |= 2 before the broadcast [M 0x162b98:65-66].
+                if self.mode != 2 { self.hurt_scream(d); }
                 true
             }
             (TASER, msg::TASE) => {
@@ -11631,7 +11646,9 @@ impl Drone {
                 self.vision_on = true; // `+0x4F8 |= 0x10000` [M 0x169940:18]
                 self.call_anim(d, 2, 0, 0);
                 self.air = true;
-                self.hang_rand = 0;
+                // `(int)Rand_FRand(1.0)` [M 0x169940:22-23]: a shared-stream draw whose value
+                // truncates to 0 (FRand(1.0) < 1.0), drawn after the CallAnim, before the Fire.
+                self.hang_rand = rng.frand(1.0) as i32;
                 self.descend_speed = 0.0;
                 self.fire(d, rng, frame, true);
                 true
@@ -22029,6 +22046,10 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                 dr.sound_share = mul(dr.loudness, 0.01);
                 dr.alert = add_noguard(dr.alert, dr.sound_share, true);
                 if let Some(snd) = loudest {
+                    // `build_FindCel(loudest+0x10, glb_world)` must place the loudest sound in a
+                    // room cel before the investigate [M 0x148a30:63-64]; the alertness share
+                    // above is kept either way [M :60-62]. The cel is stored at +0xb00 [M :72].
+                    if d.world.has_scope() && d.world.find_cel(snd.pos).is_none() { continue; }
                     if frame > dr.heard_frame + 60 || peak > dr.heard_peak {
                         dr.sound_pos = snd.pos;
                         dr.heard_frame = frame;
@@ -25234,7 +25255,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                             g.state = 2; // the object is destroyed by the blast
                             break;
                         }
-                        if let Some(t) = d.sfx {
+                        if d.sfx.is_some() {
                             // The bounce sound's gate [M Bullet_CollisionHandler 0x12ce80 — the block at
                             // LAB_0012d4bc]: the flash (`+0x70 & 0x2000`) plays 0x15 and the smoke
                             // (`& 0x20000`) plays 0x13 on the FIRST bounce only (counter == 0); every
@@ -25252,7 +25273,10 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                                 else if flags70b & 0x20000 != 0 { (n == 0).then_some(0x13) }
                                 else if n & 1 == 0 && n < 0xf { Some(0x51c) }
                                 else { None };
-                            if let Some(sid) = id { let h = t.get(sid); self.audio.play3d(h.id, p, None); }
+                            // Heard: `Bullet_CollisionHandler` plays these through the default
+                            // `Sound_Play3D` arm with no `Sound_SetAlertness` after it [M 0x12ce80:412-413,
+                            // :430-432] (0x15/0x13/0x51c: weight 50, outer 15/15/20 [D SFXOutputData]).
+                            if let Some(sid) = id { Self::play_impact_on(&mut self.audio, &mut self.sounds, d, sid, p); }
                         }
                         // `DroneFunc_HandleExplosives` (0x1435f0): the kind-2 explosive entries — a guard with the
                         // fear props within the entry's radius that sees the object sends itself msg 0x21
@@ -25307,7 +25331,11 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                             self.health.flashbang = 600.0 * f;
                             self.health.flash_total = 600.0 * f;
                             self.health.flash_alpha = f;
-                            if let Some(t) = d.sfx { let h = t.get(0x16); self.audio.play3d(h.id, pos, None); }
+                            // `Sound_Play3D(100, -1, -1, 0x16, blast, 0, 0, 0)` [M 0x12d890:292]: the default
+                            // arm takes the bank's weight (100, outer 45 [D SFXOutputData]) and no
+                            // `Sound_SetAlertness` follows, so the guards hear the bang (`Sound_Alertness`
+                            // 0x1ddc48) beyond the 20 u flash broadcast below. The port played it unheard.
+                            Self::play_impact_on(&mut self.audio, &mut self.sounds, d, 0x16, pos);
                             self.lights.create(10.0, 5.0, pos, [0xff, 0xff, 0xff], 0, 10, 1, 0, &mut self.rng);
                             // The flashbang's own gas puff [M Bullet_DoTrails 0x12d890 decompile :288-290,
                             // disasm 0x12dd60-0x12ddb8]: Gas_Init(0.5, 1.68, cel, blast pos, quat obj+0x50,
@@ -25355,7 +25383,9 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                                 g.smoke_popped = true;
                                 g.state = 1;
                                 g.range += rearm;
-                                if let Some(t) = d.sfx { let h = t.get(0x14); self.audio.play3d(h.id, pos, None); }
+                                // Heard: the default `Sound_Play3D` arm, no `Sound_SetAlertness` after it [M
+                                // 0x12d890:411] (0x14: weight 75, outer 30 [D SFXOutputData]).
+                                Self::play_impact_on(&mut self.audio, &mut self.sounds, d, 0x14, pos);
                                 // `Occlude_Create(pos, rearm, 1)` [M 0x12e114-0x12e1b4]: the cloud visual —
                                 // mesh 0x2000273, the re-arm tick countdown (Occlude_Update 0x17eba0).
                                 // fix-grenade-throw: the port played the pop but spawned no cloud.
@@ -25613,8 +25643,10 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         // on the 0x40 -> 1 transition [M 0x1a9948:86-89] — 07000006's barrel traps #353/#354/#389/#390
         // carry sample 0x11b [D census]. Same routing as the lock's pending_sounds.
         if !self.sss.pending_sounds.is_empty() {
-            for (id, pos) in self.sss.pending_sounds.drain(..) {
-                self.audio.play3d(id as u32, pos, None);
+            // Heard too: the default `Sound_Play3D` arm with no `Sound_SetAlertness` after it [M
+            // 0x1a9948:86-88] (0x11b: weight 100, outer 40 [D SFXOutputData]).
+            for (id, pos) in std::mem::take(&mut self.sss.pending_sounds) {
+                Self::play_impact_on(&mut self.audio, &mut self.sounds, d, id as u32, pos);
             }
         }
         // The sound triggers (`SoundTrigger_Update` 0x1b2790 — the object walk's per-frame pass;
@@ -27063,6 +27095,27 @@ mod abseil_tests {
         // The flush's SetState(0x56) re-enters Attack (FirstAttack → 0 at the latch, the fallback
         // [M 0x164210:69-88]) — Combat for this no-0x18 guard.
         assert_eq!(dr.state, state::COMBAT, "the flush's 0x56 re-enters Attack, whose fallback lands in Combat [M 0x148db0:82 + 0x164210:69-88]");
+    }
+
+    /// `NDrone2_DSTATE_AbseilHang` 0x169940 ENTER draws `Rand_FRand(1.0)` once from the shared
+    /// stream and stores its truncation (always 0) at DCVars+0x1c [M 0x169940:22-23]. The
+    /// guard already fires, so `DroneWeap_Fire` reschedules nothing [M 0x17a8c0:9-14].
+    #[test]
+    fn abseil_hang_enter_draws_one_frand() {
+        empty_data!(0x0700_0011, d_keep, d);
+        for seed in [1u32, 7, 0x5eed, 99] {
+            let mut dr = drone_at([0.0, 10.0, 0.0]);
+            dr.state = state::ABSEIL_HANG;
+            dr.firing = true;
+            dr.hang_rand = 5;
+            let mut rng = Rng::new(seed);
+            let mut twin = rng.clone();
+            dr.send(&d, &mut rng, 1, msg::ENTER);
+            assert_eq!(rng.draws, 1, "one Rand_FRand(1.0) [M 0x169940:22]");
+            twin.frand(1.0);
+            assert_eq!((rng.x, rng.y), (twin.x, twin.y), "the draw is an FRand step (x then y)");
+            assert_eq!(dr.hang_rand, 0, "(int) of FRand(1.0) is 0");
+        }
     }
 
     /// G-055 (drone-block-swaps): `DroneFunc_FirstAttack`'s alternate-state tail
