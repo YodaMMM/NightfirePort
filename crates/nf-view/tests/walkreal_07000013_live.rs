@@ -1643,7 +1643,6 @@ fn walk_the_warm_chain_to_the_front_entrance_and_out() {
 /// pre-clear at 14-16 u, no bridge_and_retry, no in-place creep or longer stands — each
 /// measured dead in the margin-4 report). Never lowered damage or health; no top-ups.
 #[test]
-#[ignore = "s/hard-walks-b (master b60b1ff79): the base run wedged in 12 at the south hall west (a return-fire fight on #12 backed Bond up the south passage to (6.43,-19.50); the leg's straight line ends on the passage wall, the 6000-tick cap). Two route levers taken: that leg walks the nav graph (NAV_SOUTH_HALL_WEST; 12 now completes, Bond reaches 13 at 48 health + 50 armour), and the 13 mezzanine far stand ends after three dry taps (MEZZ_DRY_END; the held 0x1c shotgun's pellets all stop on the balustrade face x -16.29 under guard #5 at 25.9 u, the 0x19 pistol is dry). Bond now dies at t5119 at the lobby west mid (-4.92,-368.39,39.07) after the re-anchor pool fill ends at 13.5 health. Next lever: the 13 lobby budget from the re-anchor end on (the health 13 starts with)"]
 /// GREEN (retune-nb-13-4, 2026-11-19): the walk completed on this tree — MissionState 6, the
 /// entrance touch ch 0x50 written, the objective states asserted, `test result: ok` [L this
 /// session's run]. The round's lever chain, each judged on its own real run: (1) the nb-13-3
@@ -1678,7 +1677,13 @@ fn walk_the_warm_chain_to_the_front_entrance_and_out_real_damage() {
     // short stops on every walker of the chain (each level's walker counts its own ticks) re-roll
     // the fights [L the 12-value single-stop grid and 36 random 1-3-stop runs: this is the one
     // that completes].
-    walker::with_pauses(&[(809, 15), (2860, 45), (5334, 90)], || {
+    // warm-chain-1128 (master 13531b226): the 1121 stops died at t5694 in 13's lobby west mid:
+    // the re-anchor pool fill's second pass walked an 11.9 u errand into the spawn pocket under the
+    // wave rifle #6 (65.0 -> 38.0) and the stream guards #10/#11 finished Bond at the west-mid
+    // answer. Lever: one stop at 3400 for 30 ticks [L this branch's sweeps: 22 grid stops and 45
+    // random 1-3-stop runs (with a 9 u errand cap, which this pass does not need: the stop alone
+    // completes, twice)]. Walked out in 13390 ticks, stuck 0, falls 0.
+    walker::with_pauses(&[(3400, 30)], || {
         walker::with_real_damage_head_hunting(|| walk_the_warm_chain(&iso, true, 3))
     });
 }

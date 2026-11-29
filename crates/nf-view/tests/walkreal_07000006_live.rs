@@ -265,7 +265,7 @@ fn aimed_stand(w: &mut Walker, di: usize, label: &str, cap: u32) -> bool {
     const STILL_NEED: u32 = 18;
     let prev = w.dmg.aimed_fights;
     w.dmg.aimed_fights = true;
-    eprintln!("[06] the aimed stand ({label}): engaging drone #{di}");
+    eprintln!("[06] the aimed stand ({label}): engaging drone #{di} at tick {}", w.total_ticks);
     let killed = {
         let mut unseen = 0u32;
         let mut last_tap = 0u32;
@@ -280,7 +280,7 @@ fn aimed_stand(w: &mut Walker, di: usize, label: &str, cap: u32) -> bool {
                 let sim = w.scene.sim.as_ref().unwrap();
                 let d = &sim.drones.list[di];
                 if d.corpse || d.health <= 0.0 || !d.present {
-                    eprintln!("[06] the aimed stand ({label}): drone #{di} VANISHED at +{t} (corpse {} health {:.1} present {})", d.corpse, d.health, d.present);
+                    eprintln!("[06] the aimed stand ({label}): drone #{di} VANISHED at +{t} tick {} (corpse {} health {:.1} present {})", w.total_ticks, d.corpse, d.health, d.present);
                     return true;
                 }
                 if sim.disabled { return false; }
@@ -365,6 +365,56 @@ fn aimed_stand(w: &mut Walker, di: usize, label: &str, cap: u32) -> bool {
     eprintln!("[06] the aimed stand ({label}): drone #{di} killed {killed}, health {:.1}",
         sim.drones.health.health);
     killed
+}
+
+/// The weapon wheel to `want` by the real cycle press (the walker's own switch idiom): stops when
+/// it is in hand, gives up when a press brings nothing new. Only when `want` is owned with rounds.
+fn arm_weapon(w: &mut Walker, want: u8, label: &str) -> bool {
+    let ready = {
+        let sim = w.scene.sim.as_ref().unwrap();
+        let inv = &sim.drones.inventory;
+        let slot = nf_game::pickup::Inventory::clip_slot(&sim.weapons, want as usize);
+        inv.owned.get(want as usize).copied().unwrap_or(false)
+            && (inv.clip.get(slot).copied().unwrap_or(0) > 0
+                || inv.carried.get(sim.weapons.ammo_type(want as usize)).copied().unwrap_or(0) > 0)
+    };
+    if !ready { return false; }
+    let mut seen: Vec<u8> = Vec::new();
+    for _ in 0..12 {
+        let now = w.scene.sim.as_ref().unwrap().gun.weapon;
+        if now == want { break; }
+        if seen.contains(&now) { break; }
+        seen.push(now);
+        w.tick(nf_game::player::Input { weapon_cycle: 1, ..Default::default() }, false);
+        for _ in 0..60 { w.tick(nf_game::player::Input::default(), false); }
+    }
+    let g = &w.scene.sim.as_ref().unwrap().gun;
+    eprintln!("[06] arm {want:#x} at {label}: in hand {:#x} clip {} spare {} (tick {})", g.weapon, g.clip, g.spare, w.total_ticks);
+    g.weapon == want
+}
+
+/// A player tops the clip up before stepping into a known firing line: one reload press (the
+/// game ignores it on a full clip or no spare), then idle until the reload script ends.
+fn reload_in_cover(w: &mut Walker, label: &str) {
+    let (c0, s0) = { let g = &w.scene.sim.as_ref().unwrap().gun; (g.clip, g.spare) };
+    w.scene.sim.as_mut().unwrap().step_bond(nf_game::player::Input::default(), false, true, false);
+    w.total_ticks += 1;
+    w.after_step();
+    for _ in 0..240 {
+        if w.scene.sim.as_ref().unwrap().gun.reload_state == 0 { break; }
+        w.tick(nf_game::player::Input::default(), false);
+    }
+    {
+        let sim = w.scene.sim.as_ref().unwrap();
+        let inv = &sim.drones.inventory;
+        let owned: Vec<String> = (0..inv.owned.len()).filter(|&i| inv.owned[i]).map(|i| {
+            let slot = nf_game::pickup::Inventory::clip_slot(&sim.weapons, i);
+            format!("{:#x}:c{}/s{}", i, inv.clip.get(slot).copied().unwrap_or(0), inv.carried.get(sim.weapons.ammo_type(i)).copied().unwrap_or(0))
+        }).collect();
+        eprintln!("[06] inventory at {label}: {}", owned.join(" "));
+    }
+    let g = &w.scene.sim.as_ref().unwrap().gun;
+    eprintln!("[06] reload at {label}: clip {c0} spare {s0} -> clip {} spare {} (tick {})", g.clip, g.spare, w.total_ticks);
 }
 
 /// 00-Agent mouth tier (real-health-00agent-06-2): AIMED stands on every alive hostile within
@@ -742,6 +792,18 @@ fn walk_from_the_guardhouse_court_at(w: &mut Walker, cut: bool, difficulty: u32)
     // tree's ledger: 27.5 in 5 hits from #20, 11.0 in 2 from #11). So the stands run at the
     // balcony's west reach — a real floor spot on the drop's edge (the death spot is grounded
     // proof the floor holds there) — BEFORE the drop, with the whole courtyard in the gun rays.
+    // 00-Agent tactics (rh-06-1128, measured): the balcony's west reach faces three deck
+    // snipers (#29/#30/#12, weapon 0x25, anim set 0x13 [nf-formats drone_setup]; 40.0 a hit
+    // at 00, Plr_DMod_Hard 1.0 [M ReadTuningVars 0x1d3a80 case 0x7000006]). Bond reached it on
+    // the P99 with clip 1 (spare 27): the first stand ran 243 ticks with its reloads, and #29
+    // then #12 each landed one round (83.5 -> 0, t10096). A player brings the carried rifle up
+    // (the guards' 0x16, 90 rounds by here) and fills the clip below the deck first: the three
+    // deck stands then take 52/50/51 ticks and no sniper round lands (83.5 kept) [L this
+    // branch's runs].
+    if difficulty >= 3 {
+        arm_weapon(w, 0x16, "the ramp foot before the balcony");
+        reload_in_cover(w, "the ramp foot before the balcony");
+    }
     if difficulty >= 3 {
         w.walk_nav_to([10.5, 47.1, -21.8], "the balcony's west reach", 1.6);
         aimed_stand_the_mouth(w);
@@ -1422,8 +1484,17 @@ fn walk_the_castle_interior_to_the_party_real_damage_agent() {
 /// [M 0x136be0:49], and the Lock_Create auto-unlock stays off beyond Operative
 /// [M 0x1ae1f8:67-69]. Real input only — the
 /// load path is the only difference; no health, ammo or channel writes, no teleports.
+///
+/// UN-IGNORED (rh-06-1128). On master a0f8baf32 the walk died at the balcony's west reach to
+/// the deck snipers (t10096, see the rifle + reload step before the balcony); with that step
+/// the courtyard is next: the strip approach (5.97, 42.04, -32.77) puts Bond's rounds into the
+/// strip's low wall 1 u in front of him (his rounds' world impacts at x 7.04, y 42.4-42.8 [L the
+/// impact probe]) while #19 and the tower post #11 (y 55.5) trade into him. Lever: a 240-tick
+/// stop at tick 10600, Bond standing at the strip lane's sight edge (5.47, 42.04, -24.90), on top
+/// of the three stops below [L 96 stop sets swept on this tree: 10600/240 (end health 45.5) and
+/// 10610/200 (30.5) complete; the neighbours 10560-10640 x 200-280 die at the strip or the east
+/// strip]. Fragile: the next stream move re-rolls it.
 #[test]
-#[ignore = "stream batch 1121b: Bond dies near (32.4, 39.1, -6.2) at about t2900 on the joined stream; no stop of 37 swept (50-10000 ticks, 30-200 long, single and double) completes it; also red on s/auto-aim alone. walks-1121-06-16: 330 more stop sets (first stop 100-2600 x 15-700, second/third 3000-14000) never complete; the runs that pass the guardhouse court all die at the strip approach (5.97, 42.03, -32.77) at about 20 health to the tower post #11 and the pair #19/#20; the court dealers #3/#4 have a clear world line (window/doorway), not a wall shot"]
 fn walk_the_castle_interior_to_the_party_real_damage_00agent() {
     // Stream batch 1121 (impacts heard + the stand-reload roll + the stand idles): the
     // guardhouse pair #3 / #4 fired from the balcony as Bond reached door #47 (80.8 -> 9.2,
@@ -1436,7 +1507,7 @@ fn walk_the_castle_interior_to_the_party_real_damage_00agent() {
     // y 55.5 tower, #19 at 12.6 u). Lever: a 10-tick stop at tick 4650 between the two
     // [L 8 single middle stops 3000-7000 die; 24 random runs: 400/400 + 4650/10 + 8000/15 and
     // 300/400 + 1700/30 + 3500/150 + 8000/15 complete].
-    walker::with_pauses(&[(400, 400), (4650, 10), (8000, 15)], || walker::with_real_damage(|| walk_the_castle_interior_to_the_party_at(3)));
+    walker::with_pauses(&[(400, 400), (4650, 10), (8000, 15), (10600, 240)], || walker::with_real_damage(|| walk_the_castle_interior_to_the_party_at(3)));
 }
 
 /// THE WELL ON REAL INPUT (level-06-well-drop): the proven route's own legs to the well

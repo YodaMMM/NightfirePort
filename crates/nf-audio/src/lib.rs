@@ -16,19 +16,45 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug)]
 pub struct Pcm { pub data: Vec<i16>, pub loop_start: Option<usize> }
 
+/// The key-on's re-use reason and the sound's global obligations, for a detached tail.
+///
+/// The game frees a voice only on the SPU's own end, so on the PS2 a voice still sounding is never
+/// re-keyed by a free; a steal keys the victim off first (`SFXSetup` 0x4220 sets the victim's
+/// delete flag item+0x28c, `SFXUpdate` 0x4ee4's kill loop runs `KillSFX` 0x1ea4 = `SampleKeyOff`
+/// 0x978 + `ES_UnLockVoiceHandle` 0x4e4 per channel) [M SFX.IRX]. The port's driver frees on its
+/// frame clock; `after_end` marks a key-on to a voice the driver freed that way (no key-off), the
+/// only case the mixer may let the old occupant play out.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PlayTail {
+    /// The voice was freed by the driver's end test on the frame clock, not by a key-off.
+    pub after_end: bool,
+    /// The sound started while an NIS played (`StartedWhenNisPlaying`).
+    pub nis: bool,
+    /// The sound's effect pauses while an NIS plays (`PauseInNis`).
+    pub pause_in_nis: bool,
+}
+
 /// A command to the voices.
 #[derive(Clone, Debug)]
 pub enum Cmd {
     /// Key on: `voice` (the caller's handle) starts `pcm` at SPU `pitch` (0x1000 = 48 kHz) with volumes 0..1, after
     /// `delay` seconds (the driver keys rear voices on 500 µs after the front ones, `PS2_SendKeyONKeyOff`).
     /// `reverb`: the voice's reverb-send bit (SFXParameters+0x00 `ReverbSend` != 0) routes it through the SPU reverb [M].
-    Play { voice: u32, pcm: Arc<Pcm>, pitch: u32, left: f32, right: f32, delay: f32, reverb: bool },
+    /// `tail`: why the voice was free and what the sound obeys once detached (see [`PlayTail`]).
+    Play { voice: u32, pcm: Arc<Pcm>, pitch: u32, left: f32, right: f32, delay: f32, reverb: bool, tail: PlayTail },
     /// New pitch and volumes for a playing voice.
     Set { voice: u32, pitch: u32, left: f32, right: f32 },
     /// Key off (the voice stops at once — *deviation*: no ADSR release).
     Stop { voice: u32 },
     /// Every voice off.
     StopAll,
+    /// The driver's global state for detached tails (sent every update and on the pause edge):
+    /// `gain` the global sfx level (master, mute, fade, under water) as a final-volume factor,
+    /// `hold` the global pause, `nis_hold` an NIS playing (holds `PauseInNis` tails).
+    Tails { gain: f32, hold: bool, nis_hold: bool },
+    /// Key off detached tails: all of them (`nis_only` false: a remove-all, the level's reset) or
+    /// those of sounds started while an NIS played (the skip's / NIS end's fade-kill).
+    StopTails { nis_only: bool },
     /// Music (the stream's two SPU voices): append stereo PCM at 32 kHz to the queue.
     MusicAppend(Vec<[i16; 2]>),
     /// Drop queued music from absolute music sample `at` on (an instant jump's new data replaces it).
@@ -70,6 +96,14 @@ struct Voice {
     rel_pos: f64,
     /// Reverb-send bit (SFXParameters+0x00 `ReverbSend` != 0): routes the voice through the SPU reverb [M].
     reverb: bool,
+    /// A one-shot whose voice the driver re-used before the mixer finished it (see `Cmd::Play` in
+    /// `Mixer::mix`): it plays out its own samples; per-voice commands for its id go to the new
+    /// occupant, the global ones (`Tails`, `StopTails`, `StopAll`) still reach it.
+    detached: bool,
+    /// The key-on's flags: for a detached tail, what its sound obeys.
+    tail: PlayTail,
+    /// The global tail gain when this voice was keyed on (its volumes already carry it).
+    gain0: f32,
 }
 
 /// The SPU reverb: the SPU2 effect area running the game's mode-4 (STUDIO_3) preset through the
@@ -158,35 +192,65 @@ impl Shared {
 /// verbatim from `Output::open`'s closure (fix-pause-audio) so the pause hold is testable headless.
 struct Mixer { voices: Vec<Voice>, music: MusicVoice, reverb: Reverb, rate: u32, channels: usize, music_step: f64, step_scale: f64,
     /// Device frames mixed so far (the sound log's output clock, `NF_SOUND_LOG`).
-    frames: u64 }
+    frames: u64,
+    /// The driver's last `Cmd::Tails`: the global gain, the pause and the NIS hold.
+    tail_gain: f32, tail_hold: bool, tail_nis_hold: bool }
 
 impl Mixer {
     fn new(rate: u32, channels: usize) -> Mixer {
         Mixer { voices: Vec::new(), music: MusicVoice::default(), reverb: Reverb::new(rate), rate, channels,
-            music_step: MUSIC_RATE / rate as f64, step_scale: SPU_RATE / rate as f64 / 4096.0, frames: 0 }
+            music_step: MUSIC_RATE / rate as f64, step_scale: SPU_RATE / rate as f64 / 4096.0, frames: 0,
+            tail_gain: 1.0, tail_hold: false, tail_nis_hold: false }
     }
 
     fn mix(&mut self, s: &mut Shared, out: &mut [f32]) {
         for c in s.cmds.drain(..) {
             match c {
-                Cmd::Play { voice, pcm, pitch, left, right, delay, reverb } => {
+                Cmd::Play { voice, pcm, pitch, left, right, delay, reverb, tail } => {
                     if sound_log() {
-                        if let Some(v) = self.voices.iter().find(|v| v.id == voice) {
+                        if let Some(v) = self.voices.iter().find(|v| v.id == voice && !v.detached) {
                             eprintln!("[mix] t{} voice {voice} replaced at {:.0}/{} releasing {}", self.frames, v.pos, v.pcm.data.len(), v.releasing);
                         }
                         eprintln!("[mix] t{} key-on voice {voice} len {} pitch {pitch:#x}", self.frames, pcm.data.len());
                     }
-                    self.voices.retain(|v| v.id != voice);
+                    // The game frees a voice only when the SPU says it is done: `HasSampleEnded`
+                    // (SFX.IRX 0x6ac) reads `psiIsSamplePlaying` → `PS2_CheckKeyOn2` 0xda1c, whose
+                    // silence bits `PS2_SendKeyONKeyOff` 0xd544 fills each update from the voice's
+                    // hardware ENVX (`sceSdGetParam(voice<<1 | 0x500)` == 0); a streamed voice ends on
+                    // `ES_HasStreamEnded` 0x7b24 (state 10), which `SFXUpdateStreams` 0xa1a0 sets when
+                    // the hardware play position (`psiStreamGetPlayPos` 0x143f4, SD_VA_NAX) passes the
+                    // end marker. The port's driver ends voices on the 60 Hz frame clock instead (the
+                    // sim reads the same frame on every machine), which matches the SPU while the
+                    // device keeps pace with the logic. When the device runs behind (a long frame and
+                    // its catch-up ticks), the driver frees and re-keys a voice the mixer is still
+                    // playing; on the SPU that one-shot would still hold its voice. So the old
+                    // occupant, an un-released one-shot with samples left, is detached and plays out
+                    // to its last sample instead of being cut off by the new key-on.
+                    // Only a re-key after the driver's own end test (`tail.after_end`): a steal or a
+                    // stop keyed the old occupant off first, and the SPU's key-on cuts that one.
+                    for v in self.voices.iter_mut().filter(|v| v.id == voice && !v.detached) {
+                        let unfinished = tail.after_end && !v.releasing && v.pcm.loop_start.is_none() && (v.pos as usize) < v.pcm.data.len();
+                        if unfinished {
+                            if sound_log() { eprintln!("[mix] t{} voice {voice} detached at {:.0}/{} (re-keyed before its end)", self.frames, v.pos, v.pcm.data.len()); }
+                            v.detached = true;
+                        }
+                    }
+                    self.voices.retain(|v| v.id != voice || v.detached);
                     self.voices.push(Voice { id: voice, pcm, pos: 0.0, pitch, left, right, wait: (delay * self.rate as f32).round() as usize,
-                        env: 1.0, releasing: false, rel_pos: 0.0, reverb });
+                        env: 1.0, releasing: false, rel_pos: 0.0, reverb, detached: false, tail, gain0: self.tail_gain });
                 }
-                Cmd::Set { voice, pitch, left, right } => if let Some(v) = self.voices.iter_mut().find(|v| v.id == voice) { (v.pitch, v.left, v.right) = (pitch, left, right); },
+                Cmd::Set { voice, pitch, left, right } => if let Some(v) = self.voices.iter_mut().find(|v| v.id == voice && !v.detached) { (v.pitch, v.left, v.right) = (pitch, left, right); },
                 // Key-off: begin the ADSR release (the voice stays until `env` reaches 0) [M ADSR2 RR].
-                Cmd::Stop { voice } => if let Some(v) = self.voices.iter_mut().find(|v| v.id == voice) {
+                Cmd::Stop { voice } => if let Some(v) = self.voices.iter_mut().find(|v| v.id == voice && !v.detached) {
                     if sound_log() && !v.releasing { eprintln!("[mix] t{} key-off voice {voice} at {:.0}/{}", self.frames, v.pos, v.pcm.data.len()); }
                     v.releasing = true;
                 },
                 Cmd::StopAll => { for v in &mut self.voices { v.releasing = true; } }
+                Cmd::Tails { gain, hold, nis_hold } => (self.tail_gain, self.tail_hold, self.tail_nis_hold) = (gain, hold, nis_hold),
+                Cmd::StopTails { nis_only } => for v in self.voices.iter_mut().filter(|v| v.detached && (!nis_only || v.tail.nis)) {
+                    if sound_log() && !v.releasing { eprintln!("[mix] t{} detached voice {} stopped at {:.0}/{}", self.frames, v.id, v.pos, v.pcm.data.len()); }
+                    v.releasing = true;
+                },
                 Cmd::MusicAppend(pcm) => self.music.queue.extend(pcm),
                 Cmd::MusicTruncate(at) => { let keep = at.saturating_sub(self.music.front) as usize; self.music.queue.truncate(keep); }
                 Cmd::MusicGain(g) => self.music.gain = g,
@@ -197,11 +261,16 @@ impl Mixer {
         out.iter_mut().for_each(|x| *x = 0.0);
         let channels = self.channels;
         let frames = out.len() / channels;
-        let mut ended = Vec::new();
+        // Per voice slot: did it end this mix (a detached tail shares its id with the new occupant).
+        let mut done = vec![false; self.voices.len()];
         // The per-frame dry signal of every reverb-routed voice (fed to the reverb delay line after the mix).
         let mut rev_buf: Vec<[f32; 2]> = vec![[0.0; 2]; frames];
-        for v in &mut self.voices {
+        for (vi, v) in self.voices.iter_mut().enumerate() {
             let n = v.pcm.data.len();
+            // A detached tail obeys the driver's global pause and NIS hold (pitch 0: it waits) and
+            // follows the global level relative to its key-on's.
+            if v.detached && (self.tail_hold || (self.tail_nis_hold && v.tail.pause_in_nis)) { continue; }
+            let tg = if v.detached { if v.gain0 > 0.0 { self.tail_gain / v.gain0 } else { 0.0 } } else { 1.0 };
             let step = v.pitch as f64 * self.step_scale;
             let mut fi = 0usize;
             while fi < frames {
@@ -209,12 +278,12 @@ impl Mixer {
                 let i = v.pos as usize;
                 if i >= n {
                     if let Some(l) = v.pcm.loop_start { if l < n { v.pos = l as f64 + (v.pos - n as f64); continue; } }
-                    if !v.releasing { ended.push(v.id); break; }
+                    if !v.releasing { done[vi] = true; break; }
                 }
-                if v.releasing && v.env <= 0.0 { ended.push(v.id); break; }
+                if v.releasing && v.env <= 0.0 { done[vi] = true; break; }
                 // The SPU's 4-point Gaussian interpolation (G-032d): i = the pitch counter's bit 4–11 [M nocash].
                 let smp = resample_gauss(&v.pcm.data, v.pos) as f32 / 32768.0;
-                let g = smp * v.env;
+                let g = smp * v.env * tg;
                 let (li, ri) = (fi * channels, fi * channels + 1);
                 match channels { 1 => out[li] += g * (v.left + v.right) * 0.5, _ => { out[li] += g * v.left; out[ri] += g * v.right; } }
                 if v.reverb { rev_buf[fi][0] += g * v.left; rev_buf[fi][1] += g * v.right; }
@@ -225,12 +294,15 @@ impl Mixer {
             }
         }
         if sound_log() {
-            for v in self.voices.iter().filter(|v| ended.contains(&v.id)) {
-                eprintln!("[mix] t{} voice {} ended at {:.0}/{} ({})", self.frames, v.id, v.pos, v.pcm.data.len(), if v.releasing { "released" } else { "sample end" });
+            for v in self.voices.iter().zip(&done).filter(|x| *x.1).map(|x| x.0) {
+                eprintln!("[mix] t{} voice {}{} ended at {:.0}/{} ({})", self.frames, v.id, if v.detached { " (detached)" } else { "" }, v.pos, v.pcm.data.len(), if v.releasing { "released" } else { "sample end" });
             }
         }
         self.frames += frames as u64;
-        self.voices.retain(|v| !ended.contains(&v.id));
+        // The end flags the driver reads are its own voices' (a detached tail's id now names the new occupant).
+        let ended: Vec<u32> = self.voices.iter().zip(&done).filter(|x| *x.1 && !x.0.detached).map(|x| x.0.id).collect();
+        let mut k = 0;
+        self.voices.retain(|_| { k += 1; !done[k - 1] });
         // The SPU reverb: each reverb-routed voice's dry signal feeds the effect area at full send;
         // the wet output returns scaled by EVOL (reverb.rs has the register-exact preset) [M §5.5].
         if self.reverb.depth > 0.0 && channels > 1 {
@@ -257,7 +329,7 @@ impl Mixer {
         }
         for x in out.iter_mut() { *x = (*x * OUTPUT_GAIN).clamp(-1.0, 1.0); }
         s.ended.extend(ended);
-        s.playing = self.voices.iter().map(|v| v.id).collect();
+        s.playing = self.voices.iter().filter(|v| !v.detached).map(|v| v.id).collect();
         s.music_played = self.music.front;
     }
 }
@@ -618,7 +690,7 @@ mod tests {
         let mut m = Mixer::new(48_000, 2);
         let mut c = VoiceClock::default();
         let pcm = |n: usize, l: Option<usize>| Arc::new(Pcm { data: vec![100; n], loop_start: l });
-        let play = |voice, n, l, pitch, delay| Cmd::Play { voice, pcm: pcm(n, l), pitch, left: 1.0, right: 1.0, delay, reverb: false };
+        let play = |voice, n, l, pitch, delay| Cmd::Play { voice, pcm: pcm(n, l), pitch, left: 1.0, right: 1.0, delay, reverb: false, tail: Default::default() };
         let first = vec![play(1, 1600, None, 0x1000, 0.0), play(2, 5000, None, 0x759, 0.0), play(3, 3000, None, 0x2000, 0.0005),
             play(4, 700, Some(0), 0x1000, 0.0), play(5, 900, None, 0, 0.0), play(6, 40_000, None, 0x1000, 0.0)];
         let (mut mix_end, mut clk_end) = (Vec::new(), Vec::new());
@@ -654,7 +726,7 @@ mod tests {
         let mut s = Shared::default();
         let mut m = Mixer::new(48_000, 2);
         let pcm = |n: usize| Arc::new(Pcm { data: vec![100; n], loop_start: None });
-        let play = |n| Cmd::Play { voice: 3, pcm: pcm(n), pitch: 0x1000, left: 1.0, right: 1.0, delay: 0.0, reverb: false };
+        let play = |n| Cmd::Play { voice: 3, pcm: pcm(n), pitch: 0x1000, left: 1.0, right: 1.0, delay: 0.0, reverb: false, tail: Default::default() };
         let mut buf = vec![0.0f32; 480 * 2];
         // The old occupant plays, then the driver's kill pass keys it off and frees voice 3.
         s.queue([play(48_000)]);
@@ -683,7 +755,7 @@ mod tests {
         let mut s = Shared::default();
         let mut m = Mixer::new(48_000, 2);
         // A looping voice at pitch 0x1000 (one source sample per output) — the ambient loop.
-        s.cmds.push(Cmd::Play { voice: 1, pcm: std::sync::Arc::new(Pcm { data: (0..1000).map(|i| (i * 7) as i16).collect(), loop_start: Some(0) }), pitch: 0x1000, left: 1.0, right: 1.0, delay: 0.0, reverb: false });
+        s.cmds.push(Cmd::Play { voice: 1, pcm: std::sync::Arc::new(Pcm { data: (0..1000).map(|i| (i * 7) as i16).collect(), loop_start: Some(0) }), pitch: 0x1000, left: 1.0, right: 1.0, delay: 0.0, reverb: false, tail: Default::default() });
         // Music: half a second queued (the port's buffered stream).
         s.cmds.push(Cmd::MusicAppend(vec![[100i16, -100]; 16_000]));
         let mut buf = vec![0.0f32; 480]; // 240 stereo frames per mix
@@ -712,7 +784,7 @@ mod tests {
         assert!(s.music_played > m5, "unpaused the music resumes");
         // Sister: a voice started while the pause is up (the menu click) still advances.
         s.paused = true;
-        s.cmds.push(Cmd::Play { voice: 2, pcm: std::sync::Arc::new(Pcm { data: (0..1000).map(|i| (i * 11) as i16).collect(), loop_start: Some(0) }), pitch: 0x1000, left: 1.0, right: 1.0, delay: 0.0, reverb: false });
+        s.cmds.push(Cmd::Play { voice: 2, pcm: std::sync::Arc::new(Pcm { data: (0..1000).map(|i| (i * 11) as i16).collect(), loop_start: Some(0) }), pitch: 0x1000, left: 1.0, right: 1.0, delay: 0.0, reverb: false, tail: Default::default() });
         m.mix(&mut s, &mut buf);
         let q1 = m.voices.iter().find(|v| v.id == 2).unwrap().pos;
         m.mix(&mut s, &mut buf);

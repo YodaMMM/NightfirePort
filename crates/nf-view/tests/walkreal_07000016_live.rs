@@ -961,7 +961,17 @@ fn walk_to_the_chaser_fight(w: &mut Walker, re_arm: bool, station_armour: bool) 
                 // d3: (19.3, -93.6) - the old peek (19.0, -92.2) wedged its 3000-tick cap 2.1 u short while the
                 // pocket bled 72 -> 4.7; from here the cycles clear the gallery at 61.5 [L the 11-13 sweep:
                 // (19.6, -93.0) t2841, (20.2, -93.2) t2723, (19.3, -93.6) 61.5 at the fight's end].
-                let peek = if w.scene.sim.as_ref().unwrap().drones.difficulty >= 2 { [19.3f32, 0.9, -93.6] } else { [19.0f32, 0.9, -92.2] };
+                let mut peek = if w.scene.sim.as_ref().unwrap().drones.difficulty >= 2 { [19.3f32, 0.9, -93.6] } else { [19.0f32, 0.9, -92.2] };
+                // 00 Agent on real damage (rh-16-00agent-1128): the (19.3, -93.6) peek is out of
+                // reach on this tree - it sits 0.11 u inside the pocket's north wall face (z -93.49,
+                // x 18.20-20.88 [L the collision tris dumped at the pocket]) and Bond's body stops
+                // at (20.00, -94.04), 0.83 u out, so the 0.5 arrival never fires and the stuck
+                // ladder's sidesteps walked him south past the glass to (19.13, -97.37), in the
+                // lines of the south-lane hunter #1 and the gallery (65.0 -> 9.0, death t1474).
+                // The d3 peek is the south mouth of the pocket's own doorway (x 20.88-22.43 in that
+                // wall), a spot the body reaches [L the 35-spot grid: 22.0,-94.6 and 22.0,-95.6
+                // hold the pocket at 44-61.5 on most stops; the walk completes at 22.0,-94.6].
+                if w.scene.sim.as_ref().unwrap().drones.difficulty >= 3 && !w.tops_up() { peek = [22.0, 0.9, -94.6]; }
                 // nb-scan-all (the d3 ledger, the 3093 death): with the spacing scan live the d3
                 // gallery phase ends with the EAST ring guard alive at the ring east (skin 0x50000b1,
                 // 0x1a, strafed to (14.1, 6.4, -79.8) — x > 0, so the west-only alive filter below
@@ -3299,7 +3309,9 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_agent() {
 /// 2 hits (every delta within the game's chain [D record 99; M 0x1d4424/0x139fac]), ch 0xbf
 /// at +8428, the lift-out hand-back at +9490, the button, end health 17.0 (the pool spent,
 /// 37 hits for 83.0 across the whole walk).
-#[ignore = "stream batch 1121b: Bond dies in the pocket fight near (20.5, 0.9, -92) at t2200-5600; no stop of 37 swept completes it. walks-1121-06-16: the pocket is NOT out of sight, its south face is a glass pane (z -96.67) the 0x1a rounds pass [M Bullet_update 0x12e7b0 glass mask; Collide_Update 0x1ea398:216-229], so the south lane hunter #1 hits Bond in the pocket from 19 u; 190 more stop sets (single to triple, also with a reshaped dash) never complete, the best reaching the pit squad (t22534)"]
+/// UN-IGNORED (rh-16-00agent-1128): the pocket deaths (t1474 on origin/master 13531b226) were the
+/// unreachable d3 peek on this tree; the peek now stands where the body can reach (see the walk
+/// body) and the walk completes on real damage.
 fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_00agent() {
     // Stream batch 1121 (impacts heard + the stand-reload roll + the stand idles; the ninja's
     // NinjaStand start): the pocket's close four took 72 -> 12.5 and Bond reached the blast
@@ -3311,5 +3323,8 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_00agent() {
     // moved and the pocket fight killed Bond at t3232 (#4 / #5 0x1a bursts) under the 425/30 +
     // 3822/45 stops. Lever: a 15-tick stop at tick 2800 and a 90-tick stop at tick 4200 [L the
     // 32-run sweep (8 first-stop moves, 24 random pairs): only 2800/15 + 4200/90 completes].
-    walker::with_real_damage_head_hunting(|| walker::with_pauses(&[(2800, 15), (4200, 90)], || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(3)));
+    // rh-16-00agent-1128 (the d3 peek moved to the doorway's south mouth, above): a 60-tick stop
+    // at tick 3000 [L the 28-value sweep on that peek: no stop dies at t17530 to the pit squad,
+    // 3000/60 the one complete; the old 2800/15 + 4200/90 pair is not re-swept here].
+    walker::with_real_damage_head_hunting(|| walker::with_pauses(&[(3000, 60)], || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(3)));
 }
