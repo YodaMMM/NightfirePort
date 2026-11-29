@@ -1808,7 +1808,9 @@ fn the_corner_crosses_like_the_game() {
 #[test]
 fn west_doorway_repro() {
     // Stream batch 1126: lever 1/45 [L the lever sweep on the joined tree; no stop stalls at the west corridor sight window].
-    let mut w = walker::with_pause(1, 45, walk_qworm_and_back);
+    // Stream batch B2 (guard-combat's unarmed first attack joined): 1/45 let alarm runner 6 reach
+    // the alarm at the door jink. Lever: 250/30 [L the 12-value sweep: 250/30, 500/60, 2000/30 pass].
+    let mut w = walker::with_pause(250, 30, walk_qworm_and_back);
     let legs: [([f32; 3], &str); 15] = [
         ([-7.5, 1.3, 14.5], "ring: the security centre's west door"),
         ([-7.5, 1.3, 16.5], "ring: the west hall north"),
@@ -1868,7 +1870,9 @@ fn bond_stands_at_the_mouth_bridge_edge() {
     // The main walk's own prologue + ring, bit-identical (the objectives 3-5 chain included —
     // the timeline is the phase-setter for the desk lane's patroller).
     // Stream batch 1126: lever 1/45 [L the lever sweep on the joined tree; no stop stalls at the west corridor sight window].
-    let mut w = walker::with_pause(1, 45, walk_qworm_and_back);
+    // Stream batch B2 (guard-combat's unarmed first attack joined): 1/45 let alarm runner 6 reach
+    // the alarm at the door jink. Lever: 250/30 [L the 12-value sweep: 250/30, 500/60, 2000/30 pass].
+    let mut w = walker::with_pause(250, 30, walk_qworm_and_back);
     let ring: [([f32; 3], &str); 23] = [
         ([-7.5, 1.3, 14.5], "ring: the security centre's west door"),
         ([-7.5, 1.3, 16.5], "ring: the west hall north"),
