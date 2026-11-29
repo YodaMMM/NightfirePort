@@ -216,7 +216,7 @@ fn every_objective_banner_shows_the_objectives_own_line() {
             // The queue displays head-first (Text_UpdateMsg ticks the head only); scan every queued
             // banner so a later one still counts as landed.
             for m in &sim.hud.objective_msgs {
-                if !seen.iter().any(|(_, s, _)| *s == m.text) { seen.push((m.status, m.text.clone(), 0)); }
+                if !seen.iter().any(|(_, s, _)| *s == m.text) { seen.push((m.status, m.text.clone(), m.label)); }
             }
         }
         let lang = scene.sim.as_ref().unwrap().lang.as_ref().expect("USATxt.dat loaded");
@@ -225,10 +225,13 @@ fn every_objective_banner_shows_the_objectives_own_line() {
         for id in &want {
             let line = lang.bind(*id).unwrap_or_else(|| panic!("objective text {id:#x} of {level:08x} must bind"));
             assert!(!line.is_empty(), "objective text {id:#x} binds to a real line");
-            assert!(seen.iter().any(|(_, s, _)| s == line),
+            // A line wider than the box queues one node per wrapped line (`Text_AddMsg` 0x1b0c30
+            // [M :190-290]): the nodes of one objective, in queue order, rejoin into its line.
+            let joined = seen.iter().filter(|(_, _, l)| l == id).map(|(_, s, _)| s.as_str()).collect::<Vec<_>>().join(" ");
+            assert!(seen.iter().any(|(_, s, _)| s == line) || joined == line,
                 "{level:08x}: the banner for {id:#x} shows the bound line {line:?} (seen {:?})",
                 seen.iter().map(|(_, s, _)| s).collect::<Vec<_>>());
-            assert!(seen.iter().any(|(st, s, _)| *st == 0x0200_0051 && s == line),
+            assert!(seen.iter().any(|(st, s, l)| *st == 0x0200_0051 && (s == line || l == id)),
                 "the status id above the body is 0x02000051 NEW OBJECTIVE");
         }
         eprintln!("[banner] {level:08x}: {} objective(s) {:?} → their own lines", want.len(),
