@@ -88,11 +88,13 @@ fn main() {
     #[cfg(windows)]
     log_to_file_if_unkept(if game { "nf-view.log" } else { "launcher.log" }, game);
     start_line(game);
+    nf_view::startup::step(nf_view::startup::Step::Start);
     nf_view::native_crash::test_fault_if_requested();
     let result = if game { nf_view::run() } else { nf_view::launcher::run() };
     if let Err(e) = result {
         let msg = format!("{e:#}");
         eprintln!("NightfirePort: {msg}");
+        nf_view::startup::abandon();
         nf_view::launcher::platform::fatal(&msg);
         std::process::exit(1);
     }

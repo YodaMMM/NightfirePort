@@ -58,6 +58,13 @@ fn an_access_violation_at_start_writes_the_crash_file_and_the_log() {
     assert!(crash.contains("NightfirePort.exe+0x"), "stack frames: {crash}");
     assert!(log.contains("start: game mode"), "the log's start line:\n{log}");
     assert!(log.contains("native crash: exception 0xc0000005"), "the crash in the log:\n{log}");
+    // The step the start had reached, in both (startup.rs), and the vectored handler's line before any handler.
+    assert!(crash.contains("last startup step: start"), "the step in the crash file:\n{crash}");
+    assert!(log.contains("last startup step: start"), "the step in the log:\n{log}");
+    assert!(log.lines().any(|l| l.trim_end() == "step: start"), "the step line:\n{log}");
+    let fc = log.find("first-chance exception 0xc0000005").unwrap_or_else(|| panic!("the first-chance line:\n{log}"));
+    assert!(fc < log.find("native crash:").unwrap(), "the first-chance line comes first:\n{log}");
+    assert!(log[fc..].contains("write to 0x10, step \"start\""), "the first-chance line names the access and the step:\n{log}");
 }
 
 #[test]
@@ -70,6 +77,9 @@ fn a_piped_start_is_copied_to_the_log_file() {
     assert!(piped.contains("start: game mode"), "the pipe still gets the log:\n{piped}");
     assert!(log.contains("start: game mode"), "the copy in the log file:\n{log}");
     assert!(log.contains("native crash: exception 0xc0000005"), "the crash in the log file:\n{log}");
+    // The relay copied the lines written just before the fault (the filter waits for the pipe to empty).
+    assert!(log.lines().any(|l| l.trim_end() == "step: start"), "the last line before the fault reached the file:\n{log}");
+    assert!(log.contains("last startup step: start"), "{log}");
 }
 
 /// The filter's text without a fault: a code address inside this test exe maps to its module.
