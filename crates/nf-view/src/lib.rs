@@ -9485,6 +9485,40 @@ mod headless_app_harness {
             "the front-end map 07000048 is the level running after the quit");
     }
 
+    /// A pause quit keeps the codename's unlocked missions: the game's unlock flags are the ONE
+    /// `sp_level[i]+0x10` global [M Menu_SetNightfireStatus 0x2023a0 writes it from the save;
+    /// the pause quit 0x204408:141-152 only deletes the manager], so the mission list the quit
+    /// reopens offers every mission the codename had. The fresh pause manager started from the
+    /// boot rows 0-1 and the next save wrote that back over the codename.
+    #[test]
+    fn pause_quit_keeps_the_codenames_unlocked_missions() {
+        let Some(iso) = std::env::var_os("NF_ISO") else { return; };
+        let mut h = HeadlessApp::mission(iso.to_string_lossy().as_ref(), "07000005.bin");
+        let mut profile = nf_game::profile::Profile::default_codename("BOND");
+        profile.progress.set_nightfire_status(0x3f); // rows 0-5
+        // The session a codename load leaves behind: the front end that loaded it (its unlock
+        // mirror set from the MSSN status, `load_codename`) is dropped when the mission starts.
+        let mut loaded = menu::FrontEnd::new();
+        for (i, u) in loaded.unlocked.iter_mut().enumerate() { *u = 0x3f & (1 << i) != 0; }
+        loaded.active_profile = Some("BOND".into());
+        loaded.profile = Some(profile);
+        h.app.profile_session = menu::ProfileSession::from_fe(&loaded);
+        h.frames(5);
+        h.key(KeyCode::Escape);
+        let fe = h.app.fe.as_ref().expect("the pause page");
+        assert_eq!(fe.packed_unlocks(), 0x3f, "the pause manager lost the codename's unlocks");
+        h.key(KeyCode::ArrowDown);
+        h.key(KeyCode::ArrowDown);
+        h.key(KeyCode::Enter);
+        h.key(KeyCode::ArrowUp);
+        h.key(KeyCode::Enter);
+        let loaded = h.pump(25.0, |a| a.level_code == menu::FRONTEND_LEVEL && a.async_load.is_none());
+        assert!(loaded, "the quit never loaded the front-end map");
+        let fe = h.app.fe.as_ref().unwrap();
+        assert_eq!(fe.page, menu::Page::MissionSelect);
+        assert_eq!(fe.packed_unlocks(), 0x3f, "the mission list lost the codename's unlocks");
+    }
+
     /// (d) A level load keeps an online session polled: a fake 6 s load (the session's
     /// timeout is 5 s [M nf-net Config.timeout_ms 5000]) must not drop the peer. The old
     /// frame returned early through the loading screen without the poll — a 5.2 s arena

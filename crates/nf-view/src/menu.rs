@@ -2523,6 +2523,15 @@ pub struct FrontEnd {
     /// level's best at ScoringTable+0x30 [M C_RBDSRECORDS 0x20bf00:26]); the host syncs the
     /// sim's tally in with `sync_profile_progress` before the results save.
     pub profile: Option<nf_game::profile::Profile>,
+    /// The two default codenames' progress words — `def_codename` 0x2e1b18's templates (stride
+    /// 0x38): +0x04 the nightfire status, +0x08 the bonus word, +0x19 the game-complete byte
+    /// [M Menu_MapDefaultCodename 0x1f7fa8 mask 2 / the closing Menu_SetBonus reads them;
+    /// Menu_UpdateDefaultCodename 0x1f8218 writes them back]. Both ship zeroed [D ACTION.ELF
+    /// 0x2e1b18: status 0, bonus 0]; RAM only, never saved.
+    pub default_templates: [DefaultTemplate; 2],
+    /// The default slot in play — `DAT_002e1ae0` when it is 0 or 1 (`None` = a saved codename
+    /// or the boot's 999 [M P_PARISENUM 0x20a648:15]).
+    pub default_slot: Option<u8>,
     /// The codename option values by row control (crate::menu::ADV_ROWS / MP_ROWS / AV_ROWS) [M the profile bytes
     /// the option handlers write — P_CNOPTIONS 0x213f08, P_CNMPOPTIONS 0x2144d8, P_CNAVOPTIONS 0x214818].
     pub opts: std::collections::HashMap<u32, i32>,
@@ -3139,6 +3148,28 @@ pub struct ProfileSession {
     /// `FrontEnd::session_progress`) — the game's BSS globals outlive every manager
     /// [M C_RBDSRECORDS 0x20bf00:19-26 reads them after a fresh manager built].
     pub session_progress: Option<nf_game::progress::Progress>,
+    /// The mission unlock flags — the game's ONE `sp_level[i]+0x10` global (12 bytes, 0x18
+    /// stride [M Menu_SetNightfireStatus 0x2023a0 / Menu_GetNightfireStatus 0x202360]): no
+    /// manager create or delete touches it, so every fresh front end (the pause, the results
+    /// handover) must start from the standing flags. `None` = the boot rows 0-1
+    /// [D sp_level .data]. Without it a pause quit reopened the list on the boot rows and the
+    /// next save wrote that mask over the codename.
+    pub unlocked: Option<[bool; 12]>,
+    /// The default codenames' templates and the slot in play (see the `FrontEnd` fields) —
+    /// statics, so they outlive every manager.
+    pub default_templates: [DefaultTemplate; 2],
+    pub default_slot: Option<u8>,
+}
+
+/// One default codename's progress words [M def_codename 0x2e1b18 +0x04/+0x08/+0x19].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DefaultTemplate {
+    /// +0x04 — the packed unlock flags (0 maps to rows 0-1 [M Menu_SetNightfireStatus 0x2023a0]).
+    pub status: u32,
+    /// +0x08 — the bonus word (medals) [M Menu_SetBonus 0x1ff898].
+    pub bonus: u64,
+    /// +0x19 — GameState[0x52], the game-complete byte [M 0x1f7fa8 mask 2].
+    pub game_complete: bool,
 }
 
 impl ProfileSession {
@@ -3159,6 +3190,9 @@ impl ProfileSession {
             name: fe.active_profile.clone(),
             profile: fe.profile.clone(),
             session_progress: fe.session_progress.clone(),
+            unlocked: Some(fe.unlocked),
+            default_templates: fe.default_templates,
+            default_slot: fe.default_slot,
         }
     }
 
@@ -3171,6 +3205,9 @@ impl ProfileSession {
         fe.active_profile = self.name.clone();
         fe.profile = self.profile.clone();
         fe.session_progress = self.session_progress.clone();
+        if let Some(u) = self.unlocked { fe.unlocked = u; }
+        fe.default_templates = self.default_templates;
+        fe.default_slot = self.default_slot;
     }
 }
 
@@ -3388,6 +3425,8 @@ impl FrontEnd {
             results_queued: false,
             // mission-stats-rows (new field on its own line [WORKLOG lesson 4]).
             session_progress: None,
+            default_templates: [DefaultTemplate::default(); 2],
+            default_slot: None,
         };
         // The boot opens P_START: the pair plays with `menu_movie` clear [M P_START 0x20a408:12-22;
         // the game's boot path P_INTRO → P_START replays it the same way — the intro movie end
@@ -4986,6 +5025,7 @@ impl FrontEnd {
         self.reload_profiles();
         self.active_profile = Some(name.clone());
         self.profile = Some(profile);
+        self.default_slot = None; // DAT_002e1ae0 = 999 [M P_CNNAME 0x213790:58]
         Ok(name)
     }
 
@@ -5012,6 +5052,7 @@ impl FrontEnd {
         }
         self.active_profile = Some(name);
         self.profile = Some(profile);
+        self.default_slot = None; // a card row: DAT_002e1ae0 = the row [M 0x20b390:30]
         self.enter_page(Page::Difficulty);
         self.cursor = 1; // Agent [M the wheel starts centred on the middle row]
         true
@@ -5034,7 +5075,48 @@ impl FrontEnd {
         }
         self.active_profile = Some(name);
         self.profile = Some(profile);
+        self.default_slot = None; // a card row: DAT_002e1ae0 = the row [M 0x20b390:30]
         true
+    }
+
+    /// `Menu_MapDefaultCodename(0, slot, 0xff)` 0x1f7fa8, the progress side: picking New
+    /// Codename (slot 0) or Play without saving / the Edit list's Default row (slot 1) puts the
+    /// template in play [M C_SBNFCN 0x20b390:19-23/46, C_SBCNSELECT 0x212f58:33-45]. The unlock
+    /// flags come from the template's status (0 → rows 0-1 [M 0x2023a0]), the bonus word and
+    /// the game-complete byte from its +0x08/+0x19 [M mask 2 + the closing Menu_SetBonus]; the
+    /// name buffer becomes the template's label, so no saved codename stays in play and the
+    /// results never offer a save [M P_NFRESULTS 0x208e78:24-36's `1 < DAT_002e1ae0`]. The best
+    /// scores stand: the map resets only the mission tallies (PlrStat_ResetForMission
+    /// 0x1993a0), not the ScoringTable [M]. The option bytes the template also maps (mask 1/4/8)
+    /// live in the port's option file and are not modelled here.
+    pub fn map_default_codename(&mut self, slot: u8) {
+        let t = self.default_templates[(slot as usize).min(1)];
+        let status = if t.status == 0 { 3 } else { t.status }; // [M 0x2023a0]
+        for (i, u) in self.unlocked.iter_mut().enumerate() {
+            *u = status & (1 << i) != 0;
+        }
+        let mut p = self.saved_progress().cloned().unwrap_or_default();
+        p.bonus[0] = t.bonus;
+        p.game_complete = t.game_complete;
+        p.set_nightfire_status(status);
+        self.session_progress = Some(p);
+        self.profile = None;
+        self.active_profile = None;
+        self.default_slot = Some(slot.min(1));
+    }
+
+    /// `Menu_UpdateDefaultCodename(0, slot)` 0x1f8218, the progress side: a default codename's
+    /// improved results Confirm and the Edit wheel's Save Codename on the Default row copy the
+    /// live status, bonus word and game-complete byte back into the template [M P_NFRESULTS
+    /// 0x208e78:33-36, C_SBCNOPTIONS 0x213528:57-60], so the next Play without saving resumes
+    /// them. No-op while a saved codename is in play.
+    pub fn update_default_codename(&mut self) {
+        let Some(slot) = self.default_slot else { return };
+        if self.saved_codename_in_play() { return; }
+        let status = self.packed_unlocks();
+        let bonus = self.bonus_bits();
+        let game_complete = self.saved_progress().is_some_and(|p| p.game_complete);
+        self.default_templates[slot as usize] = DefaultTemplate { status, bonus, game_complete };
     }
 
     /// The results save [M P_NFRESULTS 0x208e78 awards the level, then the save prompt's
@@ -5269,6 +5351,10 @@ impl FrontEnd {
         self.cn_exit = None;
         self.cn_cheat_checked = false;
         self.cn_typed = if from == PAGE_CN_MENU { String::new() } else { "BOND".into() };
+        // New Codename maps template 0 before the name page opens [M C_SBNFCN 0x20b390:46,
+        // C_SBCNSELECT 0x212f58:33-35 — Menu_MapDefaultCodename(0,0,0xff)]; the wheel's
+        // secret entry maps nothing [M P_CNNAME 0x213790:33].
+        if from != PAGE_CN_MENU { self.map_default_codename(0); }
         // The cheat grid is the same text box: its cursor opens on the ✓ cell too (PCSX2 11-19: Secret Unlocks
         // opens with ✓ lit [L audits/cn2-1119/b-secret.png]; the port opened on "0").
         if from == PAGE_CN_MENU { self.secret = SecretEntry { cursor: 38, ..SecretEntry::default() }; }
@@ -5915,6 +6001,8 @@ impl FrontEnd {
                 // LS_Load 0x1f7de8:15-17], so the wheel's Save Codename writes the loaded data.
                 Action::Confirm if self.cursor >= 1 => {
                     self.cn_name = if self.cursor == 1 { "Default".into() } else { self.profiles.get(self.cursor - 2).cloned().unwrap_or_default() };
+                    // The Default row maps template 1 [M C_SBCNSELECT 0x212f58:38-45].
+                    if self.cursor == 1 { self.map_default_codename(1); }
                     if self.cursor >= 2 { self.load_profile_data(self.cursor); }
                     self.enter_page(Page::CnMenu);
                     self.cursor = 1; // the wheel opens on Controller Setup [L PCSX2 m30]
@@ -5950,6 +6038,8 @@ impl FrontEnd {
                                 // own target matches the port's existing CnSelect routing [S]].
                                 self.card.pending_page = Some(PAGE_CN_SELECT);
                             } else {
+                                // A default row writes the template back [M 0x213528:57-60].
+                                if !self.profiles.iter().any(|p| *p == self.cn_name) { self.update_default_codename(); }
                                 self.enter_page(Page::CnSelect);
                                 self.cursor = 1;
                             }
@@ -6227,6 +6317,9 @@ impl FrontEnd {
                     if self.cursor == 1 {
                         if !self.confirming_default_profile {
                             self.confirming_default_profile = true;
+                            // The row's pick maps template 1 as the box opens [M C_SBNFCN
+                            // 0x20b390:19-23 — DAT_002e1ae0 = 1, Menu_MapDefaultCodename(0,1,0xff)].
+                            self.map_default_codename(1);
                         } else {
                             self.confirming_default_profile = false;
                             // G-048(1): the game's play-without-saving path rides
@@ -6729,6 +6822,9 @@ the next mission is unlocked.",
                         self.results_box = true;
                         return true;
                     }
+                    // A default codename's improvement goes back into its template, in RAM
+                    // only [M 0x208e78:33-36 — Menu_UpdateDefaultCodename(0, DAT_002e1ae0)].
+                    if self.results_improved { self.update_default_codename(); }
                     // Case 0x4b [M 0x208e78:39-52]: a new reward (DAT_002e1c2c) routes to the
                     // bonus page 0x40000038 — whose fields build on the host's next `bonus_enter`
                     // call (the action handler owns no Progress — the results_enter split);
