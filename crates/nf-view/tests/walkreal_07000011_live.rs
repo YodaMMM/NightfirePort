@@ -940,7 +940,11 @@ fn walk_spawn_to_the_lower_floor_load_point_real_damage_00agent() {
     // -0.55) to #36 / #20 on the stairwell. Plus a 60-tick stop at tick 300 [L the 90-run sweep
     // on batch E: 100/30 + 300/30, 300/60, 300/90 complete; also 2000/60, 6000/30, 7000/30-90,
     // 7500/30; every single-stop replacement dies].
-    walker::with_pauses(&[(100, 30), (300, 60)], || walker::with_real_damage_head_hunting(||
+    // Stream batch B2 (1129): 100/30 + 300/60 died t8158 at flight B's mouth (15.91, 24.11, -3.37)
+    // to #36 / #27 / #19. Plus a 90-tick stop at tick 6000 [L the 75-run sweep on the B2 tree:
+    // third stops 4000/90, 4500/60, 4500/120, 5000/15, 5000/90, 5500/30, 5500/120, 6000/90 and
+    // 7000/30 complete; the rest die there or wedge on the flights].
+    walker::with_pauses(&[(100, 30), (300, 60), (6000, 90)], || walker::with_real_damage_head_hunting(||
         walker::with_real_damage_unseen_fights(||
             walker::with_real_damage(||
                 walk_spawn_to_the_lower_floor_load_point_at(3)))))

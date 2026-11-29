@@ -676,7 +676,13 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
                         && (d.pos[2] + 289.5).abs() < 4.0 && (195.0..=217.0).contains(&d.pos[0])
                 });
                 if !live { break; }
-                let _ = kill_guard_head_present(&mut w, [209.3, -289.5], [7.0, 3.0], "the bay duo (the Operative arm, the d2 t4312 drain law)", 400);
+                // Stream batch B2 (1129): #10 settled west at (207.8, -288.6), nearest the 209.3 box
+                // centre, so the pick took the act-proof #10 and #10 + #18 landed 6 x 16.0 at the
+                // ladder top (death t10314 on the deck). Operative centres the box on #18's spot
+                // (205.0) so her measured kill goes first [L the B2 runs: 205.0 + 3500/15
+                // completes; ~110 stop-only runs and the strip-mouth box widened to 7/8 all die].
+                let bay_x: f32 = if difficulty == 1 { 205.0 } else { 209.3 };
+                let _ = kill_guard_head_present(&mut w, [bay_x, -289.5], [7.0, 3.0], "the bay duo (the Operative arm, the d2 t4312 drain law)", 400);
             }
         }
         // THE SOUTH-ROOF PAIR → OPERATIVE (level-0d-operative-walk-8, the d2 law verbatim,
