@@ -129,4 +129,4 @@ template count, the usable walk, the distance screen and the visibility abort, t
 
 - nf-game `spawners::tests::a_visible_spot_ends_the_ticks_slot_walk`: fails on the old code
   (two draws, a spawn at the second slot), passes on the new.
-- Walk binaries run: see the final report.
+- Walk binaries run, all green: walkreal_0700000d_live (2 passed, 2 ignored), walkreal_07000014_live (9 passed, 1 ignored), walkreal_0700004a_live (4), walkreal_0700001b_live (19), fix_finale_live (5). None went red.
