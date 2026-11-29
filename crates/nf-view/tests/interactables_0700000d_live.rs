@@ -446,7 +446,9 @@ fn pickups_taken_by_walking_over() {
     assert!(!taken(&w), "sister: the bonus sits before the walk");
     {
         let sim = w.scene.sim.as_mut().unwrap();
-        sim.bond.pos = [96.0, 6.3, -276.4];
+        // Above the west-yard floor (plane y 6.4969): a placement whose spine crosses the floor
+        // plane sits on the zero-push knife edge [M 0x109da0 `fVar30 == 0.0` -> no push] and falls.
+        sim.bond.pos = [96.0, 7.6, -276.4];
         sim.bond.vel = [0.0; 3];
     }
     w.wait(20);

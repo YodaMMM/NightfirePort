@@ -1879,7 +1879,8 @@ fn the_door_band_exit_chains_to_07000006_walked_real_damage_agent() {
     // the plain variant's death panic skips its restore — without this the leaked lever would
     // run the pre-emptive stands here too.
     REAL_DAMAGE_BACKOFF.with(|c| c.set(false));
-    walker::with_real_damage(|| the_door_band_exit_chains_to_07000006_walked_at(2))
+    // kerb-chop-1128 (the cylinder test, fall and spine in the game's rounding; every walk path moves): lever 1500/60 [L the lever sweep on this tree; the previous lever died].
+    walker::with_pause(1500, 60, || walker::with_real_damage(|| the_door_band_exit_chains_to_07000006_walked_at(2)))
 }
 
 /// 00 Agent-difficulty sister of `..._real_damage` (real-health-00agent-05-07): the same walked
@@ -1903,7 +1904,8 @@ fn the_door_band_exit_chains_to_07000006_walked_real_damage_00agent() {
     // restore — without this the leaked lever would run the pre-emptive stands here too.
     REAL_DAMAGE_BACKOFF.with(|c| c.set(false));
     // Stream batch 1126: lever 1000/30 [L the lever sweep on the joined tree; no stop dies].
-    walker::with_pause(1000, 30, || walker::with_real_damage_head_hunting(|| the_door_band_exit_chains_to_07000006_walked_at(3)))
+    // kerb-chop-1128 (the cylinder test, fall and spine in the game's rounding; every walk path moves): lever 1000/60 [L the lever sweep on this tree; the previous lever died].
+    walker::with_pause(1000, 60, || walker::with_real_damage_head_hunting(|| the_door_band_exit_chains_to_07000006_walked_at(3)))
 }
 
 /// The hurt-volume census (level-05-hurt-skip): every placement-0xE4 volume the level loads,

@@ -73,7 +73,10 @@ fn cold_start_walks_the_gatehouse_and_the_truck_ride_ends_the_level() {
     // Up the ~0.9 porch step with the player's own stair move (run + hop), then onto the plate.
     assert!(w.climb_stairs([99.5, 26.0, 107.0], "onto the gatehouse porch", 1.0, 600),
         "Bond must climb the gatehouse porch step");
-    w.walk_to(walker::Wp::new(99.0, 26.0, 106.6).r(0.7), "onto the ch-0x5C plate");
+    // Mid-platform, inside the plate quad: the old (99.0, 106.6) target lies past the step
+    // platform's west edge (no floor between y 15.8 and 30 at x < 99.4 there [D the cel
+    // tris]), so an r 0.7 arrival left Bond resting on the edge contact alone.
+    w.walk_to(walker::Wp::new(100.0, 26.0, 107.2).r(0.3), "onto the ch-0x5C plate");
     let stand_pos = w.scene.sim.as_ref().unwrap().bond.pos;
     eprintln!("[gate] on the plate at {:?} (world tick {})", stand_pos, w.total_ticks);
 
