@@ -1952,6 +1952,10 @@ fn load_impl_gc(iso_path: &str, archive: &str, all: bool, save: Option<&nf_game:
             m.start_assassin(&mut sim.drones.rng);
             // The SP mission machine stays off for the match [M 0x182c60:16-18 — Drones::mp_master].
             sim.drones.mp_master = m.settings.master;
+            // audit-pickups: Professional Mode (`MPSettings+0x1BC`) arms the one-gun take rule
+            // with the set's spawn base (`weapon_data[PickupMatrix[row][0]]+2`) [M 0x18e650:171-191].
+            sim.drones.mp_pro_spawn = (m.settings.capture_reward != 0)
+                .then(|| sim.weapons.base(nf_game::mp::equip::weapon_row(&m.settings)[0] as usize));
             // mp-enviro-mods-apply: `GunImp_Create` 0x131f20's MP arm — the mount object exists
             // only while `MPSettings+0x1B8` (Gun Emplacements) is set, and its turret entry is
             // the weapon set (Random, set 10: a `Rand_Rand(10)` pick) [M 0x131f20:52-63]. The

@@ -79,6 +79,36 @@ fn mp_arena_set_pickups_follow_the_weapon_set_and_resolve() {
     }
 }
 
+/// audit-pickups: `Pickup_CreateFromSet` 0x18f1b0:49-62 — a weapon set whose table lists the AR
+/// (State of the Art, row 8: the AR in column 0 = kind 7 [D PickupMatrix]) puts the launcher's
+/// kind-1 pile (id 0x1B, one clip, glist 0x020007C4) beside every AR pickup, +0.1 on x and z
+/// [M + disasm 0x18f280-0x18f31c]. Sister: the Normal set (row 0, no AR) makes no pile.
+#[test]
+fn an_ar_weapon_set_puts_the_launcher_pile_beside_each_ar() {
+    let Some(iso) = iso() else { eprintln!("NF_ISO not set — skipping"); return };
+    let img = IsoImage::open(&iso).unwrap();
+    let wd = weapon_data(&img);
+    let level = Level::parse(&read_archive(&img, "07000023.bin")).expect("the arena parses");
+    let ar_spots: Vec<[f32; 3]> = set_placements(&level).into_iter().filter(|(k, _)| *k == 7).map(|(_, t)| t).collect();
+    assert!(!ar_spots.is_empty(), "07000023 places kind-7 set pickups [D]");
+    for (set, piles) in [(8u32, true), (0, false)] {
+        let mut ms = nf_game::mp::MpSettings::deathmatch(0x0700_0023);
+        ms.weapon_set = set;
+        let scene = nf_view::load_mp_carry(&iso, "07000023.bin", false, None, ms).expect("the arena loads");
+        let sim = scene.sim.as_ref().expect("the sim builds");
+        let found = sim.drones.pickups.iter().filter(|p| p.model == 0x0200_07c4 && p.kind == nf_game::pickup::kind::AMMO).count();
+        if !piles { assert_eq!(found, 0, "sister: set {set} lists no AR, so no pile"); continue; }
+        assert_eq!(found, ar_spots.len(), "one pile per AR pickup");
+        for t in &ar_spots {
+            let at = [t[0] + 0.1, t[1], t[2] + 0.1];
+            let p = sim.drones.pickups.iter().find(|p| p.model == 0x0200_07c4 && same_spot(&p.start, &at))
+                .unwrap_or_else(|| panic!("the AR at {t:?} has its pile at {at:?}"));
+            assert_eq!((p.weapon, p.rounds), (0x1b, wd.clip_size(0x1b)), "the launcher's id and one clip");
+            assert_eq!((p.respawn, p.state, p.hidden), (3, 1, false), "respawn 3, at rest, visible");
+        }
+    }
+}
+
 /// Sister: the SP level 07000001 loads without a match and its pickups are unchanged — no
 /// weapon-set kinds, every pickup still drawn from its placement's own object, SP spin rule.
 /// The gold-medal `bonus[0]` word for `base_map` [M PlrStats_HasGoldMedal 0x199a40;

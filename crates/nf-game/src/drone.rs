@@ -5945,12 +5945,19 @@ impl Drone {
         let f = add(rng.frand(0.5), if n < 10 { 0.5 } else { 0.25 });
         let base = d.weapons.base(w);
         let rounds = mul(n as f32, f) as i32 as i16;
-        self.drops.extend(crate::pickup::Pickup::create_simple(&m, base, rounds, crate::pickup::kind::WEAPON, d.weapons, d.models));
+        // Each create pushes its pickup out of the geometry from the create matrix
+        // (`Pickup_Create` 0x18dda0:162-176, `Pickup::push_out`).
+        if let Some(mut p) = crate::pickup::Pickup::create_simple(&m, base, rounds, crate::pickup::kind::WEAPON, d.weapons, d.models) {
+            if crate::env_flag!("NF_DROPCENSUS") { p.census(&m, self.pos, d.world); }
+            p.push_out(&m, d.world);
+            self.drops.push(p);
+        }
         if base == 0x1a {
             let f = add(rng.frand(0.5), 0.25);
             let rounds = mul(d.weapons.clip_size(0x1b) as f32, f) as i32 as i16;
             if let Some(mut p) = crate::pickup::Pickup::create_simple(&m, 0x1b, rounds, crate::pickup::kind::AMMO, d.weapons, d.models) {
                 p.hidden = true;
+                p.push_out(&m, d.world);
                 self.drops.push(p);
             }
         }
@@ -6028,7 +6035,10 @@ impl Drone {
             _ => return,
         };
         let m = nf_formats::placement::object_matrix([0.0, self.yaw, 0.0], self.pos);
-        self.drops.extend(crate::pickup::Pickup::create_simple(&m, id, n, crate::pickup::kind::WEAPON, d.weapons, d.models));
+        if let Some(mut p) = crate::pickup::Pickup::create_simple(&m, id, n, crate::pickup::kind::WEAPON, d.weapons, d.models) {
+            p.push_out(&m, d.world); // [M 0x18dda0:162-176]
+            self.drops.push(p);
+        }
     }
 
     /// The object's height as drawn (the hip): feet + `Drone+0xA0` from the root height, or the free object itself.
@@ -14402,6 +14412,11 @@ pub struct Drones {
     /// byte 9 == 1) — the MP take remap's `dual` [M 0x18e650:146-160]. Set by the scene each MP
     /// tick; unread in single player (`mp_master == 0` takes the `Upgrade_Weapon` path).
     pub mp_take_dual: bool,
+    /// audit-pickups: Professional Mode (`MPSettings+0x1BC`, the lobby's Player Mods row) — the
+    /// set's spawn weapon base (`weapon_data[PickupMatrix[row][0]]+2`) while it is on, `None`
+    /// while it is off or in single player. Read by the one-gun rule of the human take
+    /// (`Inventory::take_pro`, `Pickup_Handler` 0x18e650:167-205 [M]). Set by the scene.
+    pub mp_pro_spawn: Option<u16>,
     /// The grapple points (placement 0x3A, `Grapple_Create` 0x198298; fix-gadgets).
     pub grapple_points: Vec<crate::gadget::GrapplePoint>,
     /// The animated SimpleScripts (`SS_Create` 0x1a9c58 / `SS_Update` 0x1a9948; map-tower2): the
@@ -15062,6 +15077,7 @@ impl Drones {
             // mp-bot-weapons.
             mp_shared_pickups: false,
             mp_take_dual: false,
+            mp_pro_spawn: None,
             worldobjs: Default::default(),
             // fix-world-fx: the presentation FX.
             fx: Default::default(),
@@ -19983,7 +19999,8 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         let mp_dual = (self.mp_master != 0).then_some(self.mp_take_dual);
         // The equip id, read BEFORE the take (the MP remap reads the owned byte of record 10).
         let take_up = self.inventory.take_id(p.weapon, mp_dual, clock);
-        let res = self.inventory.take_ex(d.weapons, p, loaded, &mut self.health.armour, clock, mp_dual);
+        // audit-pickups: Professional Mode's one-gun rule rides the same take [M 0x18e650:167-205].
+        let (res, pro_victim) = self.inventory.take_pro(d.weapons, p, loaded, &mut self.health.armour, clock, mp_dual, self.mp_pro_spawn);
         // `NF_PICKUPLOG=1`: the take result and why (fix-player2's drop diagnostics; shared file —
         // one env-gated line only).
         if crate::env_flag!("NF_PICKUPLOG") {
@@ -20024,6 +20041,10 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                 let id = take_up;
                 if let Some(r) = crate::pickup::Inventory::ronin_retake_request(id, self.bond_weapon) { self.weapon_switch_request = Some(r); }
             }
+            // audit-pickups: Professional Mode took the held gun away — the hand goes to the new
+            // one (`+0x63 = the take id`, written after `Player_EquipWeapon`'s own requests
+            // [M 0x18e650:196-202]).
+            if pro_victim == Some(self.bond_weapon) { self.weapon_switch_request = Some(take_up); }
             // `PlrStat_LogBondBonus(0)` 0x1999e0 — `Pickup_Handler` case 6 0x18e650:234-236
             // logs the bonus pickup in the take-effect switch (fix-progress).
             if matches!(t, crate::pickup::Taken::Bonus) { self.progress.log_bond_bonus(self.mission.status()); }
@@ -20118,7 +20139,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                     let loaded = d.skins.contains_key(&d.weapons.first_person(p.weapon as usize));
                     let mut armour = b.armour;
                     let take_up = self.inventory.take_id(p.weapon, Some(b.dual), clock);
-                    let taken = self.inventory.take_ex(d.weapons, &p, loaded, &mut armour, clock, Some(b.dual));
+                    let (taken, pro_victim) = self.inventory.take_pro(d.weapons, &p, loaded, &mut armour, clock, Some(b.dual), self.mp_pro_spawn);
                     if crate::env_flag!("NF_PICKUPLOG") {
                         eprintln!("[take-net] tick {} slot {} weapon {:#x} kind {} → {:?}", frame, b.slot, p.weapon, p.kind, taken);
                     }
@@ -20132,6 +20153,8 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                         let id = take_up;
                         if let Some(r) = crate::pickup::Inventory::ronin_retake_request(id, self.bond_weapon) { self.weapon_switch_request = Some(r); }
                     }
+                    // audit-pickups: Professional Mode took the held gun away [M 0x18e650:196-202].
+                    if pro_victim == Some(self.bond_weapon) { self.weapon_switch_request = Some(take_up); }
                     if matches!(taken, Some(crate::pickup::Taken::Bonus)) { self.progress.log_bond_bonus(self.mission.status()); }
                     if let Some(t) = taken { self.taken.push((frame, t)); }
                 }
@@ -24090,12 +24113,8 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             for id in std::mem::take(&mut dr.anim_stops) { self.audio.stop_all_with_id(id); }
             if let Some(t) = d.sfx { for id in &snd { let h = t.get(*id); self.audio.play3d(h.id, at, None); if !h.looped { self.sounds.push(Sound { id: h.id, pos: at, inner: h.inner, outer: h.outer, weight: h.weight }); } } }
             for mut p in dr.drops.drain(..) {
+                // (pushed out of the geometry at the create: `drop_weapon` / `drop_grenades`.)
                 p.from = Some(index);
-                // `Pickup_Create` 0x18dda0:166-183: the new pickup's world sphere is pushed out of the
-                // geometry (`Collide_SphereIntersect`, radius obj+0x8C, mask 0x50d) and the
-                // translation takes the same delta. [S] the sphere centre is rotated by the aligned
-                // matrix (the game's obj+0x80 was built from the pre-align one, :162).
-                p.push_out(d.world);
                 self.pickups.push(p);
             }
             // `Drone_CollisionHandler` (0x140968, WORKLOG 0078): the feet-sphere down-ray + gravity, before the

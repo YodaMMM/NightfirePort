@@ -293,22 +293,76 @@ impl Pickup {
         })
     }
 
-    /// `Pickup_Create` 0x18dda0:166-183's push-out: the world sphere (the model's bounds centre through the
-    /// matrix, at the unlowered translation `start`) goes through `Collide_SphereIntersect` (radius = the
-    /// bounds radius, mask 0x50d) and the translation and the fall start take the push.
-    pub fn push_out(&mut self, world: &crate::world::CollisionWorld) {
+    /// `Pickup_CreateFromSet` 0x18f1b0's second create [M :49-62 + disasm 0x18f280-0x18f31c]: when
+    /// the set's table entry (`PickupMatrix[row][kind-7]`, before the base lookup) is the AR 0x1A,
+    /// the game also creates a kind-1 pile of its launcher's rounds beside it:
+    /// `Pickup_Create(pos + (0.1, 0, 0.1), rot, glist 0x020007C4, kind 1, id weapon_data[0x1B]+0,
+    /// rounds weapon_data[0x1B]+0x92 (one clip, not doubled), switch 0, sound 0xFFFF, at rest,
+    /// respawn 3, lifetime 0, label 0)` — 0x18f2cc `ori v1,zero,0xffff` → `sw v1,0(sp)` (param 9),
+    /// `sw s5(1),8(sp)` (rest), `sw s6(3),16(sp)` (respawn), `addiu t0,zero,1` (kind 1). No hide
+    /// bit is set on it (unlike the death drop's pile). `None` for every other entry, or when the
+    /// level has no 0x020007C4 model (`hashtable_hashcode_to_celglist` 0 → `Pickup_Create`'s
+    /// null-glist return). Unmodelled: the `obj+0xE8 = 0.5` store after the create (its reader is
+    /// not traced). The row-0 (single player) table holds no 0x1A, so this only creates in a
+    /// match whose weapon set lists the AR.
+    pub fn create_from_set_pile(translation: V3, rotation: [f32; 3], set: u16, row: &[u16; 5], w: &WeaponData, models: &std::collections::HashMap<u32, Model>) -> Option<Pickup> {
+        const AR: u16 = 0x1a;
+        const LAUNCHER: usize = 0x1b;
+        const PILE_GLIST: u32 = 0x0200_07c4;
+        if *row.get((set.checked_sub(7)?) as usize)? != AR { return None; }
+        let bounds = *models.get(&PILE_GLIST)?;
+        let t = [translation[0] + 0.1, translation[1], translation[2] + 0.1];
+        let m = nf_formats::placement::view_rot_trans_matrix(rotation, t);
+        Some(Pickup {
+            kind: kind::AMMO, weapon: w.id(LAUNCHER), rounds: w.clip_size(LAUNCHER), model: PILE_GLIST, bounds, m,
+            start: t, vel: [0.0; 3], state: 1, lifetime: 0,
+            switch_channel: 0, sound: None,
+            hidden: false, gone: false, from: None, obj: None,
+            respawn: SET_RESPAWN, respawn_ticks: 0, spin: false,
+            label: 0,
+        })
+    }
+
+    /// `Pickup_Create` 0x18dda0:166-183's push-out, for the falling creates (param 10 = 0 — every
+    /// `Pickup_CreateSimple` call: `sw zero,8(sp)` at 0x18f44c [M]). The world sphere is obj+0x80 as
+    /// `Control_BuildWorldSph` 0x133070 built it at :162 — the glist centre (`glist+0x10`) through
+    /// the CREATE matrix `m0` (the caller's, `Mat_Copy` :112), BEFORE `Mat_Align2Up` re-aims the
+    /// rows at :165 (0x80 is not rebuilt until :180) — at the unlowered translation `start`. It goes
+    /// through `Collide_SphereIntersect` (radius obj+0x8C = `glist+0x1c`, mask 0x50d) and the
+    /// translation and the fall start take the push (`obj+0xC0 += centre' − centre` :171-176).
+    pub fn push_out(&mut self, m0: &Mat4, world: &crate::world::CollisionWorld) {
         let c = self.bounds.centre;
         let mut centre = self.start;
-        for a in 0..3 { centre[a] += self.m[0][a] * c[0] + self.m[1][a] * c[1] + self.m[2][a] * c[2]; }
+        for a in 0..3 { centre[a] += m0[0][a] * c[0] + m0[1][a] * c[1] + m0[2][a] * c[2]; }
         let dp = world.sphere_push(centre, self.bounds.radius, 0x50d);
         if dp == [0.0; 3] { return; }
         for a in 0..3 { self.m[3][a] += dp[a]; self.start[a] += dp[a]; }
     }
 
+    /// `NF_DROPCENSUS=1` diagnostics for a fresh drop (before its push): the drawn/take sphere centre
+    /// (the aligned matrix) after no push, the aligned-centre push (the 11-21 port) and the
+    /// create-matrix push, and whether the line from the dropper's position `from` to that centre
+    /// is blocked (`segment`) — a blocked centre sits behind a face from the dropper's side.
+    pub fn census(&self, m0: &Mat4, from: V3, world: &crate::world::CollisionWorld) {
+        let c = self.bounds.centre;
+        let at = |m: &Mat4| { let mut v = self.start; for a in 0..3 { v[a] += m[0][a] * c[0] + m[1][a] * c[1] + m[2][a] * c[2]; } v };
+        let (ca, c0) = (at(&self.m), at(m0));
+        let r = self.bounds.radius;
+        let pa = world.sphere_push(ca, r, 0x50d);
+        let p0 = world.sphere_push(c0, r, 0x50d);
+        let fin = |dp: V3| [ca[0] + dp[0], ca[1] + dp[1], ca[2] + dp[2]];
+        let blocked = |q: V3| world.segment(from, q).is_some();
+        let (n, a, o) = (fin([0.0; 3]), fin(pa), fin(p0));
+        let len = |v: V3| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        eprintln!("[dropcensus] weapon {:#x} r {r:.3} from ({:.2},{:.2},{:.2}) none {} aligned {} create {} push_aligned {:.3} push_create {:.3} centre_gap {:.3}",
+            self.weapon, from[0], from[1], from[2], blocked(n) as u8, blocked(a) as u8, blocked(o) as u8, len(pa), len(p0),
+            len([ca[0] - c0[0], ca[1] - c0[1], ca[2] - c0[2]]));
+    }
+
     /// `Pickup_Create` for a dropped pickup: upright with the matrix's heading (`Mat_Align2Up(M, +Y, Mat_GetDir(M))`,
     /// the direction taken as row 2 — *suggested*), lowered by radius − |centre y|, falling. *Deviations*: the
     /// fall ray starts at the given translation (`build_PointOnFloor`'s result is not read); the sphere push-out
-    /// (`Collide_SphereIntersect`) is `push_out`, run by the caller that holds the world.
+    /// (`Collide_SphereIntersect`) is `push_out`, run by the creator with the world and the create matrix.
     fn create(m: &Mat4, weapon: u16, rounds: i16, kind: u16, model: u32, bounds: Model) -> Pickup {
         let t = trans(m);
         let dir = [m[2][0], 0.0, m[2][2]];
@@ -692,6 +746,42 @@ impl Inventory {
         }
     }
 
+    /// Professional Mode's one-gun rule (`Pickup_Handler` 0x18e650:167-205, the human arm with
+    /// `MPSettings+0x184` and `+0x1BC` set [M]): before a WEAPON pickup the taker does not own is
+    /// equipped, the game picks the record it will take away — the first owned record in
+    /// 2..=0x47 that is not the set's spawn weapon (`weapon_data[PickupMatrix[row][0]]+2`, the
+    /// base). The game's two arms (record 2 when the spawn base is not 2 and record 2 is owned,
+    /// else the scan from 3 skipping the spawn base) are this one scan. Records 0/1 and the
+    /// gadgets above 0x47 are never taken. `None` = nothing to take away.
+    pub fn pro_mode_victim(&self, spawn_base: u16) -> Option<usize> {
+        (2..=0x47usize).find(|&r| r != spawn_base as usize && self.owned.get(r).copied().unwrap_or(false))
+    }
+
+    /// [`Inventory::take_ex`] with Professional Mode (`pro_spawn` = the set's spawn base when
+    /// `MPSettings+0x1BC` is set; only read in a match, `mp_dual` Some). The victim is chosen
+    /// before the equip; only a successful weapon equip takes it away: its clip (`+0x1B8`) and
+    /// owned byte (`+0x1BA`) are zeroed, the carried rounds stay [M 0x18e650:192-203]. Returns
+    /// the take and the record taken away; the caller switches the hand to the new weapon when
+    /// the victim is the held one (`+0x63 = the take id` [M :200-202]).
+    pub fn take_pro(&mut self, w: &WeaponData, p: &Pickup, loaded: bool, armour: &mut f32, game_complete: u32, mp_dual: Option<bool>, pro_spawn: Option<u16>) -> (Option<Taken>, Option<u8>) {
+        let victim = match (mp_dual, pro_spawn) {
+            (Some(_), Some(sb)) if p.kind == kind::WEAPON => {
+                let up = self.take_id(p.weapon, mp_dual, game_complete) as usize;
+                if self.owned.get(up).copied().unwrap_or(true) { None } else { self.pro_mode_victim(sb) }
+            }
+            _ => None,
+        };
+        let t = self.take_ex(w, p, loaded, armour, game_complete, mp_dual);
+        match (t, victim) {
+            (Some(Taken::Weapon { .. }), Some(r)) => {
+                if let Some(c) = self.clip.get_mut(r) { *c = 0; }
+                if let Some(o) = self.owned.get_mut(r) { *o = false; }
+                (t, Some(r as u8))
+            }
+            _ => (t, None),
+        }
+    }
+
     /// [`Inventory::take`] with the match's take id ([`Inventory::take_id`]); `mp_dual = None`
     /// is the single-player take.
     pub fn take_ex(&mut self, w: &WeaponData, p: &Pickup, loaded: bool, armour: &mut f32, game_complete: u32, mp_dual: Option<bool>) -> Option<Taken> {
@@ -770,7 +860,7 @@ mod tests {
         let m = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.2, 1.0, 0.0, 1.0]];
         let mut p = Pickup::create(&m, 2, 5, kind::WEAPON, 0, Model { centre: [0.0; 3], radius: 0.5 });
         let y0 = p.m[3][1];
-        p.push_out(&w);
+        p.push_out(&m, &w);
         assert!((p.m[3][0] - 0.5).abs() < 1e-5, "pushed to the radius off the wall: x {}", p.m[3][0]);
         assert!((p.start[0] - 0.5).abs() < 1e-5, "the fall start moves too: {}", p.start[0]);
         assert_eq!(p.m[3][1], y0);
@@ -778,9 +868,37 @@ mod tests {
         for x in [0.8f32, -0.2] {
             let m = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [x, 1.0, 0.0, 1.0]];
             let mut p = Pickup::create(&m, 2, 5, kind::WEAPON, 0, Model { centre: [0.0; 3], radius: 0.5 });
-            p.push_out(&w);
+            p.push_out(&m, &w);
             assert_eq!(p.m[3][0], x, "x {x}: untouched");
         }
+    }
+
+    /// `Pickup_Create` 0x18dda0:162-176: the push-out sphere is obj+0x80 as `Control_BuildWorldSph`
+    /// built it from the CREATE matrix (:112 `Mat_Copy`, :162) — `Mat_Align2Up` re-aims the rows at
+    /// :165 and obj+0x80 is not rebuilt before the `Collide_SphereIntersect` at :169. A gun held
+    /// rolled onto its side against a wall (its long axis, model x, pointing up): the create-matrix
+    /// centre sits 0.1 in front of the wall and is pushed 0.4 clear; the upright (aligned) matrix
+    /// swings the same offset 0.3 BEHIND the face, where the one-sided test never pushes — the
+    /// aligned-centre port left the drop's take sphere inside the wall, past Bond's reach.
+    #[test]
+    fn the_push_out_reads_the_create_matrix_sphere_not_the_upright_one() {
+        let wall = vec![
+            [[0.0, -5.0, -5.0], [0.0, 5.0, -5.0], [0.0, -5.0, 5.0]],
+            [[0.0, 5.0, -5.0], [0.0, 5.0, 5.0], [0.0, -5.0, 5.0]],
+        ];
+        let w = crate::world::CollisionWorld::from_triangles(wall);
+        // Rows x = up, y = +x, z = −z (right-handed: x × y = z); translation 0.1 off the wall.
+        let m0 = [[0.0, 1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0], [0.1, 1.0, 0.0, 1.0]];
+        let bounds = Model { centre: [0.4, 0.0, 0.0], radius: 0.5 };
+        let mut p = Pickup::create(&m0, 2, 5, kind::WEAPON, 0, bounds);
+        assert!(p.centre()[0] < 0.0, "the upright matrix puts the take sphere behind the wall before the push: {:?}", p.centre());
+        p.push_out(&m0, &w);
+        assert!((p.m[3][0] - 0.5).abs() < 1e-5, "pushed by r − 0.1 = 0.4 off the create-matrix centre: x {}", p.m[3][0]);
+        assert!((p.start[0] - 0.5).abs() < 1e-5, "the fall start takes the push: {}", p.start[0]);
+        let c = p.centre();
+        assert!(c[0] > 0.0, "the take sphere is on Bond's side of the wall: {c:?}");
+        let (pos, body) = ([1.2, c[1], 0.0], [1.2, c[1] + 0.1, 0.0]);
+        assert!(p.touches(&w, None, pos, body), "Bond at x 1.2 takes it");
     }
 
     /// A weapon table with the 07000005 records that matter [L]: P2K (2: type 1, clip 7), SG5 (0x16: type 5, clip 30).
@@ -1024,6 +1142,72 @@ mod tests {
         assert_eq!((p.state, p.spin), (1, false), "rests where placed, no spin");
         assert_eq!((p.respawn, p.sound), (3, Some(SOUND)), "respawn 3 (30 s) and sound 0xF5 — the call's stack args");
         assert!(Pickup::create_from_set([0.0; 3], [0.0; 3], 12, &w, &models).is_none(), "sister: kind 12 is not a set");
+    }
+
+    /// audit-pickups: `Pickup_CreateFromSet` 0x18f1b0:49-62 — an AR (0x1A) set entry also makes
+    /// the launcher's kind-1 pile (id `weapon_data[0x1B]+0`, one 0x1B clip, glist 0x020007C4, at
+    /// +0.1 x / +0.1 z, at rest, respawn 3, no hide bit) [M + disasm 0x18f280-0x18f31c]. The
+    /// State of the Art row (8) lists the AR in column 0 = kind 7 [D PickupMatrix]. Sisters: any
+    /// other entry, row 0 (no AR), and a level without the pile's model create nothing.
+    #[test]
+    fn an_ar_set_pickup_brings_its_launcher_pile() {
+        let mut w = table();
+        for (id, clip) in [(0x1au16, 30u16), (0x1b, 6)] {
+            let r = &mut w.records[id as usize];
+            r[0..2].copy_from_slice(&id.to_le_bytes());
+            r[2..4].copy_from_slice(&id.to_le_bytes());
+            r[0x92..0x94].copy_from_slice(&clip.to_le_bytes());
+        }
+        let mut models = std::collections::HashMap::new();
+        models.insert(0x0200_07c4u32, Model { centre: [0.0; 3], radius: 0.4 });
+        let row = crate::mp::equip::PICKUP_MATRIX[8];
+        assert_eq!(row[0], 0x1a, "the State of the Art row starts with the AR [D]");
+        let p = Pickup::create_from_set_pile([1.0, 2.0, 3.0], [0.0; 3], 7, &row, &w, &models).expect("the AR set makes the pile");
+        assert_eq!((p.kind, p.weapon, p.rounds, p.model), (kind::AMMO, 0x1b, 6, 0x0200_07c4), "kind 1, the launcher id, ONE clip, the pile glist");
+        assert_eq!((p.m[3][0], p.m[3][1], p.m[3][2]), (1.1, 2.0, 3.1), "+0.1 on x and z only");
+        assert_eq!((p.state, p.respawn, p.hidden, p.lifetime), (1, SET_RESPAWN, false, 0), "at rest, respawn 3, visible, no lifetime");
+        assert!(Pickup::create_from_set_pile([0.0; 3], [0.0; 3], 8, &row, &w, &models).is_none(), "sister: column 1 (0x3B) is no AR");
+        assert!(Pickup::create_from_set_pile([0.0; 3], [0.0; 3], 7, &PICKUP_MATRIX_ROW0, &w, &models).is_none(), "sister: row 0 lists no AR");
+        assert!(Pickup::create_from_set_pile([0.0; 3], [0.0; 3], 7, &row, &w, &std::collections::HashMap::new()).is_none(), "sister: no pile glist on the level, no pickup");
+    }
+
+    /// audit-pickups: Professional Mode's one-gun rule (`Pickup_Handler` 0x18e650:167-205 [M]):
+    /// taking a weapon the player lacks takes away the first owned record in 2..=0x47 other than
+    /// the set's spawn base — clip and owned byte zeroed, carried rounds kept — once the equip
+    /// succeeds. Sisters: Professional Mode off, single player, an owned weapon (the ammo path) and
+    /// a refused equip take nothing away.
+    #[test]
+    fn professional_mode_takes_the_old_gun_away() {
+        let w = table();
+        let p = Pickup::create(&[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0; 4]], 0x16, 30, kind::WEAPON, 0, Model { centre: [0.0; 3], radius: 0.5 });
+        // Spawn base 6 (the Normal row's P99): the P2K (2) is the first owned non-spawn record.
+        let mut inv = Inventory::level_start(0x73, 34);
+        let carried = inv.carried[1];
+        let mut armour = 0.0;
+        let (t, victim) = inv.take_pro(&w, &p, true, &mut armour, 0, Some(false), Some(6));
+        assert_eq!(t, Some(Taken::Weapon { weapon: 0x16 }));
+        assert_eq!(victim, Some(2), "the P2K goes");
+        assert_eq!((inv.owned[2], inv.clip[2], inv.carried[1]), (false, 0, carried), "owned + clip zeroed, carried kept");
+        assert!(inv.owned[0x16], "the new gun is carried");
+        assert!(inv.owned[0x4a] && inv.owned[0x4e], "gadgets above 0x47 are never taken");
+        // The spawn weapon itself is skipped: with spawn base 2 the kit has no other record in range.
+        let mut inv = Inventory::level_start(0x73, 34);
+        let (_, victim) = inv.take_pro(&w, &p, true, &mut armour, 0, Some(false), Some(2));
+        assert_eq!(victim, None, "spawn base 2: nothing else in 2..=0x47 is owned");
+        assert!(inv.owned[2], "the spawn weapon stays");
+        // Sisters.
+        let mut inv = Inventory::level_start(0x73, 34);
+        assert_eq!(inv.take_pro(&w, &p, true, &mut armour, 0, Some(false), None).1, None, "Professional Mode off");
+        assert!(inv.owned[2]);
+        let mut inv = Inventory::level_start(0x73, 34);
+        assert_eq!(inv.take_pro(&w, &p, true, &mut armour, 0, None, Some(6)).1, None, "single player never reads it");
+        assert!(inv.owned[2]);
+        let mut inv = Inventory::level_start(0x73, 34);
+        assert_eq!(inv.take_pro(&w, &p, false, &mut armour, 0, Some(false), Some(6)), (None, None), "refused equip: nothing taken away");
+        assert!(inv.owned[2]);
+        let p2 = Pickup::create(&[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0; 4]], 2, 5, kind::WEAPON, 0, Model { centre: [0.0; 3], radius: 0.5 });
+        let mut inv = Inventory::level_start(0x73, 34);
+        assert_eq!(inv.take_pro(&w, &p2, true, &mut armour, 0, Some(false), Some(6)).1, None, "an owned gun is ammo: nothing taken away");
     }
 
     /// The respawn tail [M 0x18e650:338-348 + 0x18e148:182-189]: respawn 60 hides while
