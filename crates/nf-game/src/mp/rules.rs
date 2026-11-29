@@ -392,6 +392,20 @@ impl MpMatch {
             if !carried {
                 continue;
             }
+            // audit-mp-modes-1129: an item whose strike is in flight (state 3) does not drop.
+            // `MP_PlayerKilled` still preloads the return counter when the kill was explosive
+            // (the `puVar3[2]` write runs before the type switch [M 0x188f70:283-286]), but
+            // `MP_GoldenEyeUpdate(.., died=1)` returns at once for state 3 [M 0x187568:256-259
+            // `if (sVar9 == 3) return`]: no drop, no re-pick draw, no line or sound, the carrier
+            // word stays (the completion clears the bits and re-picks both items [M :120-179]).
+            // The port dropped it, so a carrier killed mid-flight re-spawned the item early, and
+            // with both carriers down no state-3 item was left and the strike never landed.
+            if self.objects_rt.ge[i].as_ref().is_some_and(|it| it.state == 3) {
+                if explosive {
+                    self.objects_rt.ge[i].as_mut().unwrap().counter = RETURN_FRAMES as u16;
+                }
+                continue;
+            }
             dropped += 1;
             clear_bits |= if i == 0 { 4 } else { 8 }; // [M 0x187568:231-236 — the item-kind bit]
             let n = self.objects.goldeneye[i].len();

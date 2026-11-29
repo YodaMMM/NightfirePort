@@ -679,3 +679,61 @@ fn g053_blueprint_expiry_goes_back_to_its_spawn() {
     assert_eq!(m.objects_rt.blueprint.as_ref().unwrap().state, 0);
     assert_eq!(m.objects_rt.blueprint.as_ref().unwrap().pos, home, "back at its spawn");
 }
+
+/// audit-mp-modes-1129: a carrier killed while the strike is in flight does not drop the item —
+/// `MP_GoldenEyeUpdate(.., died=1)` returns at once for state 3 [M 0x187568:256-259; disasm
+/// 0x187948 `beq s1,3 → 0x1882a4`, the epilogue], so there is no re-pick draw, no dropped line or
+/// sound, and the strike still lands after its flight with both carriers dead. The explosive
+/// kill's counter preload still runs [M 0x188f70:283-286]. Sister: a carrier killed BEFORE the
+/// launch (state 1) still drops (state 2, a re-pick draw).
+#[test]
+fn goldeneye_carrier_death_mid_strike_keeps_the_strike() {
+    let mut rng = Rng::new(7);
+    let mut m = make(scenario::GOLDENEYE, 10, -1);
+    join(&mut m, 0, 0);
+    join(&mut m, 1, 0);
+    join(&mut m, 2, 1);
+    m.register_mp_object([1.0, 0.0, 1.0], [0.0, 0.0, 1.0], 6, [6, 0, 0, 0, 0, 0, 0], 0);
+    m.register_mp_object([2.0, 0.0, 2.0], [0.0, 0.0, 1.0], 7, [7, 0, 0, 0, 0, 0, 0], 0);
+    m.create_mode_objects(&mut rng);
+    m.objects_rt.ge_flight_ticks = 299; // 07000023's 0600003e length [D]
+    m.touch_ge_item(0, 0);
+    m.touch_ge_item(1, 1);
+    tick(&mut m, 1, &mut rng);
+    assert_eq!(m.objects_rt.ge[0].as_ref().unwrap().state, 3, "the strike is in flight");
+    assert_eq!(m.objects_rt.ge_target, Some(2));
+    m.objects_rt.sounds.clear();
+    m.objects_rt.msgs.clear();
+    // both carriers die mid-flight (slot 1 in a kill floor: explosive)
+    let before = rng.clone();
+    m.player_killed(0, Some(2), false, false, &mut rng);
+    m.player_killed(1, None, true, false, &mut rng);
+    assert_eq!((rng.x, rng.y), (before.x, before.y), "no re-pick draw for a state-3 item");
+    for i in 0..2 {
+        let it = m.objects_rt.ge[i].as_ref().unwrap();
+        assert_eq!(it.state, 3, "item {i} stays in flight");
+        assert_eq!(it.carrier, Some(i), "the carrier word stays");
+    }
+    assert_eq!(m.objects_rt.ge[0].as_ref().unwrap().counter, 0, "no preload on a bullet kill");
+    assert_eq!(m.objects_rt.ge[1].as_ref().unwrap().counter, 1800, "the explosive preload still runs [M 0x188f70:283-286]");
+    assert!(m.objects_rt.msgs.iter().all(|(l, _)| *l != 0x2000040 && *l != 0x2000041), "no dropped line");
+    assert!(!m.objects_rt.sounds.contains(&0x14f), "no dropped sound");
+    // the strike still lands
+    tick(&mut m, 299, &mut rng);
+    assert_eq!(m.game.team_scores, [1.0, 0.0], "the strike landed and scored the launching team");
+    assert!(m.game.slots[2].dead, "the target died");
+    assert_eq!(m.objects_rt.ge[0].as_ref().unwrap().state, 0, "both items re-picked free");
+    assert_eq!(m.objects_rt.ge[1].as_ref().unwrap().state, 0);
+    // sister: a carrier killed before any launch drops the item (state 2, the re-pick draw)
+    let mut m2 = make(scenario::GOLDENEYE, 10, -1);
+    join(&mut m2, 0, 0);
+    join(&mut m2, 2, 1);
+    m2.register_mp_object([1.0, 0.0, 1.0], [0.0, 0.0, 1.0], 6, [6, 0, 0, 0, 0, 0, 0], 0);
+    m2.register_mp_object([2.0, 0.0, 2.0], [0.0, 0.0, 1.0], 7, [7, 0, 0, 0, 0, 0, 0], 0);
+    m2.create_mode_objects(&mut rng);
+    m2.touch_ge_item(0, 0);
+    let before = rng.clone();
+    m2.player_killed(0, Some(2), false, false, &mut rng);
+    assert_eq!(m2.objects_rt.ge[0].as_ref().unwrap().state, 2, "a state-1 item drops [M 0x187568:262-306]");
+    assert_ne!((rng.x, rng.y), (before.x, before.y), "the drop re-picks a pool spawn (a draw)");
+}
