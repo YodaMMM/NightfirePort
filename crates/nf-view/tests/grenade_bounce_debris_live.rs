@@ -58,20 +58,32 @@ fn fire_ahead(scene: &mut nf_view::scene::Scene, w: u16) -> Option<(u16, usize)>
 fn mgl_contact_blast_on_metal_throws_metal_debris() {
     let Some(iso) = iso() else { eprintln!("NF_ISO not set — skipping"); return };
     std::env::set_var("NF_SILENT", "1");
-    let mut scene = nf_view::load_with_carry(&iso, "07000011.bin", false, None).expect("load 07000011");
-    for _ in 0..30 { scene.sim.as_mut().unwrap().step_bond(Default::default(), false, false, false); }
-    // The MGL pickup's spot [D: the level's 0x2A pickup], facing the shelf 5.3 units away.
-    let at = scene.sim.as_ref().unwrap().drones.pickups.iter().find(|p| p.weapon == 0x2a)
-        .expect("07000011 places an MGL").start;
+    // projectile-audit: the round flies at the CROSSHAIR point from the head/hand start [M
+    // Player_WeaponInitBullet 0x1a4bf0:226-245], so the metal premise is read along Bond's own view
+    // ray, and the aim is a searched lever: at pitch 0 the crosshair sits on a thin metal face the
+    // dropping round slips under (it burst 0.3 u behind it, on a surface-2 member). The old code's
+    // kind was 0 for EVERY aim, so the search cannot hide the law.
     let yaw = 0.35f32;
-    let sim = scene.sim.as_ref().unwrap();
-    let eye = [at[0], at[1] + 0.2, at[2]];
-    let (_, _, m) = sim.world.segment_surface(eye, [eye[0] + yaw.sin() * 10.0, eye[1], eye[2] + yaw.cos() * 10.0], true)
-        .expect("the shelf ahead");
-    let mat = m & 0x3f;
-    assert!(mat == 5 || mat == 6, "the shelf is metal (5/6), got {mat}");
-    scene.sim.as_mut().unwrap().place_bond(at, yaw);
-    let (kind, pieces) = fire_ahead(&mut scene, 0x2a).expect("the 0x2A round burst on contact");
+    let mut staged = None;
+    for pitch in [0.0f32, -0.03, -0.06, -0.09, -0.12, 0.03, 0.06] {
+        let mut scene = nf_view::load_with_carry(&iso, "07000011.bin", false, None).expect("load 07000011");
+        for _ in 0..30 { scene.sim.as_mut().unwrap().step_bond(Default::default(), false, false, false); }
+        // The MGL pickup's spot [D: the level's 0x2A pickup], facing the shelf 5.3 units away.
+        let at = scene.sim.as_ref().unwrap().drones.pickups.iter().find(|p| p.weapon == 0x2a)
+            .expect("07000011 places an MGL").start;
+        scene.sim.as_mut().unwrap().place_bond(at, yaw);
+        scene.sim.as_mut().unwrap().bond.pitch = pitch;
+        let sim = scene.sim.as_ref().unwrap();
+        let eye = sim.bond.head();
+        let look = sim.bond.look();
+        let Some((_, _, m)) = sim.world.segment_surface(eye, [eye[0] + look[0] * 10.0, eye[1] + look[1] * 10.0, eye[2] + look[2] * 10.0], true) else { continue };
+        if !matches!(m & 0x3f, 5 | 6) { continue; }
+        let Some((kind, pieces)) = fire_ahead(&mut scene, 0x2a) else { continue };
+        eprintln!("pitch {pitch}: crosshair mat {}, blast debris kind {kind}", m & 0x3f);
+        if matches!(kind, 5 | 6) || staged.is_none() { staged = Some((m & 0x3f, kind, pieces)); }
+        if matches!(kind, 5 | 6) { break; }
+    }
+    let (mat, kind, pieces) = staged.expect("the 0x2A round burst on contact at some aim on the metal shelf");
     eprintln!("shelf mat {mat}, blast debris kind {kind}, most pieces alive {pieces}");
     assert!(kind == 5 || kind == 6,
         "the contact blast's debris kind is the hit's surface byte & 0x3f [M 0x12d084-0x12d09c], got {kind}");

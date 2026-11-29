@@ -25062,7 +25062,45 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                     self.gas.init_exhaust_puff(rng, g.pos, host);
                 }
             }
-            while let Some(ev) = g.update(d.world, &mut self.rng) {
+            let mut ev_once = g.update(d.world, &mut self.rng);
+            // projectile-audit: a contact-detonation round (`+0x70 & 0x4` — the MGL 'Grenade' 0x2a
+            // among the grenade-path records [L ee_start_05.bin]) that meets a GUARD on this tick's
+            // flight segment blows at the guard. The round's HITTEST picks the drones like any
+            // bullet's [M Bullet_update 0x12e7b0:388-443 arms the pick every flying tick;
+            // Collide_PickObj 0x1eae80:57-59 offers every other enabled drone]; on the char contact
+            // (no pass bit, bVar7 = 0) `Bullet_CollisionHandler` 0x12ce80:194-206 runs the same
+            // `Explode_Create(+0x08, +0x08, +0x0C, …, HITDATA+0x40, …, 0x6000052)` as on a wall,
+            // and the sorted list hands the contact to the nearest solid node [M Collide_Update
+            // 0x1ea398:216-229]. The world contact this tick parks the round AT the wall hit, so
+            // a guard on `gprev → g.pos` stands in front of it. The port's grenade path tested the
+            // world only: the round flew through the guard and burst on the wall behind him.
+            // The bouncing records (0x80) and the sticky ones (0x100) also take the guard contact
+            // in the game (a bounce / the state-1 re-flight [M :232-249]) — not modelled here.
+            let contact_rec = d.weapons.records.get(g.weapon_type as usize)
+                .is_some_and(|r| u32::from_le_bytes([r[0x70], r[0x71], r[0x72], r[0x73]]) & 0x4 != 0);
+            if contact_rec && galive && g.state < 2 && !g.stuck
+                && matches!(ev_once, None | Some(crate::grenade::GrenadeEvent::Bounce(..)))
+                && (self.npc_enabled || self.hold_active)
+            {
+                let owner = g.owner;
+                let hit = self.list.iter().enumerate()
+                    .filter(|(i, dr)| *i != owner && dr.present && dr.enabled && !dr.corpse)
+                    .filter_map(|(_, dr)| drone_ray_part(dr, d, gprev, g.pos).map(|(_, t)| t))
+                    .min_by(|x, y| x.total_cmp(y));
+                if let Some(t) = hit {
+                    let at = [gprev[0] + (g.pos[0] - gprev[0]) * t, gprev[1] + (g.pos[1] - gprev[1]) * t, gprev[2] + (g.pos[2] - gprev[2]) * t];
+                    let r = &d.weapons.records[g.weapon_type as usize];
+                    let radius = f32::from_le_bytes([r[0x08], r[0x09], r[0x0a], r[0x0b]]);
+                    let damage = f32::from_le_bytes([r[0x0c], r[0x0d], r[0x0e], r[0x0f]]);
+                    // The char contact's surface byte (HITDATA+0x50) is not the world's: 0 = no
+                    // debris [S — the drone pick's +0x50 is not traced].
+                    self.pending_blasts.push((at, radius, damage, g.owner, g.weapon_type, 0x0600_0052, radius, 0));
+                    g.pos = at;
+                    g.state = 2;
+                    ev_once = None;
+                }
+            }
+            while let Some(ev) = ev_once.take() {
                 match ev {
                     crate::grenade::GrenadeEvent::Stick(p) => {
                         // fix-oddjob-hat: the +0x100 arm's contact clang — `Sound_Play3D(0x4a7)`

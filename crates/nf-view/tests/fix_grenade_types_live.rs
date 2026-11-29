@@ -240,7 +240,7 @@ fn the_stun_stuns_the_guard_for_3600_and_drops_his_weapon() {
     let mut stun_offset = None;
     for off in [-3.0f32, -2.5, -3.5, -2.0, -4.0] {
         dev.teleport(&mut scene, [gx + cy * 0.0 - sy * off, gy, gz + sy * 0.0 + cy * off], gyaw + std::f32::consts::PI);
-        scene.sim.as_mut().unwrap().bond.pitch = -0.9; // at the floor just ahead
+        scene.sim.as_mut().unwrap().bond.pitch = -0.5; // at the floor just ahead (projectile-audit: the throw now flies at the crosshair point [M 0x1a4bf0:226-245], so -0.9 put it at his feet)
         let mut popped = false;
         for _ in 0..600u32 {
             scene.sim.as_mut().unwrap().step_bond(Input::default(), true, false, false);
