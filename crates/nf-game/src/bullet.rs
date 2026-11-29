@@ -398,7 +398,15 @@ pub no_pain: bool,
 /// outs [M 0x1902c8:27, store at 0x190378] — bullets, blasts, falls, drowning and hurt volumes
 /// alike. The port's fade lives in `Drones::pain_alpha`; this flag carries the write there
 /// (`Drones::tick` takes it before the fade's decay).
-pub pane_reset: bool }
+pub pane_reset: bool,
+/// The match's pain rules while a multiplayer match runs (`MPSettings+0x180` set), else `None`.
+/// `Player_HandlePain` branches on that word before any scaling [M 0x1902c8:28-53]: the
+/// difficulty multipliers (`Plr_DMod_Easy/Normal/Hard`, the ×2 of difficulty 4) live in the
+/// `== 0` arm only, the match arm scales by the Player Mods block instead (`mp_damage`: the
+/// located-hit multipliers, Professional Mode ×3). The match's menu confirm leaves the
+/// difficulty word at 1 [M 0x20ec00:150], so a local match's falls, hurt volumes, drowning and
+/// blasts were taking the SP Easy static 0.75 [M 0x30cc50] on the match levels.
+pub mp_rules: Option<crate::mp::combat::PainRules> }
 
 impl Default for PlayerHealth {
     fn default() -> Self {
@@ -413,6 +421,7 @@ impl Default for PlayerHealth {
             flash_alpha: 0.0,
             no_pain: false,
             pane_reset: false,
+            mp_rules: None,
         }
     }
 }
@@ -457,7 +466,13 @@ impl PlayerHealth {
         if self.no_pain { return false; }
         if self.health <= 0.0 || damage <= 0.0 { return false; }
         self.pane_reset = true; // BL+0x8BC = 1.0 [M 0x1902c8:27]
-        let d = damage * damage_factor(level, difficulty);
+        // The arm split [M 0x1902c8:28-53]: in a match the Player Mods block (no part — every
+        // caller here is a location −1 pain: a blast, a fall, a drowning, a hurt volume),
+        // else the difficulty factor.
+        let d = match self.mp_rules {
+            Some(r) => crate::mp::combat::mp_damage(&r, damage, crate::mp::combat::part::NONE),
+            None => damage * damage_factor(level, difficulty),
+        };
         let absorbed = (d * armour_frac).min(self.armour);
         self.armour -= absorbed;
         self.health = (self.health - (d - absorbed)).max(0.0);
@@ -724,7 +739,7 @@ mod tests {
     #[test]
     fn armour_bypass_by_pain_type() {
         // 07000005 at difficulty 1: damage_factor 0.6, so 30.0 -> 18.0 effective.
-        let mut h = PlayerHealth { health: 100.0, armour: 50.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0, no_pain: false, pane_reset: false };
+        let mut h = PlayerHealth { health: 100.0, armour: 50.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0, no_pain: false, pane_reset: false, mp_rules: None };
         let mut rng = crate::drone::Rng::new(0);
         h.pain_generic(&mut rng, 30.0, 1, 0x0700_0005, 6); // fall damage
         assert_eq!(h.armour, 50.0, "a fall must not drain armour [M 0x1902c8:84-104]");
@@ -758,18 +773,18 @@ mod tests {
         let mut rng = crate::drone::Rng::new(0);
         // Level 0x0700_0021 keeps the statics at Normal: damage_factor 1.0 [M damage_factor's
         // `_ =>` arm] — d reaches the body exactly.
-        let mut h = PlayerHealth { health: 100.0, armour: 50.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0, no_pain: false, pane_reset: false };
+        let mut h = PlayerHealth { health: 100.0, armour: 50.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0, no_pain: false, pane_reset: false, mp_rules: None };
         h.pain(&mut rng, 18.5, 2, 0x0700_0021);
         assert!((h.armour - 31.5).abs() < 1e-3, "absorbed = min(18.5, 50) = 18.5, whole float [M 0x1904ec MIN.s], armour {}", h.armour);
         assert!((h.health - 100.0).abs() < 1e-4, "the remaining 0.0 reaches health [M 0x190510 MAX.s], health {}", h.health);
         // Partial armour: 3 < 18.5 empties it and the float remainder 15.5 reaches health
         // UNTRUNCATED — a truncating store would read 84.0.
-        let mut h2 = PlayerHealth { health: 100.0, armour: 3.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0, no_pain: false, pane_reset: false };
+        let mut h2 = PlayerHealth { health: 100.0, armour: 3.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0, no_pain: false, pane_reset: false, mp_rules: None };
         h2.pain(&mut rng, 18.5, 2, 0x0700_0021);
         assert!((h2.armour - 0.0).abs() < 1e-4, "the armour empties [M 0x1904f4 store]");
         assert!((h2.health - 84.5).abs() < 1e-3, "health = max(100 - 15.5, 0) = 84.5 [M 0x190504 sub.s / 0x190510 MAX.s], got {}", h2.health);
         // The 0-floor: a hit past death stores exactly 0 [M 0x190510 MAX.s with f0 = 0.0].
-        let mut h3 = PlayerHealth { health: 0.4, armour: 0.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0, no_pain: false, pane_reset: false };
+        let mut h3 = PlayerHealth { health: 0.4, armour: 0.0, flash: 0.0, dir_bits: 0, flashbang: 0.0, hit_push: 0.0, flash_total: 0.0, flash_alpha: 0.0, no_pain: false, pane_reset: false, mp_rules: None };
         h3.pain(&mut rng, 1.0, 2, 0x0700_0021);
         assert_eq!(h3.health, 0.0);
     }
