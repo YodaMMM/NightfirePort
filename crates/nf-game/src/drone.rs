@@ -5945,12 +5945,19 @@ impl Drone {
         let f = add(rng.frand(0.5), if n < 10 { 0.5 } else { 0.25 });
         let base = d.weapons.base(w);
         let rounds = mul(n as f32, f) as i32 as i16;
-        self.drops.extend(crate::pickup::Pickup::create_simple(&m, base, rounds, crate::pickup::kind::WEAPON, d.weapons, d.models));
+        // Each create pushes its pickup out of the geometry from the create matrix
+        // (`Pickup_Create` 0x18dda0:162-176, `Pickup::push_out`).
+        if let Some(mut p) = crate::pickup::Pickup::create_simple(&m, base, rounds, crate::pickup::kind::WEAPON, d.weapons, d.models) {
+            if crate::env_flag!("NF_DROPCENSUS") { p.census(&m, self.pos, d.world); }
+            p.push_out(&m, d.world);
+            self.drops.push(p);
+        }
         if base == 0x1a {
             let f = add(rng.frand(0.5), 0.25);
             let rounds = mul(d.weapons.clip_size(0x1b) as f32, f) as i32 as i16;
             if let Some(mut p) = crate::pickup::Pickup::create_simple(&m, 0x1b, rounds, crate::pickup::kind::AMMO, d.weapons, d.models) {
                 p.hidden = true;
+                p.push_out(&m, d.world);
                 self.drops.push(p);
             }
         }
@@ -6028,7 +6035,10 @@ impl Drone {
             _ => return,
         };
         let m = nf_formats::placement::object_matrix([0.0, self.yaw, 0.0], self.pos);
-        self.drops.extend(crate::pickup::Pickup::create_simple(&m, id, n, crate::pickup::kind::WEAPON, d.weapons, d.models));
+        if let Some(mut p) = crate::pickup::Pickup::create_simple(&m, id, n, crate::pickup::kind::WEAPON, d.weapons, d.models) {
+            p.push_out(&m, d.world); // [M 0x18dda0:162-176]
+            self.drops.push(p);
+        }
     }
 
     /// The object's height as drawn (the hip): feet + `Drone+0xA0` from the root height, or the free object itself.
@@ -24081,12 +24091,8 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             for id in std::mem::take(&mut dr.anim_stops) { self.audio.stop_all_with_id(id); }
             if let Some(t) = d.sfx { for id in &snd { let h = t.get(*id); self.audio.play3d(h.id, at, None); if !h.looped { self.sounds.push(Sound { id: h.id, pos: at, inner: h.inner, outer: h.outer, weight: h.weight }); } } }
             for mut p in dr.drops.drain(..) {
+                // (pushed out of the geometry at the create: `drop_weapon` / `drop_grenades`.)
                 p.from = Some(index);
-                // `Pickup_Create` 0x18dda0:166-183: the new pickup's world sphere is pushed out of the
-                // geometry (`Collide_SphereIntersect`, radius obj+0x8C, mask 0x50d) and the
-                // translation takes the same delta. [S] the sphere centre is rotated by the aligned
-                // matrix (the game's obj+0x80 was built from the pre-align one, :162).
-                p.push_out(d.world);
                 self.pickups.push(p);
             }
             // `Drone_CollisionHandler` (0x140968, WORKLOG 0078): the feet-sphere down-ray + gravity, before the

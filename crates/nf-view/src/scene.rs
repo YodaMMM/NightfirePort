@@ -7234,7 +7234,9 @@ impl Sim {
     /// dead human's held gun with its clip, 30 s, spinning, takeable by every live player and
     /// bot (`Pickup_Update`'s taker loops). The pickups join the list like any drop.
     pub fn mp_death_drop(&mut self, held: u8, inv: &nf_game::pickup::Inventory, m: &[[f32; 4]; 4]) {
-        let drops = nf_game::pickup::Pickup::player_death_drops(held, inv, m, &self.weapons, &self.models);
+        let mut drops = nf_game::pickup::Pickup::player_death_drops(held, inv, m, &self.weapons, &self.models);
+        // `Pickup_CreateSimple`'s falling create pushes each out of the geometry [M 0x18dda0:162-176].
+        for p in &mut drops { p.push_out(m, &self.world); }
         if std::env::var_os("NF_PICKUPLOG").is_some() {
             eprintln!("[mp-drop] tick {} held {:#x} -> {:?}", self.drones.frame, held, drops.iter().map(|p| (p.weapon, p.kind, p.rounds)).collect::<Vec<_>>());
         }
@@ -7290,6 +7292,7 @@ impl Sim {
                 drops.push(p);
             }
         }
+        for p in &mut drops { p.push_out(&m, &self.world); } // [M 0x18dda0:162-176]
         if std::env::var_os("NF_PICKUPLOG").is_some() {
             eprintln!("[mp-drop] tick {} bot slot {slot} held {w:#x} -> {:?}", self.drones.frame, drops.iter().map(|p| (p.weapon, p.kind, p.rounds)).collect::<Vec<_>>());
         }
