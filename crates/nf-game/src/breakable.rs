@@ -115,6 +115,23 @@ pub struct Break {
     /// carriage); `None` = a placed pane. `placement` carries the same index for these rows
     /// (there is no placement).
     pub script_obj: Option<usize>,
+    /// The placed pane's world sphere (obj+0x80 centre, obj+0x8C radius): the glist's local
+    /// sphere (+0x10 centre, +0x1C radius) through the object matrix, scale 1.0 at create
+    /// [M Control_BuildWorldSph 0x133070:19-31; docs/atlas/object.md +0xE8] — the volume
+    /// `Explode_Propagate` 0x17c518 picks and measures the falloff from [M :78-81]. `None`
+    /// (script panes, objects without a sphere) keeps the bounds stand-in (`world_sphere`).
+    pub sph: Option<(V3, f32)>,
+}
+
+impl Break {
+    /// The blast target volume: the glist world sphere when known (`sph`), else the bounds
+    /// centre and half-diagonal.
+    pub fn world_sphere(&self) -> (V3, f32) {
+        if let Some(s) = self.sph { return s; }
+        let ext = [(self.hi[0] - self.lo[0]) / 2.0, (self.hi[1] - self.lo[1]) / 2.0, (self.hi[2] - self.lo[2]) / 2.0];
+        ([(self.lo[0] + self.hi[0]) / 2.0, (self.lo[1] + self.hi[1]) / 2.0, (self.lo[2] + self.hi[2]) / 2.0],
+         (ext[0] * ext[0] + ext[1] * ext[1] + ext[2] * ext[2]).sqrt())
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -257,6 +274,8 @@ impl Breaks {
                 shape_key,
                 dead_frame: u32::MAX,
                 script_obj: None,
+                sph: resolve(level, m, p).filter(|o| o.radius.is_finite() && o.radius > 0.0)
+                    .map(|o| (transform(&view_rot_trans_matrix(p.rotation, p.translation), o.centre), o.radius)),
             });
         }
         Breaks { list, shatter: shatter::Shatter::default(), frame: 0 }
@@ -661,6 +680,7 @@ impl Breaks {
             shape_key: 0,
             dead_frame: u32::MAX,
             script_obj: Some(obj),
+            sph: None,
         });
     }
 
@@ -716,6 +736,7 @@ mod tests {
                 shape_key: 0,
                 dead_frame: u32::MAX,
                 script_obj: None,
+                sph: None,
             }],
             shatter: Default::default(),
             frame: 0,

@@ -2780,6 +2780,11 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(difficulty: u
     });
     assert_eq!(w.scene.sim.as_ref().unwrap().drones.difficulty, difficulty,
         "the sim runs the picked difficulty [M GameState+0x28 0x2a3790 → Drones::difficulty]");
+    // grenades-1129: the mode-0xD chaser #9 throws the stun 0x35 two times in three
+    // (`DroneWeap_ThrowGrenade` 0x179558; its +0xBCC smoke only on Rand_Rand(3) == 0) — the d3
+    // run's one throw is a stun into the west blast room (t12417). Bond steps off a live guard
+    // grenade inside its radius (walker `grenade_flee`), real-damage d3 only.
+    if difficulty == 3 && !w.tops_up() { w.grenade_flee = true; }
     // The route fights' economy (drone-block-swaps-g055-3, d1 only — the Agent sister keeps
     // its own measured tactics): under the flush the guards hunt from their first attack and
     // the un-dropped hunter re-opens at every leg — the measured d1 route bled ~80 of Bond's
@@ -3280,7 +3285,10 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_agent() {
     // 3500/30 [L the 8-value sweep on that tree: 3500/30 and 500/30 complete; 1600/30, 1000/45,
     // 2000/45, 2500/45, 3000/60, 1500/90 die (t3126-t14531, the pocket or the pit squad)].
     walker::with_real_damage_head_hunting(|| // Stream batch 1126: lever 500/30 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(500, 30, || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(2)));
+    // grenades-1129 (guard grenades on the game's throw row; the mode-0xD chaser's stun): plus a
+    // stop 17600/30 before the finale [L the 22-run sweep on the joined tree: every stop from
+    // 17000 to 18000 at 30 and 60 completes; 500/30 alone dies at t18422].
+    walker::with_pauses(&[(500, 30), (17600, 30)], || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(2)));
 }
 
 /// The 00 Agent sister (real-health-00agent-16-1b-41-4a): the same walked chaser mission on
@@ -3326,5 +3334,9 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_00agent() {
     // rh-16-00agent-1128 (the d3 peek moved to the doorway's south mouth, above): a 60-tick stop
     // at tick 3000 [L the 28-value sweep on that peek: no stop dies at t17530 to the pit squad,
     // 3000/60 the one complete; the old 2800/15 + 4200/90 pair is not re-swept here].
-    walker::with_real_damage_head_hunting(|| walker::with_pauses(&[(3000, 60)], || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(3)));
+    // grenades-1129 (the mode-0xD chaser's stun into the blast room, the walk's grenade step-off):
+    // stops 12000/30 and 14000/30 after 3000/60 [L the 56-run sweep on the joined tree: the one
+    // complete; 12000/30 alone clears the room and dies at t17564 to the pit squad; a stop at
+    // 11600 breaks the pinned pulse 1 length].
+    walker::with_real_damage_head_hunting(|| walker::with_pauses(&[(3000, 60), (12000, 30), (14000, 30)], || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(3)));
 }

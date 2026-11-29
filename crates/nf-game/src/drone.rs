@@ -12367,30 +12367,27 @@ impl Drone {
         ok
     }
 
-    /// `DroneWeap_ThrowGrenade` (0x179558): decrements `+0xBCE`, picks the grenade weapon (mode 0xD sniper → 1/3 chance
-    /// of the stun grenade 0x35, else 0x36 the smoke [M 0x1795a8-0x1795b4: `uVar4 = 0x35; if (Rand_Rand(3) == 0) 0x36`]),
-    /// computes the throw direction from the right-hand bone (0x15) with a ±π/4 yaw lob
-    /// (dist < 10 → +π/4 lob; dist > 18 → −π/4 flat), and creates a `Grenade` projectile. The muzzle falls back to the
-    /// drone's chest if the skeleton's bone 0x15 is not posed.
+    /// `DroneWeap_ThrowGrenade` (0x179558): decrements `+0xBCE`; the grenade is `+0xBCC`, except a
+    /// mode-0xD drone throws the stun 0x35, or the smoke 0x36 on `Rand_Rand(3) == 0`, whatever it carries
+    /// [M 0x1795a8-0x1795b4]; the origin is the world position of palette bone 0x15 (`AnimGetBoneWorldTrans(obj,
+    /// 0x80000015, 0, ..)` takes the negative-index arm: the palette row itself [M 0x1c3120:69-74]); the
+    /// direction is `throw_dir` (the yaw matrix, rotated ±π/4 about world X by distance); the round is
+    /// `Bullet_init` with the THROWN record [M 0x1796e4-0x17970c], so the flying mesh is that record's +0x5C.
     fn throw_grenade(&mut self, d: &Data, rng: &mut Rng, owner: usize, frame: u32) -> Option<crate::grenade::Grenade> {
         let w = self.grenade_weapon;
         if self.grenade_count > 0 { self.grenade_count -= 1; }
-        // Mode 0xD (sniper): 1/3 chance of the smoke 0x36, else the stun 0x35 [M 0x1795a8].
-        let gw = if self.mode == 0xd && rng.rand(3) == 0 { 0x36 } else { w };
+        // Mode 0xD: the record is chosen HERE, not read from +0xBCC — `uVar4 = 0x35; if
+        // (Rand_Rand(3) == 0) uVar4 = 0x36` [M 0x179558:21-26], so a mode-0xD drone carrying
+        // 0x36 smoke still throws the 0x35 stun two times in three (and one carrying nothing
+        // still throws). Every other mode throws its +0xBCC record.
+        let gw = if self.mode == 0xd { if rng.rand(3) == 0 { 0x36 } else { 0x35 } } else { w };
         if gw == 0 { return None; }
         let wd = d.weapons.records.get(gw as usize)?;
         let f32_at = |o: usize| f32::from_le_bytes(wd[o..o + 4].try_into().unwrap());
-        // The throw origin: the right-hand bone (0x15) world position, or the chest fallback.
-        let origin = self.muzzle(d);
-        // The throw direction: toward the opponent horizontally, with a ±π/4 PITCH lob by distance
-        // (the decomp's `Mat_Rotate({π/4, 0, 0, …})` is an X-axis rotation after the yaw matrix — a vertical
-        // elevation, not a yaw. Dist < 10 → +π/4 lob up; dist > 18 → −π/4 flat/down; else straight).
-        let to_opp = [self.opp_target[0] - origin[0], self.opp_target[1] - origin[1], self.opp_target[2] - origin[2]];
-        let dist = (to_opp[0] * to_opp[0] + to_opp[1] * to_opp[1] + to_opp[2] * to_opp[2]).sqrt();
-        let horiz = norm([to_opp[0], 0.0, to_opp[2]]);
-        let pitch = if dist < 10.0 { std::f32::consts::FRAC_PI_4 } else if dist > 18.0 { -std::f32::consts::FRAC_PI_4 } else { 0.0 };
-        let (sp, cp) = (crate::trig::sinf(pitch), crate::trig::cosf(pitch));
-        let dir = norm([horiz[0] * cp, sp, horiz[2] * cp]);
+        // The throw origin: palette bone 0x15's world row 3 [M 0x1795d0-0x1795e8; 0x1c3120:69-74], or the
+        // muzzle when the pose is not live.
+        let origin = self.palette(d).and_then(|p| p.get(0x15).map(|m| [m[3][0], m[3][1], m[3][2]])).unwrap_or_else(|| self.muzzle(d));
+        let dir = throw_dir(self.pos, self.opp_target);
         let speed = f32_at(0x20);
         // The grenade's weapon type (`+0x02`) for the explosion's per-type behaviour.
         let weapon_type = u16::from_le_bytes([wd[2], wd[3]]);
@@ -12419,7 +12416,7 @@ impl Drone {
         let damage = f32_at(0x0c);
         Some(crate::grenade::Grenade {
             pos: origin, velocity: [dir[0] * speed, dir[1] * speed, dir[2] * speed], speed,
-            travelled: 0.0, range, damage, radius, weapon_type, mesh: d.weapons.projectile_mesh(self.weapon as usize),
+            travelled: 0.0, range, damage, radius, weapon_type, mesh: d.weapons.projectile_mesh(gw as usize),
             owner, state: 0, bounces: 0, smoke_popped: false, resting: false,
             stuck: false, seek_target: None,
             // fix-satchel-tripbomb: the gadget phase box exists from the spawn for the 0x3a/0x3b ids
@@ -13772,6 +13769,25 @@ pub fn hit_chance(t: &nf_formats::tuning::Tuning, level: u32, difficulty: u32, a
     };
     if close { p *= t.DroneFiring_TooClose_Accuracy; }
     p
+}
+
+/// `DroneWeap_ThrowGrenade` 0x179558's throw direction from the drone's obj+0x30 (`pos`) toward the aim
+/// point `+0x1F0` (`aim`) [M 0x179600-0x1796e0]: `v = aim − pos`, `yaw = atan2f(v.x, v.z)`, the matrix
+/// `RotMatrix((0, yaw, 0))`; under 10.0 (`|v|`) `MulMatrix2(Mat_Rotate((π/4, 0, 0)), m)`, over 18.0 the same
+/// with −π/4; the direction is `Mat_GetDir` = row 2. MulMatrix2 0x1e26b0 writes `m.row2[j] = Σk m.row2[k] ·
+/// r[k][j]` — the X turn is a WORLD one after the yaw, so the row is `(sin yaw, −sin a·cos yaw,
+/// cos a·cos yaw)`: a close throw facing +z goes 45° DOWN, facing −z 45° up, facing ±x flat.
+pub fn throw_dir(pos: V3, aim: V3) -> V3 {
+    let v = [aim[0] - pos[0], aim[1] - pos[1], aim[2] - pos[2]];
+    let dist = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let yaw = crate::trig::atan2f_libm(v[0], v[2]);
+    let m = crate::sky::rot_matrix([0.0, yaw, 0.0]);
+    let a = if dist < 10.0 { f32::from_bits(0x3f49_0fdb) } else if dist > 18.0 { f32::from_bits(0xbf49_0fdb) } else { return [m[8], m[9], m[10]] };
+    let r = crate::sky::rot_matrix([a, 0.0, 0.0]);
+    let row = [m[8], m[9], m[10]];
+    let mut out = [0.0f32; 3];
+    for (j, o) in out.iter_mut().enumerate() { *o = row[0] * r[j] + row[1] * r[4 + j] + row[2] * r[8 + j]; }
+    out
 }
 
 /// `Drone_ModBulletDamage` 0x139f50 on a drone round hitting Bond, from the raw `weapon_data+0x0C`
@@ -16610,18 +16626,14 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         }
         let destroys: Vec<(usize, V3, f32, bool, u16)> = self.props.destroy.iter().enumerate()
             .filter(|(_, x)| !x.dead)
-            .map(|(i, x)| {
-                let ext = [(x.hi[0] - x.lo[0]) / 2.0, (x.hi[1] - x.lo[1]) / 2.0, (x.hi[2] - x.lo[2]) / 2.0];
-                (i, [(x.lo[0] + x.hi[0]) / 2.0, (x.lo[1] + x.hi[1]) / 2.0, (x.lo[2] + x.hi[2]) / 2.0],
-                 (ext[0] * ext[0] + ext[1] * ext[1] + ext[2] * ext[2]).sqrt(), false, x.mask)
-            }).collect();
+            // The pick and the falloff read the leaf's world sphere, obj+0x80 / obj+0x8C [M
+            // 0x17c518:78-81 `Vec_Dist3D(obj+0x80, pos) − obj+0x8C`; Control_BuildWorldSph
+            // 0x133070 — the glist sphere, not the box] (`Destroy::world_sphere`).
+            .map(|(i, x)| { let (c, r) = x.world_sphere(); (i, c, r, false, x.mask) }).collect();
         let breaks_t: Vec<(usize, V3, f32)> = self.breaks.list.iter().enumerate()
             .filter(|(_, x)| !x.dead)
-            .map(|(i, x)| {
-                let ext = [(x.hi[0] - x.lo[0]) / 2.0, (x.hi[1] - x.lo[1]) / 2.0, (x.hi[2] - x.lo[2]) / 2.0];
-                (i, [(x.lo[0] + x.hi[0]) / 2.0, (x.lo[1] + x.hi[1]) / 2.0, (x.lo[2] + x.hi[2]) / 2.0],
-                 (ext[0] * ext[0] + ext[1] * ext[1] + ext[2] * ext[2]).sqrt())
-            }).collect();
+            // obj+0x80 / obj+0x8C, the pane's world sphere [M 0x17c518:78-81] (`Break::world_sphere`).
+            .map(|(i, x)| { let (c, r) = x.world_sphere(); (i, c, r) }).collect();
         // level-06-interactables: the chain sweep — the same live-list candidates
         // `run_beam_explodes` passes. `Explode_Propagate`'s case 0x21 smashes every reached
         // destroyable whose falloff ≥ 1.0 and whose tag+0x14 mask opens the 0x20 bit [M
@@ -16783,11 +16795,16 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         }
         for (di, ddmg) in hits.drones {
             if let Some(dr) = self.list.get_mut(di) {
-                dr.last_damage = ddmg;
                 // The owner's grenade: usize::MAX = the player's throw. `Drone_ExplosiveHit` overwrites
                 // +0x2B4 with every blast [M 0x13aab8:20], so a guard's blast after Bond's shot makes
                 // the guard the killer.
                 dr.hit_by_player = owner == usize::MAX;
+                // The self-blast gate, AFTER the +0x2B4 stamp: a voice-set-0x10 drone (+0xD8)
+                // caught in its OWN blast (DroneImpact+0x20 == this object) gets no msg 9 — no
+                // damage, no stagger [M disasm 0x13aadc-0x13aaf0: `lhu v1,0xd8(a2)`; `bne v1,0x10`
+                // with the `sw v0,0x2b4(a2)` delay slot; `beq a3,v0` → return].
+                if dr.kind == 0x10 && di == owner { continue; }
+                dr.last_damage = ddmg; // DroneImpact+0x00, read by the msg-9 handler
                 dr.blast = Some(pos); // DroneImpact+0x10: the blast VECTOR (the anim bearing)
                 dr.send(d, &mut self.rng, frame, msg::EXPLOSION);
             }
@@ -19243,18 +19260,10 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         for (pos, radius, damage, owner) in beams {
             let destroys: Vec<(usize, V3, f32, bool, u16)> = self.props.destroy.iter().enumerate()
                 .filter(|(_, x)| !x.dead)
-                .map(|(i, x)| {
-                    let ext = [(x.hi[0] - x.lo[0]) / 2.0, (x.hi[1] - x.lo[1]) / 2.0, (x.hi[2] - x.lo[2]) / 2.0];
-                    (i, [(x.lo[0] + x.hi[0]) / 2.0, (x.lo[1] + x.hi[1]) / 2.0, (x.lo[2] + x.hi[2]) / 2.0],
-                     (ext[0] * ext[0] + ext[1] * ext[1] + ext[2] * ext[2]).sqrt(), false, x.mask)
-                }).collect();
+                .map(|(i, x)| { let (c, r) = x.world_sphere(); (i, c, r, false, x.mask) }).collect(); // obj+0x80/+0x8C [M 0x17c518:78-81]
             let breaks_t: Vec<(usize, V3, f32)> = self.breaks.list.iter().enumerate()
                 .filter(|(_, x)| !x.dead)
-                .map(|(i, x)| {
-                    let ext = [(x.hi[0] - x.lo[0]) / 2.0, (x.hi[1] - x.lo[1]) / 2.0, (x.hi[2] - x.lo[2]) / 2.0];
-                    (i, [(x.lo[0] + x.hi[0]) / 2.0, (x.lo[1] + x.hi[1]) / 2.0, (x.lo[2] + x.hi[2]) / 2.0],
-                     (ext[0] * ext[0] + ext[1] * ext[1] + ext[2] * ext[2]).sqrt())
-                }).collect();
+                .map(|(i, x)| { let (c, r) = x.world_sphere(); (i, c, r) }).collect(); // obj+0x80/+0x8C [M 0x17c518:78-81]
             // The sweep's candidates are the game's `Collide_SphereIntersect(pos, radius, cel,
             // …, 0xc0)` hits [M 0x17c518:67-68]; the port passes its live lists, the falloff
             // gate inside `propagate` picks the reached ones.
@@ -28186,5 +28195,101 @@ mod timer_units_tests {
         dr.send(&d, &mut rng, NOW + 200, msg::ENTER);
         dr.send(&d, &mut rng, NOW + 200, msg::UPDATE);
         assert_eq!(dr.timer_c, Some(NOW + 320), "a fresh ENTER clears the latch [M 0x15ec08 case 1]");
+    }
+}
+
+#[cfg(test)]
+mod blast_audit_tests {
+    use super::tests::drone_at;
+    use super::*;
+
+    /// Runs `f` with an empty-level `Data` whose weapon table holds `records`.
+    fn with_data(records: Vec<[u8; nf_formats::weapon::RECORD]>, f: impl FnOnce(&Data)) {
+        let world = CollisionWorld::empty();
+        let tables = nf_formats::drone::DroneAnimData { states: Vec::new(), info: Vec::new(), tables: Vec::new() };
+        let props = nf_formats::drone::PropertyTables { descs: Vec::new(), masks: Vec::new(), types: Vec::new() };
+        let scripts = std::collections::HashMap::new();
+        let weapons = nf_formats::weapon::WeaponData { records, ammo_cap: Vec::new(), ammo_raw: Vec::new() };
+        let seqs = std::collections::HashMap::new();
+        let skins = std::collections::HashMap::new();
+        let skeletons = std::collections::HashMap::new();
+        let nav = crate::nav::Network::default();
+        let covers = Vec::new();
+        let tuning = nf_formats::tuning::Tuning::default();
+        let hitboxes = nf_formats::hitbox::CollisionBones { human: Vec::new(), astronaut: Vec::new() };
+        let volumes = Vec::new();
+        let models = std::collections::HashMap::new();
+        let ai_points = Vec::new();
+        let d = Data { tables: &tables, props: &props, scripts: &scripts, weapons: &weapons, world: &world, level: 0x0700_0016,
+            sequences: &seqs, skins: &skins, skeletons: &skeletons, nav: &nav, covers: &covers, tuning: &tuning,
+            hitboxes: &hitboxes, volumes: &volumes, sfx: None, models: &models, surfaces: None, voices: None,
+            difficulty: 2, ai_points: &ai_points };
+        f(&d);
+    }
+
+    fn grenade_records() -> Vec<[u8; nf_formats::weapon::RECORD]> {
+        let mut r = vec![[0u8; nf_formats::weapon::RECORD]; 0x40];
+        for id in [0x34u16, 0x35, 0x36] {
+            r[id as usize][0..2].copy_from_slice(&id.to_le_bytes());
+            r[id as usize][2..4].copy_from_slice(&id.to_le_bytes()); // +0x02 base = itself [L]
+            r[id as usize][0x5c..0x60].copy_from_slice(&u32::MAX.to_le_bytes());
+        }
+        r
+    }
+
+    /// `DroneWeap_ThrowGrenade` 0x179558 for mode +0xC5 == 0xD: the record is 0x35, 0x36 when
+    /// `Rand_Rand(3) == 0` — whatever +0xBCC holds [M disasm 0x1795a4-0x1795c0: `addiu s2,
+    /// zero,0x35` in the `jal Rand_Rand` delay slot, then `movz s2,0x36,v0`]. 07000016's
+    /// mode-0xD drone carries 0x36 smoke in +0xBCC [D param 11]; the port threw that smoke on
+    /// every failed roll.
+    #[test]
+    fn a_mode_0xd_drone_throws_the_stun_unless_the_one_in_three_roll() {
+        with_data(grenade_records(), |d| {
+            let mut dr = drone_at([0.0; 3]);
+            dr.mode = 0xd;
+            dr.grenade_weapon = 0x36;
+            dr.grenade_count = 6;
+            dr.opp_target = [10.0, 0.0, 10.0];
+            let mut rng = Rng::new(0x1129);
+            let mut kinds = Vec::new();
+            for _ in 0..12 {
+                let mut probe = rng.clone();
+                let want = if probe.rand(3) == 0 { 0x36 } else { 0x35 };
+                let g = dr.throw_grenade(d, &mut rng, 0, 0).expect("a mode-0xD throw always has a record");
+                assert_eq!(g.weapon_type, want, "Rand_Rand(3) == 0 → 0x36, else 0x35 [M 0x1795b4-0x1795c0]");
+                kinds.push(g.weapon_type);
+            }
+            assert!(kinds.contains(&0x35) && kinds.contains(&0x36), "both arms ran: {kinds:x?}");
+            // Sister: a mode-0 drone throws its own +0xBCC record, no draw.
+            let mut dr = drone_at([0.0; 3]);
+            dr.grenade_weapon = 0x36;
+            dr.grenade_count = 1;
+            let before = rng.draws;
+            assert_eq!(dr.throw_grenade(d, &mut rng, 0, 0).map(|g| g.weapon_type), Some(0x36));
+            assert_eq!(rng.draws, before, "only mode 0xD rolls [M 0x1795ac]");
+        });
+    }
+
+    /// `Drone_ExplosiveHit` 0x13aab8: after the +0x2B4 stamp, a drone whose +0xD8 (the port's
+    /// `kind`) is 0x10 and which is the impact's attacker gets NO msg 9 [M disasm
+    /// 0x13aadc-0x13aaf0]. The DroneImpact (`blast`, `last_damage`) is never delivered.
+    #[test]
+    fn a_voice_set_0x10_drone_takes_no_impact_from_its_own_blast() {
+        with_data(grenade_records(), |d| {
+            let mut a = drone_at([0.0; 3]);
+            a.kind = 0x10;
+            a.present = true;
+            let mut b = drone_at([1.0, 0.0, 0.0]);
+            b.kind = 0x10;
+            b.present = true;
+            let mut drones = Drones::new(vec![a, b], Rng::new(7));
+            drones.spawn_blast(d, [0.5, 0.0, 0.0], 8.0, 100.0, 0, 0x34, [100.0; 3], 1, 0x0600_0052, 8.0, 0);
+            assert!(drones.list[0].blast.is_none(), "its own blast: no msg 9 [M 0x13aaf0]");
+            assert_eq!(drones.list[0].last_damage, 0.0);
+            assert!(drones.list[1].blast.is_some(), "the same blast reaches the other voice-set-0x10 drone");
+            // Sister: Bond's blast reaches drone 0.
+            drones.spawn_blast(d, [0.5, 0.0, 0.0], 8.0, 100.0, usize::MAX, 0x34, [100.0; 3], 2, 0x0600_0052, 8.0, 0);
+            assert!(drones.list[0].blast.is_some(), "another owner's blast is delivered");
+        });
     }
 }

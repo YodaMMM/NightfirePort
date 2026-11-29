@@ -81,6 +81,13 @@ pub struct Destroy {
     /// sphere fields carry) — the blast's size base. 0 when the object has none (the box
     /// half-diagonal stands in then).
     pub sphere: f32,
+    /// obj+0x80, the world sphere centre: the glist's local sphere centre (+0x10) through the
+    /// object matrix [M Control_BuildWorldSph 0x133070:19-29]. With `sphere` (obj+0x8C = glist
+    /// +0x1C × |obj+0xE8|, the scale 1.0 at create [M 0x133070:31, docs/atlas/object.md +0xE8])
+    /// it is the volume `Explode_Propagate` 0x17c518 reaches and measures the falloff from
+    /// [M :78-81 `Vec_Dist3D(obj+0x80, pos) − obj+0x8C`], and the point `Destroy_Smash` sets
+    /// its own blast off at [M 0x12bb60:76 `Explode_Create(…, obj+0x80, …)`].
+    pub sph_c: V3,
     pub lo: V3,
     pub hi: V3,
     /// `tag+0x12` — the channel the death writes [M 0x12c318:35].
@@ -146,6 +153,15 @@ pub struct Destroy {
 }
 
 impl Destroy {
+    /// The blast target volume (obj+0x80, obj+0x8C — see `sph_c`). A leaf without a glist
+    /// sphere (radius 0) keeps the port's bounds stand-in: the box centre and half-diagonal.
+    pub fn world_sphere(&self) -> (V3, f32) {
+        if self.sphere > 0.0 { return (self.sph_c, self.sphere); }
+        let ext = [(self.hi[0] - self.lo[0]) / 2.0, (self.hi[1] - self.lo[1]) / 2.0, (self.hi[2] - self.lo[2]) / 2.0];
+        ([(self.lo[0] + self.hi[0]) / 2.0, (self.lo[1] + self.hi[1]) / 2.0, (self.lo[2] + self.hi[2]) / 2.0],
+         (ext[0] * ext[0] + ext[1] * ext[1] + ext[2] * ext[2]).sqrt())
+    }
+
     /// `Explode_Create`'s damage for this leaf: the signed type byte × 10.0 [M 0x12bcd8-0x12bd0c:
     /// `sll/sra` 24, `cvt.s.w`, `mul.s` by 10.0], zeroed under radius 0.5 [M 0x17cbd0:60-61].
     pub fn blast_damage(&self) -> f32 {
@@ -175,6 +191,16 @@ fn object_radius(level: &Level, m: usize, p: &nf_formats::placement::Placement) 
     let obj = if p.by_hash() { level.by_hash.get(&p.hashcode).map(|&(map, object)| &level.maps[map].objects[object]) }
         else { level.maps[m].objects.get(p.index as usize) };
     obj.map_or(0.0, |o| if o.radius.is_finite() && o.radius > 0.0 { o.radius } else { 0.0 })
+}
+
+/// The placement object's glist sphere centre through the object matrix — obj+0x80
+/// [M Control_BuildWorldSph 0x133070:19-29]; the same matrix `bounds` places the box with.
+fn object_centre(level: &Level, m: usize, p: &nf_formats::placement::Placement) -> V3 {
+    let obj = if p.by_hash() { level.by_hash.get(&p.hashcode).map(|&(map, object)| &level.maps[map].objects[object]) }
+        else { level.maps[m].objects.get(p.index as usize) };
+    let Some(o) = obj else { return p.translation };
+    let mx = object_matrix_for_class(p.flags & 0xff, p.creates_cel(), p.rotation, p.translation, p.quaternion());
+    transform(&mx, o.centre)
 }
 
 pub fn bounds(level: &Level, m: usize, p: &nf_formats::placement::Placement) -> (V3, V3) {
@@ -259,7 +285,7 @@ impl Props {
                         let target = if p.by_hash() { level.by_hash.get(&p.hashcode).copied() } else { Some((m, p.index as usize)) };
                         target.and_then(|(mm, oo)| level.maps[mm].objects.get(oo + 1)).map_or(0, |o| o.hashcode)
                     };
-                    props.destroy.push(Destroy { placement: i, pos: p.translation, sphere: object_radius(level, m, p), lo, hi, channel: param(0) as u8, health: param(3) as f32, dead: false, kind: (param(2) & 0xff) as u8, blast_radius: param(5) as f32 * 0.01,
+                    props.destroy.push(Destroy { placement: i, pos: p.translation, sphere: object_radius(level, m, p), sph_c: object_centre(level, m, p), lo, hi, channel: param(0) as u8, health: param(3) as f32, dead: false, kind: (param(2) & 0xff) as u8, blast_radius: param(5) as f32 * 0.01,
                         kill_channel: param(1) as u16,
                         mask: (param(4) == 0).then_some(0).unwrap_or(!(param(4) as u16)),
                         colour: [0xff, 0xff], hit67: false,
@@ -397,7 +423,9 @@ impl Props {
         // The box centre stands in for the object's position; a leaf without bounds (the C5
         // pair's bigdoor01) has none, so it blasts at its placement — at the box's (0,0,0) its
         // fireball was set off at the world origin.
-        let c = if d.lo == d.hi { d.pos } else { [(d.lo[0] + d.hi[0]) / 2.0, (d.lo[1] + d.hi[1]) / 2.0, (d.lo[2] + d.hi[2]) / 2.0] };
+        // The blast sits at obj+0x80, the world sphere centre [M 0x12bb60:76 — `iVar6 + 0x80`]
+        // (`world_sphere`); a leaf with no glist sphere keeps the box centre stand-in.
+        let c = if d.sphere > 0.0 { d.sph_c } else if d.lo == d.hi { d.pos } else { [(d.lo[0] + d.hi[0]) / 2.0, (d.lo[1] + d.hi[1]) / 2.0, (d.lo[2] + d.hi[2]) / 2.0] };
         let ext = [(d.hi[0] - d.lo[0]) / 2.0, (d.hi[1] - d.lo[1]) / 2.0, (d.hi[2] - d.lo[2]) / 2.0];
         let sphere = if d.sphere > 0.0 { d.sphere } else { (ext[0] * ext[0] + ext[1] * ext[1] + ext[2] * ext[2]).sqrt() };
         // The game's only gate is the type byte itself [M 0x12bb60:LAB_0012bc50 — `if (cVar4 !=
@@ -507,7 +535,7 @@ mod tests {
     fn box_props() -> Props {
         Props {
             subjects: vec![CamSubject { placement: 0, lo: [4.0, 7.0, -111.0], hi: [6.0, 9.0, -109.0], channel: 0x1c, hit: false }],
-            destroy: vec![Destroy { placement: 1, pos: [0.0; 3], sphere: 0.0, lo: [133.0, 4.0, -270.0], hi: [137.0, 7.0, -268.0], channel: 0x1f, health: 100.0, dead: false,
+            destroy: vec![Destroy { placement: 1, pos: [0.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [133.0, 4.0, -270.0], hi: [137.0, 7.0, -268.0], channel: 0x1f, health: 100.0, dead: false,
             kind: 1, blast_radius: 100.0, kill_channel: 0, mask: 0xffef, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown: 0, latched: false }],
             gunimps: Vec::new(),
             stat_hit: false,
@@ -665,8 +693,8 @@ mod tests {
         let mut p = Props::default();
         // Two tags: placement 0 kills on ch 5 and dies writing ch 6; placement 1 (newer) kills on
         // ch 6 and dies writing ch 7. A single pass after ch 5 rises smashes only the OLDER tag.
-        p.destroy.push(Destroy { placement: 0, pos: [0.0; 3], sphere: 0.0, lo: [0.0; 3], hi: [1.0; 3], channel: 6, health: 1.0, dead: false, kind: 0, blast_radius: 0.0, kill_channel: 5, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown: 0, latched: false });
-        p.destroy.push(Destroy { placement: 1, pos: [0.0; 3], sphere: 0.0, lo: [2.0; 3], hi: [3.0; 3], channel: 7, health: 1.0, dead: false, kind: 0, blast_radius: 0.0, kill_channel: 6, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown: 0, latched: false });
+        p.destroy.push(Destroy { placement: 0, pos: [0.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [0.0; 3], hi: [1.0; 3], channel: 6, health: 1.0, dead: false, kind: 0, blast_radius: 0.0, kill_channel: 5, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown: 0, latched: false });
+        p.destroy.push(Destroy { placement: 1, pos: [0.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [2.0; 3], hi: [3.0; 3], channel: 7, health: 1.0, dead: false, kind: 0, blast_radius: 0.0, kill_channel: 6, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown: 0, latched: false });
         let mut ch = Channels::default();
         ch.set(5, 1, 1);
         let s = p.channel_kills(&mut ch, 1);
@@ -682,7 +710,7 @@ mod tests {
     /// 0.5 [M 0x17cbd0:60-61]. Type 0x32 with p5 1000 is 07000014's wrong-wire blast [D #713/#714].
     #[test]
     fn the_smash_hands_explode_create_radius_tag8_and_damage_type_times_ten() {
-        let leaf = |kind, blast_radius| Destroy { placement: 0, pos: [0.0; 3], sphere: 2.0, lo: [0.0; 3], hi: [1.0; 3], channel: 0, health: 1.0, dead: false,
+        let leaf = |kind, blast_radius| Destroy { placement: 0, pos: [0.0; 3], sphere: 2.0, sph_c: [0.0; 3], lo: [0.0; 3], hi: [1.0; 3], channel: 0, health: 1.0, dead: false,
             kind, blast_radius, kill_channel: 0, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown: 0, latched: false };
         let mut p = Props::default();
         p.destroy.push(leaf(0x32, 10.0));
@@ -700,7 +728,7 @@ mod tests {
     /// negate [M 0x12bde4-e00, 0x12bbd4-dc].
     #[test]
     fn a_timed_leaf_writes_its_channel_when_the_countdown_ends() {
-        let leaf = |placement, kill_channel, channel, countdown| Destroy { placement, pos: [0.0; 3], sphere: 0.0, lo: [0.0; 3], hi: [1.0; 3],
+        let leaf = |placement, kill_channel, channel, countdown| Destroy { placement, pos: [0.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [0.0; 3], hi: [1.0; 3],
             channel, health: 1.0, dead: false, kind: 0, blast_radius: 0.0, kill_channel, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown, latched: false };
         let mut p = Props::default();
         p.destroy.push(leaf(0, 0x52, 0x4e, -120));
@@ -742,8 +770,8 @@ mod tests {
         let mut p = Props::default();
         // The named leaf (Mayhew's computer's smashed model) and an unnamed sibling (the cable
         // light's 0xffffffff [D pl[394] → "cable light1b"]).
-        p.destroy.push(Destroy { placement: 0, pos: [0.0; 3], sphere: 0.0, lo: [0.0; 3], hi: [1.0; 3], channel: 0x48, health: 0.0, dead: false, kind: 1, blast_radius: 1.0, kill_channel: 0, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: SMASH_STAT_HASH, countdown: 0, latched: false });
-        p.destroy.push(Destroy { placement: 1, pos: [2.0; 3], sphere: 0.0, lo: [2.0; 3], hi: [3.0; 3], channel: 0, health: 0.0, dead: false, kind: 1, blast_radius: 1.0, kill_channel: 0, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0xffff_ffff, countdown: 0, latched: false });
+        p.destroy.push(Destroy { placement: 0, pos: [0.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [0.0; 3], hi: [1.0; 3], channel: 0x48, health: 0.0, dead: false, kind: 1, blast_radius: 1.0, kill_channel: 0, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: SMASH_STAT_HASH, countdown: 0, latched: false });
+        p.destroy.push(Destroy { placement: 1, pos: [2.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [2.0; 3], hi: [3.0; 3], channel: 0, health: 0.0, dead: false, kind: 1, blast_radius: 1.0, kill_channel: 0, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0xffff_ffff, countdown: 0, latched: false });
         let mut ch = Channels::default();
         p.smash(1, &mut ch, 1);
         assert!(p.destroy[1].dead && !p.stat_hit, "the unnamed sibling's smash sets nothing [M 0x12bc3c-40's miss]");

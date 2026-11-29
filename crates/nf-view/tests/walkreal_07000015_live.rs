@@ -879,6 +879,11 @@ fn walk_spawn_to_the_omega_sector_exit_at(difficulty: u32) {
         w.keep_off = Some(4.0);
         w.dmg.back_off = Some(4.0);
     }
+    // grenades-1129: guard grenades leave along the game's own throw row (`DroneWeap_ThrowGrenade`
+    // 0x179558, `drone::throw_dir`) and outlive their throwers: #6's frag took 58.5 on the silo
+    // lane at d2 (t2555) and #15's 71.6 at the aperture at d3 (t1024). On the real-damage runs
+    // Bond steps off a live guard grenade inside its radius (walker `grenade_flee`).
+    if difficulty >= 2 && !w.tops_up() { w.grenade_flee = true; }
 
     // The route: the spawn gantry west, then the NAV GRAPH's own route to the exit hall (the
     // z≈0 lane crosses the silo hole at x 66-74 — the walk's first run fell in; the guards' AI
@@ -2277,7 +2282,9 @@ fn walk_spawn_to_the_omega_sector_exit_real_damage_agent() {
     // 0x150c18: no +0x31C read]): 4000/45 dies t9850. Lever 1000/60, exit at 72.9 health [L the
     // 12-value sweep: 1000/60, 3950/45, 4050/45, 4900/60, 5000/60 complete; 4000/45 and 1500/45
     // die, 2000/30 crosses at 9.4].
-    walker::with_real_damage_head_hunting(|| walker::with_pause(1000, 60, || walk_spawn_to_the_omega_sector_exit_at(2)));
+    // grenades-1129: with the game's throw row and the grenade step-off, a second stop 2600/60
+    // [L the lever sweep on the joined tree: 2000/30, 2600/30, 2600/60, 3000/60 pass; 2600/60 ends 38.8].
+    walker::with_real_damage_head_hunting(|| walker::with_pauses(&[(1000, 60), (2600, 60)], || walk_spawn_to_the_omega_sector_exit_at(2)));
 }
 
 #[test]
@@ -2349,7 +2356,9 @@ fn walk_spawn_to_the_omega_sector_exit_real_damage_00agent() {
     // 900/60, 1100/60, 1000/45, 1000/90, 500/60, 1500/60 and 2000-9000/60 die there or at the
     // door[51] threshold, t19500].
     walker::with_real_damage_head_hunting(|| // Stream batch 1126: lever 900/45 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(900, 45, || walk_spawn_to_the_omega_sector_exit_at(3)));
+    // grenades-1129: plus a stop 15800/60 for the exit hall [L the lever sweep on the joined tree:
+    // 15500/60, 15800/60, 16000/60 pass; 15000/60 and 16500/60 die at the hall].
+    walker::with_pauses(&[(900, 45), (15800, 60)], || walk_spawn_to_the_omega_sector_exit_at(3)));
 }
 
 #[test]

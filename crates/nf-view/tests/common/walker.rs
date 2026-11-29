@@ -331,6 +331,11 @@ pub struct Walker {
     /// OPT-IN (the 0700001b 00 Agent walk): steer the zero-g float away from a charging space
     /// laser's locked target when no hostile is within 10 u (see tick_inner). False by default.
     pub laser_dodge: bool,
+    /// OPT-IN (the 07000015 / 07000016 real-damage walks): a live guard grenade (thrown by a
+    /// team-1 drone, dead or alive) within its blast radius of Bond, horizontally and within 3 u
+    /// of his height, makes him step straight away from it until it is spent; movement axes
+    /// only, view and fire untouched. A player backs off a grenade at his feet. False by default.
+    pub grenade_flee: bool,
     /// The walked path: a coarse breadcrumb of ground Bond actually covered (pushed in
     /// tick_inner, ~2 u resolution, 512 points). The resupply rule draws its corridor from it —
     /// see `resupply` for why the harness must not take off-path ammo detours.
@@ -494,6 +499,7 @@ impl Walker {
             flank_hold_x: None,
             flank_hold_z: None,
             laser_dodge: false,
+            grenade_flee: false,
             record_inputs: None,
             record_states: None,
         }
@@ -720,6 +726,23 @@ impl Walker {
                 let n = (away[0] * away[0] + away[1] * away[1] + away[2] * away[2]).sqrt().max(1e-3);
                 let (fy, cy) = (sim.bond.yaw.sin(), sim.bond.yaw.cos());
                 Input { forward: ((away[0] * fy + away[2] * cy) / n).clamp(-1.0, 1.0), strafe: ((away[0] * cy - away[2] * fy) / n).clamp(-1.0, 1.0), lift: (away[1] / n).clamp(-1.0, 1.0), ..input }
+            } else { input }
+        } else { input };
+        let input = if self.grenade_flee {
+            let sim = self.scene.sim.as_ref().unwrap();
+            let bp = sim.bond.pos;
+            let dz = |a: [f32; 3], b: [f32; 3]| ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+            let gren = sim.drones.grenades.iter()
+                .filter(|g| sim.drones.list.get(g.owner).is_some_and(|o| o.team == 1))
+                .filter(|g| dz(g.pos, bp) < g.radius && (g.pos[1] - bp[1]).abs() < 3.0)
+                .min_by(|a, b| dz(a.pos, bp).total_cmp(&dz(b.pos, bp)))
+                .map(|g| g.pos);
+            if let Some(gp) = gren {
+                let (ax, az) = (bp[0] - gp[0], bp[2] - gp[2]);
+                let n = (ax * ax + az * az).sqrt().max(0.01);
+                let (fy, cy) = (sim.bond.yaw.sin(), sim.bond.yaw.cos());
+                let away = [ax / n, az / n];
+                Input { forward: (away[0] * fy + away[1] * cy).clamp(-1.0, 1.0), strafe: (away[0] * cy - away[1] * fy).clamp(-1.0, 1.0), ..input }
             } else { input }
         } else { input };
         for k in 0..self.keep_alive.len() {
