@@ -64,12 +64,23 @@ else:
 set and the hit is copied into `anim+0x00` (the surface the renderer and footsteps read). A hit belonging to the
 player inherits its velocity (`Control_InheritVelocity`). The hit list's nearest walkable entry is the floor.
 
-`NDrone2_DoCollision` (0x149ec8) is the predicate: returns 1 when collision should run — alive (`& 0x200` clear or
-level 0x700004a), `& 0x20` (collision on), the state-machine id `+0xD8 ≠ 0xC/0x13` (not dead), no `+0x538` blend,
-`NearPlayerCollision` false, `obj+0xFC` drawn, `+0x570 & 2`. `NDrone2_DoGravity` (0x141e58) is the same with `& 0x80`.
+`NDrone2_DoCollision` (0x149ec8) is the predicate [M]: 0 when `& 0x200` is set (off 0x700004a) or `& 0x20` is
+clear; otherwise 1, except that with voice set `+0xD8 ≠ 0xC` it returns 0 only when the anim-info no-physics bit
+`+0x570 & 2` is set AND none of the force arms holds: voice `0x13`, a `+0x538` script, `NearPlayerCollision`, the
+`obj+0xFC` drawn counter. `NDrone2_DoGravity` (0x141e58) is the same with `& 0x80`.
 
-`DroneFunc_NearPlayerCollision` (0x14b190) returns 1 if any of the four `+0x154` per-player distances is `< 2.0` —
-the game skips the full sphere test when a guard is right on top of Bond (the AI-boundary push-out stands in).
+`DroneFunc_NearPlayerCollision` (0x14b190) returns 1 if any of the four `+0x154` per-player distances is `< 2.0`.
+That FORCES collision on: a guard right beside Bond always collides. (An older line here read it the other way.)
+
+## The body capsule [M]
+
+`NDrone2_Collision` 0x140e90 builds the HITTEST at Drone+0x3D0 each tick: shape word +0x464 = 0x800 (cylinder)
+when `NDrone2_DoCollision` holds, else 0 (no pick); filter mask +0x468 = 0; cel +0x450 = obj+0x20; radius +0x45C
+0.4 (0.55 for voice set 0xC); top +0x3F0 = pos + up·r, bottom +0x400 = pos + up·(r − hip). A down guard (+0x2f)
+is one 0.3 ball at pos + up·(0.3 − hip). `Collide_Update` 0x1ea398 picks it (`Collide_Pick` 0x1eb320: the
+straddled cels' own collision and their linked objects, the same as the player's walk capsule, whose mask is
+also 0) and `Intersect_CylGeom` 0x109da0 pushes it out of each face; the handler adds the DeltaP (+0x3E0) to
+obj+0x30. Port: `CollisionWorld::drone_body_push`, applied in `Drone::collision_handler` (all three axes).
 
 ## Port [M]
 

@@ -2394,7 +2394,22 @@ impl CollisionWorld {
     /// The actor capsule against the straddle cells' static geometry (`capsule_push` over the cel
     /// scope; falls back to the flat world when there is no scope or the query's cell is unmapped).
     pub fn capsule_push_scoped(&self, cell: Option<usize>, a: V3, b: V3, r: f32, top_guard: bool, ref_v: V3) -> (V3, bool) {
-        self.capsule_push_scoped_impl(cell, a, b, r, top_guard, false, ref_v)
+        self.capsule_push_scoped_impl(cell, a, b, r, top_guard, false, ref_v, true)
+    }
+
+    /// A guard's body query (`NDrone2_Collision` 0x140e90): HITTEST shape +0x94 = 0x800 and filter
+    /// mask +0x98 = 0 [M 0x140e90:62, :79-85] — the same pick the player's walk capsule runs
+    /// (Player_Collision 0x194df0:88/205 write the same 0 / 0x800), so `Collide_Pick` 0x1eb320 takes
+    /// the straddled cels' own collision (mask & 0x40 clear) and their linked objects (mask & 0x10
+    /// clear), and `Intersect_CylGeom` 0x109da0 pushes the capsule out of each. The sum is the
+    /// HITTEST+0x10 DeltaP `Drone_CollisionHandler` 0x140968:204-208 adds to obj+0x30 (drone+0x3E0).
+    /// The object-hit log is NOT fed: that log is the player's hurt-plane delivery.
+    pub fn drone_body_push(&self, cell: Option<usize>, a: V3, b: V3, r: f32) -> V3 {
+        // No cel: HITTEST+0x80 is the obj+0x20 cel (`NDrone2_Collision` 0x140e90 copies it to
+        // drone+0x450) and `Collide_Pick` 0x1eb320 returns at once when it is null [M :41-43].
+        // The flat-world builders (no scope) test everything.
+        if cell.is_none() && self.has_scope() { return [0.0; 3]; }
+        self.capsule_push_scoped_impl(cell, a, b, r, false, false, [0.0; 3], false).0
     }
 
     /// The walk pass's own query (level-14-landing-float): identical to `capsule_push_scoped`
@@ -2404,10 +2419,10 @@ impl CollisionWorld {
         // pass gates it on NF_HOLD_SKIP (off by default = master behaviour everywhere; the
         // merged-tree A/B measured the skip's cost on this stream: the pit-band jump's east
         // gate rides master's small-mag tail and the skip as scoped loses it at tick 1260).
-        self.capsule_push_scoped_impl(cell, a, b, r, top_guard, hold, ref_v)
+        self.capsule_push_scoped_impl(cell, a, b, r, top_guard, hold, ref_v, true)
     }
 
-    fn capsule_push_scoped_impl(&self, cell: Option<usize>, a: V3, b: V3, r: f32, top_guard: bool, walk_flat_hold: bool, ref_v: V3) -> (V3, bool) {
+    fn capsule_push_scoped_impl(&self, cell: Option<usize>, a: V3, b: V3, r: f32, top_guard: bool, walk_flat_hold: bool, ref_v: V3, log_hurt: bool) -> (V3, bool) {
         let Some(cell) = cell else { return self.capsule_push_impl(a, b, r, top_guard, walk_flat_hold, ref_v) };
         let Some(runs) = self.scoped_runs(cell, &mut Self::capsule_portal_hit(a, b, r)) else { return self.capsule_push_impl(a, b, r, top_guard, walk_flat_hold, ref_v) };
         let dynamic = self.dynamic.read().unwrap();
@@ -2435,7 +2450,7 @@ impl CollisionWorld {
                 // their damage through it (the sim maps the push ordinal via `stat_hurts`).
                 // u32::MAX when the world is not chunk-built (the test builders) — no pair to
                 // deliver, the sim ignores it.
-                if total != before {
+                if log_hurt && total != before {
                     let owner = stat.owners.get(r as usize).copied().unwrap_or(u32::MAX);
                     self.hurt_hits.lock().unwrap().push(owner as u64);
                 }
@@ -2451,7 +2466,7 @@ impl CollisionWorld {
             let Some(nopush) = dynamic.body_gate(oi) else { continue };
             let before = total;
             for k in o.tris.clone() { test(&dynamic.geo.tris[k], dynamic.geo.body_mat(k), dynamic.geo.plane(k), nopush, &mut a, &mut b, &mut total, &mut walkable, &mut pick); }
-            if id & HURT_PART != 0 && total != before { self.hurt_hits.lock().unwrap().push(id); }
+            if log_hurt && id & HURT_PART != 0 && total != before { self.hurt_hits.lock().unwrap().push(id); }
         }
         (total, walkable)
     }

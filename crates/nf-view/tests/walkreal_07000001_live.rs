@@ -4439,3 +4439,56 @@ fn guards_crowded_at_the_west_stairwell_keep_the_floor() {
         panic!("guard d#{i} left the floor at tick {t}: ({:.2},{:.2},{:.2})", p[0], p[1], p[2]);
     }
 }
+
+/// guard-walls: a guard's body capsule is held by the level's own walls. The west stairwell's
+/// wall at x -32.18 faces the stairwell (-x); a guard standing with his 0.4 capsule 0.22 into it
+/// from the stairwell side is pushed back out to its face on the next tick:
+/// `NDrone2_Collision` 0x140e90 arms the 0x800 HITTEST (mask 0) whose `Collide_Pick` 0x1eb320
+/// takes the cel's own collision, and `Drone_CollisionHandler` 0x140968:204-208 adds the
+/// `Intersect_CylGeom` 0x109da0 DeltaP (+0x3E0) to obj+0x30 [M]. The port's old body push read
+/// the panes alone, so he stood in the wall (and a side-step carried him through it and out of
+/// the level).
+#[test]
+fn a_guard_in_the_west_stairwell_wall_is_pushed_back_to_its_face() {
+    let mut w = Walker::new(nf_view::load(&iso(), "07000001.bin", false).expect("load 07000001"));
+    nf_view::settle_start_draw(w.scene.sim.as_mut().unwrap());
+    for _ in 0..4000u32 {
+        w.tick(Default::default(), false);
+        if w.scene.sim.as_ref().unwrap().drones.channels.on(0xb) { break; }
+    }
+    w.wait_enabled(6000, "the intro tail");
+    w.wait(300);
+    w.walk_nav_to([-22.0, 6.4, 15.0], "the west corridor", 0.8);
+    // The TOUCH slab out 0xF pops the stairwell pair (guard #12 among them).
+    w.walk_nav_to([-25.4, 6.4, 15.0], "cross the ch-0xF slab", 0.3);
+    for _ in 0..600u32 {
+        if w.scene.sim.as_ref().unwrap().drones.list[12].enabled { break; }
+        w.tick(Default::default(), false);
+    }
+    let (x0, z) = (-32.40f32, 12.86f32);
+    let (i, put) = {
+        let sim = w.scene.sim.as_ref().unwrap();
+        let floor = sim.world.floor_below([-32.7, 5.0, z], 3.0).expect("the stairwell floor under the wall");
+        // The wall: a ray from the stairwell east at knee height meets it at x -32.18.
+        let y = floor + 0.6;
+        let t = sim.world.segment([-33.2, y, z], [-31.2, y, z]).expect("the stairwell wall east of the probe");
+        let hit_x = -33.2 + 2.0 * t;
+        assert!((hit_x + 32.178).abs() < 0.05, "the wall stands at x -32.18: {hit_x}");
+        let i = 12usize;
+        assert!(sim.drones.list[i].present && sim.drones.list[i].enabled && !sim.drones.list[i].corpse, "guard #12 is up");
+        (i, [x0, floor + sim.drones.list[i].hip_anim, z])
+    };
+    {
+        let sim = w.scene.sim.as_mut().unwrap();
+        let cel = sim.world.find_cel(put);
+        let d = &mut sim.drones.list[i];
+        d.pos = put;
+        d.obj_cel = cel;
+        d.obj_cel_pos = Some(put);
+    }
+    w.tick(Default::default(), false);
+    let d = &w.scene.sim.as_ref().unwrap().drones.list[i];
+    eprintln!("[01] wall push: #{i} st {:#x} en {} from {put:?} to {:?}", d.state, d.enabled, d.pos);
+    assert!(d.pos[0] < -32.178 - 0.4 + 0.03, "the capsule is pushed out to the wall's face (x <= -32.55): x {:.3}", d.pos[0]);
+    assert!(d.present && (d.pos[1] - put[1]).abs() < 0.3, "he keeps the stairwell floor: {:?}", d.pos);
+}

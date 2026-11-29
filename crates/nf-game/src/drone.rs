@@ -3965,7 +3965,8 @@ impl Drone {
     fn probe_move(&self, d: &Data, step: [f32; 2]) -> bool {
         let to = [self.pos[0] + step[0], self.pos[1], self.pos[2] + step[1]];
         // The game's guard move has no world gate at all, only the bounds push: where that push
-        // runs, only the moving set (doors, script objects) holds the guard.
+        // runs, only the moving set (doors, script objects) holds the step. The level walls hold
+        // the body afterwards, through the capsule push in `collision_handler` (guard-walls).
         let walled = !self.walks_on_network(d);
         let probe = |y: f32| {
             let from = [self.pos[0], y, self.pos[2]];
@@ -7183,11 +7184,19 @@ impl Drone {
         // DoGravity read no other +0x570 bit [M 0x149ec8, 0x141e58:36]; the & 4 bit is read by
         // `NDrone2_DoAnimation` 0x149f88:15 and SetDAnimInternal 0x13aee8:82 (anim update), not here.
         let (r, top, bottom) = self.capsule(self.hip());
-        let (push, pane) = world.pane_push([self.pos[0], self.pos[1] + top, self.pos[2]], [self.pos[0], self.pos[1] + bottom, self.pos[2]], r);
-        self.pos[0] += push[0];
-        self.pos[2] += push[2];
+        let (a, b) = ([self.pos[0], self.pos[1] + top, self.pos[2]], [self.pos[0], self.pos[1] + bottom, self.pos[2]]);
+        let (pane_v, pane) = world.pane_push(a, b, r);
         self.pane_contact = pane;
-        self.pane_pressed = (push[0] * push[0] + push[2] * push[2]).sqrt();
+        self.pane_pressed = (pane_v[0] * pane_v[0] + pane_v[2] * pane_v[2]).sqrt();
+        // The whole body push (guard-walls): the capsule's pick is the cel's own collision plus its
+        // linked objects, not the panes alone [M Collide_Pick 0x1eb320 with mask 0 — see
+        // `drone_body_push`], and `Drone_CollisionHandler` 0x140968:204-208 adds the full 3D
+        // DeltaP to obj+0x30 whenever the contact list is non-empty. So a guard is held at a level
+        // wall's face: without it 07000001's guard #12 side-stepped through the west stairwell's
+        // wall (x -32.18, facing -x) and fell out of the level. The pane push above stays the
+        // pane-contact source (the breakable's pressure) and is part of this sum.
+        let push = world.drone_body_push(self.obj_cel, a, b, r);
+        for k in 0..3 { self.pos[k] += push[k]; }
         // `NDrone2_DoCollision` / `NDrone2_DoGravity` predicates: the game gates these on the drone
         // flags +0x4F8 (& 0x20 collision / & 0x80 gravity / & 0x200 no-gravity) with voice/drawn
         // refinements [M 0x149ec8 / 0x141e58] — the CORPSE flag obj+0xF0 & 0x20 is read by NEITHER
@@ -26736,6 +26745,30 @@ mod tests {
         dr.voice_type = 0;
         let (r, top, bottom) = dr.capsule(0.2);
         assert_eq!((r, top, bottom), (0.4, 0.4, 0.2), "the sitting hip 0.2 rides the offsets [M 0x140e90 fVar9]");
+    }
+
+    #[test]
+    fn the_body_capsule_is_pushed_out_of_a_level_wall() {
+        // guard-walls: `Drone_CollisionHandler` 0x140968:204-208 adds the 0x800 capsule's DeltaP
+        // (drone+0x3E0) to obj+0x30, and the capsule's pick (mask 0 [M NDrone2_Collision 0x140e90])
+        // takes the level's own collision, not the panes alone [M Collide_Pick 0x1eb320]. A wall
+        // face at x 0.3 facing -x, the guard's 0.4 capsule centred at x 0: it is pushed out 0.1 to
+        // x -0.1. The old pane-only push left it overlapping the wall.
+        let mut tris = vec![
+            [[-5.0, 0.0, -5.0], [5.0, 0.0, 5.0], [5.0, 0.0, -5.0]],
+            [[-5.0, 0.0, -5.0], [-5.0, 0.0, 5.0], [5.0, 0.0, 5.0]],
+        ];
+        tris.push([[0.3, 0.0, -5.0], [0.3, 0.0, 5.0], [0.3, 3.0, -5.0]]);
+        tris.push([[0.3, 0.0, 5.0], [0.3, 3.0, 5.0], [0.3, 3.0, -5.0]]);
+        let w = CollisionWorld::from_triangles(tris);
+        let mut dr = drone_at([0.0, 1.0, 0.0]);
+        dr.collision_handler(&w);
+        assert!((dr.pos[0] + 0.1).abs() < 1e-3, "the capsule rests at the wall's face: x {}", dr.pos[0]);
+        assert!(dr.pos[2].abs() < 1e-5 && (dr.pos[1] - 1.0).abs() < 1e-5, "no push along the wall or off the floor: {:?}", dr.pos);
+        // Sister: clear of the wall (0.8 from it) nothing moves.
+        let mut clear = drone_at([-0.5, 1.0, 0.0]);
+        clear.collision_handler(&w);
+        assert!((clear.pos[0] + 0.5).abs() < 1e-6, "a guard clear of the wall stays put: x {}", clear.pos[0]);
     }
 
     #[test]
