@@ -741,6 +741,10 @@ fn the_07000008_safe_chain_works_in_play() {
             sim.bond.pos = match floor { Some(f) if at[1] - f < 1.1 => [at[0], f + 1.1, at[2]], _ => at };
         }
         for _ in 0..10 { sim.step_bond(Input::default(), false, false, false); } // settle (the solid door pushes out)
+        // The trigger let go after the last burn: the watch plays its 0x400 release script (view
+        // state 8 [M 0x1a2e38 case 9's 0x400 arm]), and a press under it is spent on the view-state
+        // gate [M 0x1a5460:631-648: only {0, 9, 0xB} reach the shot]. A player lets it end, then presses.
+        for _ in 0..300 { if !sim.gun.fire_state { break } sim.step_bond(Input::default(), false, false, false); }
         let mut burned = false;
         for t in 0..200 {
             {   // re-aim every tick through the bolt's centre (the sim may nudge Bond).

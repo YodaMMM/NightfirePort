@@ -433,6 +433,10 @@ fn open_safe(scene: &mut nf_view::scene::Scene) {
             sim.bond.pos = match floor { Some(f) if at[1] - f < 1.1 => [at[0], f + 1.1, at[2]], _ => at };
         }
         for _ in 0..10 { sim.step_bond(Input::default(), false, false, false); }
+        // The trigger let go after the last burn: the watch plays its 0x400 release script (view
+        // state 8 [M 0x1a2e38 case 9's 0x400 arm]), and a press under it is spent on the view-state
+        // gate [M 0x1a5460:631-648: only {0, 9, 0xB} reach the shot]. A player lets it end, then presses.
+        for _ in 0..300 { if !sim.gun.fire_state { break } sim.step_bond(Input::default(), false, false, false); }
         for _ in 0..200 {
             let head = sim.bond.head();
             let dir = [bp[0] - head[0], bp[1] - head[1], bp[2] - head[2]];

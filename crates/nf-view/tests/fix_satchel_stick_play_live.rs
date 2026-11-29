@@ -55,12 +55,14 @@ fn throw_once(scene: &mut nf_view::scene::Scene, moving: bool, aim: Option<(f32,
         sim.bond.pitch = pitch;
         for _ in 0..5 { sim.step_bond(Input::default(), false, false, false); }
     }
+    // A satchel already out (a repeat throw) does not count: wait for a new one.
+    let before = sim.drones.grenades.iter().filter(|g| g.weapon_type == 0x3b).count();
     sim.step_bond(Input { fire: true, ..Default::default() }, true, false, false);
     let mut spawn = usize::MAX;
     for t in 0..240 {
         let input = if moving { Input { forward: 1.0, ..Default::default() } } else { Input::default() };
         sim.step_bond(input, false, false, false);
-        if sim.drones.grenades.iter().any(|g| g.weapon_type == 0x3b) { spawn = t; break; }
+        if sim.drones.grenades.iter().filter(|g| g.weapon_type == 0x3b).count() > before { spawn = t; break; }
     }
     assert!(spawn < usize::MAX, "the throw released (press+75 in the probe)");
     spawn
@@ -230,7 +232,17 @@ fn second_satchel_at_the_same_wall_sticks() {
         if scene.sim.as_ref().unwrap().drones.grenades.iter().any(|g| g.weapon_type == 0x3b && g.stuck) { first_stuck = true; break; }
     }
     assert!(first_stuck, "the first satchel stuck (spawn press+{s1})");
-    // Refire: the fire script ended; a fresh trigger tick starts the next throw.
+    // Refire: after a placement the next charge comes up through the draw (view state 0xc's end
+    // -> state 3, the draw at 1.25 [M Player_SetWeaponAnimObj 0x1a2e38 case 0xc :521-551]), and a
+    // press under the draw is spent on the view-state gate [M 0x1a5460:631-648: only {0, 9, 0xB}
+    // reach the shot]. A player lets the draw finish, then presses.
+    let mut drawn = false;
+    for _ in 0..300 {
+        let sim = scene.sim.as_mut().unwrap();
+        if sim.gun.switch_state == 0 && !sim.gun.fire_state { drawn = true; break; }
+        sim.step_bond(Input::default(), false, false, false);
+    }
+    assert!(drawn, "the next satchel drew after the first placement");
     let s2 = throw_once(&mut scene, false, None);
     let mut second_stuck = false;
     for _ in 0..200 {
