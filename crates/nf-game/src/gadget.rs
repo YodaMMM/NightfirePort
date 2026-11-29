@@ -449,9 +449,18 @@ pub struct GrappleState {
     pub point: V3,
     /// `+0x15C`: 1 = reeling, 2 = hanging.
     pub phase: u8,
-    /// `+0x150`: the reel speed accumulator (0.05/tick up to 1.5 single-player [M 0x192860:96-104]).
+    /// `+0x150`: the reel speed accumulator (0.05/tick up to 1.5 single-player, 0.5 in a match
+    /// [M 0x192860:96-104]).
     pub pull: f32,
+    /// `MPSettings+0x180 != 0` while the reel runs: the match flag `Player_SSGrapple` reads for the
+    /// reel's speed cap [M 0x192860:96-101; disasm 0x19295c-0x192998: `lw v1,0x180(MPSettings)`,
+    /// `beqz` → 0x3fc00000 (1.5), else 0x3f000000 (0.5)].
+    pub mp: bool,
 }
+
+/// The reel's speed cap: `Player_SSGrapple` 0x192860:96-101 — 1.5 single-player, 0.5 in a match
+/// [M disasm 0x192978 `lui at,0x3f00` (MP arm) / 0x192994 `lui at,0x3fc0` (SP arm)].
+pub fn grapple_pull_cap(mp: bool) -> f32 { if mp { 0.5 } else { 1.5 } }
 
 /// The fire-time point selection: the nearest point whose sphere the aim ray touches within
 /// `max_dist`. The game's test is a physical one: the claw's bolt (a flying bullet whose object
@@ -567,8 +576,9 @@ fn ray_closest_t(a: V3, dir: V3, p: V3, max_dist: f32) -> Option<f32> {
 pub fn grapple_tick(pos: &mut V3, state: &mut GrappleState, fire: bool) -> bool {
     match state.phase {
         1 => {
-            // The reel: no fire test [M 0x192860:79-121]; the pull cap is 1.5 single-player.
-            state.pull = (state.pull + 0.05).min(1.5);
+            // The reel: no fire test [M 0x192860:79-121]; the pull cap is 1.5 single-player and
+            // 0.5 in a match [M 0x192860:96-101].
+            state.pull = (state.pull + 0.05).min(grapple_pull_cap(state.mp));
             let d = [state.point[0] - pos[0], state.point[1] - pos[1], state.point[2] - pos[2]];
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
             if len < 2.0 {
@@ -598,7 +608,7 @@ mod grapple_tests {
         let Some(point) = pick_grapple_point(&points, [0.0, 12.0, 0.0], [1.0, 1.0, 0.0].map(|v| v / 2f32.sqrt().powi(2) * 2f32.sqrt()), 100.0, |_, _| true) else {
             panic!("the aim ray through the point's sphere picks it");
         };
-        let mut state = GrappleState { point, phase: 1, pull: 0.0 };
+        let mut state = GrappleState { point, phase: 1, pull: 0.0, mp: false };
         let mut pos = [0.0f32, 12.0, 0.0];
         let mut ticks = 0;
         // The reel runs with the fire HELD (phase 1 reads no fire input [M 0x192860:79-121]).
@@ -613,6 +623,31 @@ mod grapple_tests {
         for _ in 0..30 { assert!(!grapple_tick(&mut pos, &mut state, true), "held fire must NOT detach"); }
         // The RELEASE detaches [M 0x192860:64-66].
         assert!(grapple_tick(&mut pos, &mut state, false), "the fire release detaches");
+    }
+
+    /// audit-mp-arenas: `Player_SSGrapple` 0x192860:96-101 caps the reel at 0.5 per tick in a
+    /// match and 1.5 single-player [M disasm 0x19295c-0x192998]. The port reeled at 1.5 in both,
+    /// so a match's Q-Claw pulled three times too fast. Red on the old code: the MP reel's last
+    /// step before arrival was 1.5.
+    #[test]
+    fn the_match_reel_caps_at_half_a_unit_per_tick() {
+        let reel = |mp: bool| {
+            let mut state = GrappleState { point: [0.0, 0.0, 60.0], phase: 1, pull: 0.0, mp };
+            let mut pos = [0.0f32; 3];
+            let (mut ticks, mut max_step) = (0, 0.0f32);
+            while state.phase == 1 && ticks < 2000 {
+                let z = pos[2];
+                grapple_tick(&mut pos, &mut state, true);
+                max_step = max_step.max(pos[2] - z);
+                ticks += 1;
+            }
+            (ticks, max_step, state.pull)
+        };
+        let (sp_ticks, sp_step, sp_pull) = reel(false);
+        let (mp_ticks, mp_step, mp_pull) = reel(true);
+        assert!((sp_step - 1.5).abs() < 1e-4 && (sp_pull - 1.5).abs() < 1e-4, "SP reel: 1.5 a tick (got {sp_step})");
+        assert!((mp_step - 0.5).abs() < 1e-4 && (mp_pull - 0.5).abs() < 1e-4, "match reel: 0.5 a tick (got {mp_step})");
+        assert!(mp_ticks > 2 * sp_ticks, "the match reel is the slow one ({mp_ticks} vs {sp_ticks} ticks)");
     }
 
     #[test]

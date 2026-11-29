@@ -3680,7 +3680,7 @@ mod tests {
         let w = room();
         let mut b = Bond::stand_at(&w, [0.0, 0.0, 0.0], 0.0);
         b.substate = SS_GRAPPLE;
-        b.grapple = Some(crate::gadget::GrappleState { point: [0.0, 2.0, 0.0], phase: 2, pull: 0.0 });
+        b.grapple = Some(crate::gadget::GrappleState { point: [0.0, 2.0, 0.0], phase: 2, pull: 0.0, mp: false });
         let hang = Input { strafe: 1.0, forward: 1.0, fire: true, ..Default::default() };
         for _ in 0..30 { b.tick(&w, &hang); }
         assert_eq!(b.substate, SS_GRAPPLE, "the held fire keeps the hang");
@@ -3706,7 +3706,7 @@ mod tests {
         for _ in 0..10 { b.tick(&w, &Input { strafe: 1.0, ..Default::default() }); }
         assert!(b.move_local[0] != 0.0, "pre: the walk set the x lane: {:?}", b.move_local);
         b.substate = SS_GRAPPLE;
-        b.grapple = Some(crate::gadget::GrappleState { point: [0.0, 2.0, 0.0], phase: 2, pull: 0.0 });
+        b.grapple = Some(crate::gadget::GrappleState { point: [0.0, 2.0, 0.0], phase: 2, pull: 0.0, mp: false });
         let hang = Input { fire: true, ..Default::default() };
         for _ in 0..30 { b.tick(&w, &hang); }
         assert_eq!(b.substate, SS_GRAPPLE, "the held fire keeps the hang");

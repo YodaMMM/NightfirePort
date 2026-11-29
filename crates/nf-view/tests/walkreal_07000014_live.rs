@@ -270,7 +270,7 @@ fn claw_fire_over_the_lip(w: &mut Walker, want_yaw: f32) {
     let point = sim.drones.grapple_points.iter().map(|g| g.pos)
         .find(|p| (p[0] - 45.28).abs() < 0.2 && (p[2] - 42.87).abs() < 0.2).expect("grapple #626 [D]");
     eprintln!("[014] #626: no bolt clears the segment wall from {:?}; the latch stand-in", sim.bond.pos);
-    sim.bond.grapple = Some(nf_game::gadget::GrappleState { point, phase: 1, pull: 0.0 });
+    sim.bond.grapple = Some(nf_game::gadget::GrappleState { point, phase: 1, pull: 0.0, mp: false });
     sim.bond.change_substate(nf_game::player::SS_GRAPPLE);
     sim.bond.vel = [0.0; 3];
 }
