@@ -6702,8 +6702,8 @@ impl Drone {
         // The return is the old alt state — 0xb4 (DeleteMe) → 0x56, the sniper arm 0x56
         // [M :128-131]. FirstAttack's own pass only (re-entries return 0 at
         // `+0x4F8 & 0x2000000` [M :17-19]), and only after a zero FirstSightState pick —
-        // a non-zero one returns from FirstAttack before the tail [M :41-45]. Unarmed
-        // guards take `AttackNoWeapon` instead (the weapon-≤1 arm above); `+0x135` is
+        // a non-zero one returns from FirstAttack before the tail [M :41-45]. Without an
+        // alt state the game's tail is `AttackNoWeapon` (the caller's weapon-≤1 arm); `+0x135` is
         // provably clear here — the common path just cleared it and neither
         // `DroneAlertToObject` nor `AttackTalk` writes +0x135 [M the +0x135 writer
         // census: DefaultInit/PreDroneControl/FirstAttack/SetAsAttacking only].
@@ -8915,7 +8915,7 @@ impl Drone {
                 true
             }
             (SNIPER_AIM, msg::UPDATE) => { self.desired_yaw = self.yaw_to_opp; if self.seen { self.set_state(SNIPER_FIRE) } true }
-            // SniperFire: aim and fire (`DroneWeap_Fire`; the first shot after a 60-tick timer); empty clip → reload;
+            // SniperFire: aim and fire (`DroneWeap_Fire` from the first seen UPDATE, timer C 60 ticks); empty clip → reload;
             // out of sight 16 ticks → SniperAim; an opponent within 1.5 → AltAttack (`CanAltAttack`).
             (SNIPER_FIRE, msg::ENTER) => {
                 self.stationary = true;
@@ -8926,7 +8926,8 @@ impl Drone {
                 self.timer_c = Some(frame + 60);
                 true
             }
-            (SNIPER_FIRE, msg::TIMER_C) => { self.firing = true; true }
+            // Timer C (case 0xC) is `DroneWeap_Fire(1)` [M 0x15fd88 case 0xc → 0x15ff1c].
+            (SNIPER_FIRE, msg::TIMER_C) => { self.fire(d, rng, frame, true); true }
             (SNIPER_FIRE, msg::UPDATE) => {
                 self.attack_talk(d.level, rng);
                 self.desired_yaw = self.yaw_to_opp;
@@ -8935,6 +8936,12 @@ impl Drone {
                 if self.can_alt_attack(d, 0) { self.set_state(ALT_ATTACK); return true; }
                 if self.clip < 1 { self.set_state(SNIPER_RELOAD); }
                 else if self.unseen_ticks >= 0x10 { self.set_state(SNIPER_AIM); }
+                // Seen: a burst in flight (`+0x3C` clear with `+0x3B` set) plays on
+                // (`PlayFiringAnim`); otherwise — the request off, or the burst done —
+                // `DroneWeap_Fire(1)` [M-dis 0x15fed0-0x15ff20: `+0x3C != 0 || +0x3B == 0` →
+                // 0x15ff1c]. The ENTER clears `+0x3B`, so the first UPDATE after the entry
+                // already starts the shot schedule; the 1 s timer C is not the first shot's gate.
+                else if self.burst_done || !self.firing { self.fire(d, rng, frame, true); }
                 true
             }
             (SNIPER_FIRE, msg::EXIT) => { self.firing = false; true }
@@ -9125,9 +9132,7 @@ impl Drone {
             // consult draws nothing and consumes nothing: a later consult is neutralised by the
             // receiver's own +0x4FC markers (EndInterogateAssist's 0x10 among them) — the game's
             // own mechanism. *Ordering*: the game consults this before the FirstSightState / tail
-            // branches; the port's unarmed guard arm (weapon ≤ 1 → DrawWeapon) sits below, so an
-            // unarmed forced-attack recipient would draw his weapon first — no 07000005 guard is
-            // unarmed ([L] weapon 10 for every guard), and the armed path is exact.
+            // branches, as here (the unarmed DrawWeapon pick runs after FirstAttack in the arm below).
             (ATTACK, msg::ENTER) if !self.first_attack_done && !self.own_sight
                 && self.alert_pending != 0 && Self::first_alert_state(self.alert_bits, d.level) != 0 => {
                 self.set_state(state::INTEROGATE_ASSIST);
@@ -9189,16 +9194,6 @@ impl Drone {
                 self.set_state(SURRENDER_ANIM);
                 true
             }
-            // Attack without a gun (weapon byte ≤ 1, after a surrender): `DroneFunc_AttackNoWeapon`
-            // (0x14af80) RETURNS the next state — CivilianScared (0x12) unless the placement gave a
-            // drawable swap id (`+0x45` > 1 → DrawWeapon 0x66; [L] 10 for every 07000005 guard; the
-            // 02 bathhouse girls carry 1 [D census #464-466] → scared, never armed).
-            (ATTACK, msg::ENTER) if (self.weapon as u8) <= 1 => {
-                self.first_attack_done = true;
-                self.alert = 1.0;
-                if self.weapon_swap > 1 { self.set_state(DRAW_WEAPON); } else { self.set_state(CIVILIAN_SCARED); }
-                true
-            }
             (ATTACK, msg::ENTER) => {
                 // `NDrone2_DSTATE_Attack` 0x164210 case 1: `DroneFunc_FirstAttack` 0x148010 first; a
                 // non-zero pick is the next state. FirstAttack runs its body ONCE per drone —
@@ -9206,11 +9201,26 @@ impl Drone {
                 // so every re-entry goes straight to Attack's own fallback below.
                 let first = self.first_attack(d, rng, frame);
                 if first != 0 { self.set_state(first); return true; }
+                // Attack without a gun (weapon byte ≤ 1 — a 07 door / civilian guard turning
+                // hostile, or a guard after a surrender): `DroneFunc_AttackNoWeapon` (0x14af80)
+                // RETURNS the next state — CivilianScared (0x12) unless the placement gave a
+                // drawable swap id (`+0x45` > 1 → DrawWeapon 0x66; the 02 bathhouse girls carry 1
+                // [D census #464-466] → scared, never armed). It runs AFTER FirstAttack's body —
+                // FirstAttack's own tail [M 0x148010:99-100] on the first pass, Attack's fallback
+                // [M 0x164210:27-30] on a re-entry — so the first-sight stamps, the sight widening,
+                // SeenPlayerTalk / AttackTalk, the combat-move pick and the alt-state tail (the
+                // second property block) all run for an unarmed guard too. The old arm bailed to
+                // DrawWeapon ahead of `first_attack` and skipped all of them.
+                if (self.weapon as u8) <= 1 {
+                    self.alert = 1.0;
+                    if self.weapon_swap > 1 { self.set_state(DRAW_WEAPON); } else { self.set_state(CIVILIAN_SCARED); }
+                    return true;
+                }
                 // attack-reentry-choice (913): Attack's own fallback when FirstAttack returned 0
                 // [M 0x164210:24-90] — on the first entry with no pick AND on every re-entry:
                 // `+0x50C = 1.0` (alertness) and `Drone_AlertStatusSet(1)` (the status byte +0x51C
-                // only — no port reader [M 0x13a8d8]); `DroneFunc_AttackNoWeapon` (the port's
-                // weapon-≤1 arm above takes the unarmed drone first; an armed one gets 0); a captain
+                // only — no port reader [M 0x13a8d8]); `DroneFunc_AttackNoWeapon` (the weapon-≤1 arm just
+                // above; an armed one gets 0); a captain
                 // (+0x19) holding weapon 0x19 swaps to 0x18 [M :31-52]; `+0x4F8 |= 0x400000` (the
                 // `deaf` bit — hearing off from here on). Then non-snipers (mode +0xC5 ∉ {2, 0x19}): vision on (`+0x4F8 |=
                 // 0x10000`), `NDrone2_InvalidateAttackRoute` 0x155020 (+0x854 = 0, the goal route
@@ -27294,6 +27304,43 @@ mod abseil_tests {
         }
     }
 
+    /// `NDrone2_DSTATE_Attack` 0x164210 case 1 runs `DroneFunc_FirstAttack` 0x148010 FIRST for an
+    /// unarmed guard too: `AttackNoWeapon` (→ DrawWeapon 0x66 with a swap id) is FirstAttack's own
+    /// tail [M 0x148010:99-100] / Attack's fallback [M 0x164210:27-30], after the first-attack
+    /// stamps (`+0x4F8 |= 0x4000000`, `+0x524`), the sight widening (`+0xE8 = max(+0xE8, +0xFC)`,
+    /// `+0xE4 = 0` [M :42-56]) and the alt-state tail (the second block [M :118-128]). The 07 door
+    /// and civilian guards (weapon 1, swap 10, alt 0xB4 [D census]) take this path when they turn
+    /// hostile. Sister: the re-entry still draws (FirstAttack returns 0, the fallback's AttackNoWeapon).
+    #[test]
+    fn unarmed_attack_runs_first_attack_before_drawing() {
+        empty_data!(0x0700_0007, d_keep, d);
+        let mut rng = Rng::new(0x5eed);
+        let mut dr = drone_at([10.0, 0.0, 10.0]);
+        dr.health = 10.0;
+        dr.weapon = 1;
+        dr.weapon_swap = 10;
+        dr.own_sight = true;
+        dr.sight_range = 10.0;
+        dr.combat_range = 50.0;
+        dr.half_fov = 1.0;
+        dr.alt_state = crate::kiko::DELETE_ME; // the door guards' +0x5A4 = 0xB4
+        dr.alert_props = Some([0xAA, 0xBB, 0xCC]);
+        dr.props = [0x11, 0x22, 0x33];
+        dr.state = state::ATTACK;
+        dr.send(&d, &mut rng, 100, msg::ENTER);
+        assert!(dr.first_attack_done && dr.sighted, "the first-attack stamps ran [M 0x148010:62-65]");
+        assert_eq!(dr.attack_frame, 100, "+0x524 stamped [M 0x148010:63-65]");
+        assert_eq!((dr.sight_range, dr.half_fov), (50.0, 0.0), "the combat sight widening [M 0x148010:42-56]");
+        assert_eq!(dr.alt_state, 0, "the alt-state tail ran [M 0x148010:123]");
+        assert_eq!(dr.props, [0xAA, 0xBB, 0xCC], "the second block came in [M 0x148010:124-127]");
+        assert_eq!(dr.state, state::DRAW_WEAPON, "then AttackNoWeapon: swap id > 1 → DrawWeapon 0x66 [M 0x14af80:28-31]");
+        // Sister: a re-entry (FirstAttack latched) still draws.
+        dr.state = state::ATTACK;
+        dr.send(&d, &mut rng, 200, msg::ENTER);
+        assert_eq!(dr.state, state::DRAW_WEAPON, "the re-entry's fallback AttackNoWeapon [M 0x164210:27-30]");
+        assert_eq!(dr.attack_frame, 100, "no second stamp [M 0x148010:17-19]");
+    }
+
     /// G-055 (drone-block-swaps): `DroneFunc_FirstAttack`'s alternate-state tail
     /// [M 0x148010:100-131] — an armed guard whose first attack finds `+0x5A4` ≠ 0 runs the
     /// `ChangeToAttackMode` flush inline: `+0x5A2 = 0x56` [M :102], the mode swap, and with
@@ -27414,6 +27461,39 @@ mod abseil_tests {
         dr.voice = Some((1, 0)); // the played handle; its line id (0 here) == line_sfx(5) with no table
         dr.death_talk(&d);
         assert!(dr.talks.is_empty(), "the same-line dedupe holds on a second call");
+    }
+
+    /// `NDrone2_DSTATE_SniperFire` 0x15fd88: the ENTER clears the fire request (`+0x3B = 0`) and arms
+    /// timer C for 1 s, but the seen UPDATE calls `DroneWeap_Fire(1)` whenever the request is off or
+    /// the burst is done [M-dis 0x15fed0-0x15ff20], so the shot schedule starts on the first UPDATE
+    /// after the entry, not on the timer. Sister: out of sight 16 ticks → SniperAim 0x2a, no fire.
+    #[test]
+    fn sniper_fire_starts_firing_on_the_first_seen_update() {
+        empty_data!(0x0700_0001, d_keep, d);
+        let mut rng = Rng::new(0x5eed);
+        let mut dr = drone_at([0.0, 0.0, 0.0]);
+        dr.health = 10.0;
+        dr.mode = 2;
+        dr.clip = 5;
+        dr.clip_max = 5;
+        dr.state = state::SNIPER_FIRE;
+        dr.send(&d, &mut rng, 100, msg::ENTER);
+        assert!(!dr.firing, "the ENTER clears +0x3B [M 0x15fd88 case 1]");
+        dr.unseen_ticks = 0;
+        dr.send(&d, &mut rng, 101, msg::UPDATE);
+        assert_eq!(dr.state, state::SNIPER_FIRE);
+        assert!(dr.firing, "the first seen UPDATE fires (`+0x3B == 0` → DroneWeap_Fire) [M-dis 0x15fefc-0x15ff1c]");
+        let mut gone = drone_at([0.0, 0.0, 0.0]);
+        gone.health = 10.0;
+        gone.mode = 2;
+        gone.clip = 5;
+        gone.clip_max = 5;
+        gone.state = state::SNIPER_FIRE;
+        gone.send(&d, &mut rng, 100, msg::ENTER);
+        gone.unseen_ticks = 16;
+        gone.send(&d, &mut rng, 101, msg::UPDATE);
+        assert!(!gone.firing, "out of sight: no fire");
+        assert_eq!(gone.state, state::SNIPER_AIM, "+0x274 >= 0x10 → SniperAim 0x2a [M-dis 0x15fed0-0x15fee0]");
     }
 
     /// `NDrone2_DSTATE_UnderCoverFire` 0x16a3e0 case 1: `|= 0x10000`, `DroneWeap_Fire(1)`, then
@@ -27931,7 +28011,9 @@ mod abseil_tests {
         dr2.send(&d, &mut rng, 100, msg::SOUND);
         assert!(dr2.log.iter().any(|&(f, n)| f == 100 && n == state::ATTACK),
             "the unconditional SetState(0x56) holds below the share [M 0x16b0e0 case 0x14]; log {:?}", dr2.log);
-        assert!(!dr2.sighted, "no 0x4000000 below the 0.1 share [M 0x16b0e0 case 0x14]");
+        // (No `sighted` check here: the SetState(0x56) runs Attack's ENTER inside this send, and
+        // its `DroneFunc_FirstAttack` stamps 0x4000000 on the first pass for every drone, the
+        // unarmed one included [M 0x148010:36, 62-65].)
         assert!(dr2.alert_pending & 0x1000_0000 == 0, "no 0x10000000 below the 0.1 share [M 0x16b0e0 case 0x14]");
     }
 
