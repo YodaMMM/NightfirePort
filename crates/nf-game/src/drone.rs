@@ -10424,6 +10424,13 @@ impl Drone {
             // Civilian (0x15d118) ENTER: stand idle; the scare radius `+0xCF8` = 10 on 07000007, else 20.
             // UPDATE: armed person within it → CivilianScared.
             (CIVILIAN, msg::ENTER) => {
+                // [M 0x15d118 case 1]: voice set 0xd (the party guests) → PartyGirl 0x2f, voice
+                // set 0xf → TruckDriverIdle 0x34, before any of the stand-idle setup. A 07000007
+                // mission walker (PartyGirlInit → CivilianMission, voice 0xd) reaches Civilian on
+                // arrival [M 0x15d860 case 3 → 0x11] and so goes back to PartyGirl: its scare then
+                // carries prop 0x52's mission-fail reason 0xb [M 0x160140 case 3].
+                if self.voice_type == 0xd { self.set_state(PARTY_GIRL); return true; }
+                if self.voice_type == 0xf { self.set_state(TRUCK_DRIVER_IDLE); return true; }
                 self.vision_on = true;
                 self.scared_radius = if d.level == 0x0700_0007 { 10.0 } else { 20.0 };
                 if !matches!(self.voice_type, 0xd | 0xf) {
@@ -10725,8 +10732,12 @@ impl Drone {
                 true
             }
             (ALLY_LEAD_INIT, msg::UPDATE) => {
-                // Bond within 3.0 → AllyLeadWait [M 0x15e4f0 case 3]
-                if self.dist < 3.0 { self.set_state(ALLY_LEAD_WAIT); }
+                // Bond within 3.0 (`Vec_Dist2D` drone ↔ player) → AllyLeadWait, but only with a
+                // mission route: `+0x9F2 == 0` returns and the escort stays in the init state for
+                // good [M 0x15e4f0 case 3]. The route-less type-0x0c actors (07000002 #463,
+                // 07000016 #287 [D placement census]) stand idle there; the old ungated arm walked
+                // them into Wait → Lead (anim 0x1e) and they ran off their spot when Bond came near.
+                if self.route.is_some() && crate::nav::dist2d(self.pos, self.player_pos) < 3.0 { self.set_state(ALLY_LEAD_WAIT); }
                 true
             }
             (ALLY_LEAD, msg::ENTER) => { self.vision_on = true; self.call_anim(d, anim_state::RUN, 0, 0); true } // [M 0x15e698 case 1: 0x1e; the bit 0x15e698:21]
@@ -28401,6 +28412,43 @@ mod timer_units_tests {
         dr.send(&d, &mut rng, NOW, msg::ENTER);
         assert_eq!(dr.timer_c, Some(NOW + 30));
     }
+    /// `NDrone2_DSTATE_AllyLeadInit` 0x15e4f0 case 3: Bond within 3.0 (2D) moves the escort to
+    /// AllyLeadWait 0x20 only when it holds a mission route (`+0x9F2 != 0`); without one it stays
+    /// in the init state [M :41-51].
+    #[test]
+    fn ally_lead_init_without_a_route_stays_put() {
+        empty_data!(0x0700_0002, k, d);
+        let mut rng = Rng::new(1);
+        let mut dr = in_state(state::ALLY_LEAD_INIT);
+        dr.route = None;
+        dr.player_pos = [1.0, 0.0, 1.0];
+        dr.dist = 1.4;
+        dr.send(&d, &mut rng, NOW, msg::UPDATE);
+        assert_eq!(dr.state, state::ALLY_LEAD_INIT, "no route: case 3 returns 1 [M 0x15e4f0:47-49]");
+        dr.route = Some(crate::nav::Route {
+            path: 0, mode: crate::nav::RouteMode::OneWay, nodes: Vec::new(), links: Vec::new(), index: 0,
+            start: [0.0; 3], dest: [0.0; 3], target: [0.0; 3], remaining: 0.0, radius: 2.0, lookahead: 2.0,
+            creep: crate::nav::Creep::default(), stamp: 0, dest_cel: None, flags: 0,
+        });
+        dr.send(&d, &mut rng, NOW + 1, msg::UPDATE);
+        assert_eq!(dr.state, state::ALLY_LEAD_WAIT, "with a route: SetState(0x20) [M 0x15e4f0:50]");
+    }
+
+    /// `NDrone2_DSTATE_Civilian` 0x15d118 case 1: voice set 0xd → PartyGirl 0x2f, voice set 0xf →
+    /// TruckDriverIdle 0x34; any other voice stays in Civilian [M :19-27].
+    #[test]
+    fn civilian_enter_sends_party_voices_back_to_party_girl() {
+        empty_data!(0x0700_0007, k, d);
+        let mut rng = Rng::new(1);
+        for (voice, want) in [(0xdu16, state::PARTY_GIRL), (0xf, state::TRUCK_DRIVER_IDLE), (0xe, state::CIVILIAN)] {
+            let mut dr = in_state(state::CIVILIAN_MISSION);
+            dr.voice_type = voice;
+            dr.set_state(state::CIVILIAN);
+            dr.send(&d, &mut rng, NOW, msg::UPDATE);
+            assert_eq!(dr.state, want, "voice {voice:#x} [M 0x15d118 case 1]");
+        }
+    }
+
     /// `NDrone2_DSTATE_AllyLeadHide` 0x15ec08: the exit latch `+0xCD8` (cleared in case 1, set
     /// with the arm in case 3, and case 3 returns at once while it is set). A timer C that
     /// `ReFindMissionPath` answers with 0 and no state change (no route: the player-goal arm
