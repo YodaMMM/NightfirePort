@@ -6898,7 +6898,7 @@ impl Drone {
             let nodes = path.map(|p| d.nav.target_nodes_in(d.world, p, goal, 0.0, goal_cel)).unwrap_or_default();
             let used: &[u16] = path.and_then(|p| self.links_used.get(p)).map_or(&[], |v| v.as_slice());
             let locked = |p: usize, n: u16| self.locked_door_nodes.contains(&(p, n));
-            match crate::nav::Route::to_position(d.nav, d.world, path, feet, goal, &nodes, used, &locked) {
+            match crate::nav::Route::to_position_cel(d.nav, d.world, path, feet, self.obj_cel, goal, &nodes, used, &locked) {
                 Ok((_, mut r)) => { r.stamp = u32::MAX; r.radius = radius; self.croute = Some(r) }
                 Err(code) => { self.croute = None; return code }
             }
@@ -12422,7 +12422,8 @@ impl Drone {
 
     /// `NDrone2_MoveToObject(radius, opponent, follow)` (0x151618): verify / compute the combat route to the player's
     /// feet, then 3 when the route is shorter than 2.0, else follow it (move target, desired yaw). Results as the game:
-    /// 0 moving, 2 direct, 3 there, 4/5/6/8 failures, 0xC blocked. The radius (target node search) is fixed at 6 in
+    /// 0 moving, 2 direct, 3 there, 4/5/6/8 failures; a blocked follow (9, `follow::BLOCKED`) maps to 0 as the game's
+    /// `uVar8 > 3 && uVar8 != 0xc → 0` [M 0x151618 tail], so the chaser keeps moving. The radius (target node search) is fixed at 6 in
     /// `Drones::tick`.
     fn move_to_object(&mut self, d: &Data, _radius: f32, follow: bool) -> u8 {
         let feet = self.feet();
@@ -12432,7 +12433,7 @@ impl Drone {
             let goal = path.and_then(|p| self.target.nodes.get(p).copied()).unwrap_or_default();
             let used: &[u16] = path.and_then(|p| self.links_used.get(p)).map_or(&[], |v| v.as_slice());
             let locked = |p: usize, n: u16| self.locked_door_nodes.contains(&(p, n));
-            match crate::nav::Route::to_position(d.nav, d.world, path, feet, self.target.pos, &goal, used, &locked) {
+            match crate::nav::Route::to_position_cel(d.nav, d.world, path, feet, self.obj_cel, self.target.pos, &goal, used, &locked) {
                 Ok((_, mut r)) => { r.stamp = self.target.stamp; self.croute = Some(r) }
                 Err(code) => { self.croute = None; return code }
             }
