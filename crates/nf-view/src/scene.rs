@@ -3168,7 +3168,7 @@ impl Sim {
                     // -1, 0x28d, bullet+0xC0)` right before `Player_SetGrapplePoint` [M disasm $a0
                     // 0x12e74c]. The port has no claw bolt; the bolt dies at the point it latches.
                     self.drones.audio.play3d(GRAPPLE_LATCH_SFX, point, None);
-                    self.bond.grapple = Some(nf_game::gadget::GrappleState { point, phase: 1, pull: 0.0, mp: self.mp.is_some() });
+                    self.bond.grapple = Some(nf_game::gadget::GrappleState::latch(point, self.mp.is_some()));
                     self.bond.change_substate(nf_game::player::SS_GRAPPLE);
                     self.bond.vel = [0.0; 3];
                     trigger = false;
@@ -7130,12 +7130,18 @@ impl Sim {
     }
 
     /// The claw fire's latch: the aim's grapple point, unless the bolt meets the world first
-    /// (`nf_game::gadget::pick_grapple_point_walled`).
+    /// (`nf_game::gadget::pick_grapple_latch`). The returned point is the hook's CENTRE. The game
+    /// hangs Bond from where the bolt stops (`bullet+0xC0` [M Bullet_Delete 0x12e660:55]), which
+    /// `nf_game::gadget::claw_hang_point` computes; it is not wired here yet: the bolt's random
+    /// first step (`Rand_FRand(0.5)` [M Bullet_update 0x12e7b0:116-120]) moves the stop by up to
+    /// a third of a unit either way, and on 07000014's shaft entry and 0700000d's gantry that
+    /// spread decides whether the hang clears the ledge the route lands on. Open question for a
+    /// live check, in docs/reports/s-audit-gadgets-1129.md.
     fn claw_latch(world: &nf_game::world::CollisionWorld, points: &[nf_game::gadget::GrapplePoint], weapons: &nf_formats::weapon::WeaponData, claw: u8, from: [f32; 3], dir: [f32; 3]) -> Option<[f32; 3]> {
         let range = nf_game::gadget::grapple_range(weapons, claw);
         let glass = nf_game::gadget::grapple_bolt_passes_glass(weapons, claw);
         let stop = nf_game::gadget::grapple_bolt_world_stop(world, world.find_cel(from), from, dir, range, glass);
-        nf_game::gadget::pick_grapple_point_walled(points, from, dir, range, stop)
+        nf_game::gadget::pick_grapple_latch(points, from, dir, range, stop).map(|(centre, _)| centre)
     }
 
     /// (sequence index, frame) the first-person gun's script shows.
@@ -15296,7 +15302,7 @@ impl Sim {
                 {
                     let (head, dir) = (b.head(), b.look());
                     if let Some(point) = Self::claw_latch(&self.world, &self.drones.grapple_points, &self.weapons, r[slot].held, head, dir) {
-                        b.grapple = Some(nf_game::gadget::GrappleState { point, phase: 1, pull: 0.0, mp: true }); // an online body: MPSettings+0x180 is set [M 0x192860:96-100]
+                        b.grapple = Some(nf_game::gadget::GrappleState::latch(point, true)); // an online body: MPSettings+0x180 is set [M 0x192860:85-104]
                         b.change_substate(nf_game::player::SS_GRAPPLE);
                         b.vel = [0.0; 3];
                         trigger = false;
