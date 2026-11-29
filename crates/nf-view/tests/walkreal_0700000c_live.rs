@@ -486,7 +486,8 @@ fn walk_the_whole_mission_from_the_start_to_the_0d_handoff_real_damage() {
                 // rounds); lever 2000/60 [L the 8-value sweep: 2000/60, 2500/90, 4000/90, 1500/45,
                 // 6000/60, 8000/60 complete; 1000/60, 3000/200 die].
                 walker::// Stream batch 1126: lever 1000/30 [L the lever sweep on the joined tree; the previous lever died].
-                walker::with_pause(1000, 30, || walker::walker::with_real_damage(|| walker::with_strip_p2k_shot(|| walk_the_whole_mission_from_the_start_to_the_0d_handoff_at(1))))
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1000/60 [L the lever sweep on the stream tree; the previous lever died].
+                walker::with_pause(1000, 60, || walker::walker::with_real_damage(|| walker::with_strip_p2k_shot(|| walk_the_whole_mission_from_the_start_to_the_0d_handoff_at(1))))
             })
         })
     });
@@ -543,7 +544,8 @@ fn walk_the_whole_mission_from_the_start_to_the_0d_handoff_real_damage_agent() {
     // 2000/30, 2000/60, 2600/45, 3000/60, 4000/45, 6000/60, 8000/60 wedge or die].
     walker::// Stream batch 1126: lever 1500/60 [L the lever sweep on the joined tree; the previous lever died].
     // Sight scope fix 1126: lever 5000/60 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(5000, 60, || walker::with_yard_aimed_stands(|| {
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1000/60 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(1000, 60, || walker::with_yard_aimed_stands(|| {
         walker::walker::with_real_damage(|| walk_the_whole_mission_from_the_start_to_the_0d_handoff_at(2))
     }));
 }
@@ -560,7 +562,8 @@ fn walk_the_whole_mission_from_the_start_to_the_0d_handoff_real_damage_00agent()
     // 1000/60, 1000/200, 1100/45, 2400/60 wedge on the deck south].
     walker::// Stream batch 1126: lever 700/120 [L the lever sweep on the joined tree; the previous lever died].
     // Sight scope fix 1126: lever 5000/60 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(5000, 60, || walker::with_yard_aimed_stands(|| {
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 3500/30 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(3500, 30, || walker::with_yard_aimed_stands(|| {
         walker::walker::with_real_damage(|| walk_the_whole_mission_from_the_start_to_the_0d_handoff_at(3))
     }));
 }

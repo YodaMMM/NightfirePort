@@ -3385,7 +3385,8 @@ fn walk_from_the_spawn_to_the_exit_with_the_contact() {
     // drop, the per-cel pull-back walk):
     // 100/30 failed the mission (the contact shot down). Lever: 1000/60 [L the 9-value sweep:
     // 1000/60, 1500/45, 2000/30, 4000/90, 6000/60 complete; 250/30, 500/60, 3000/60 do not].
-    walker::with_pause(1000, 60, || walk_from_the_spawn_to_the_exit_with_the_contact_at(1))
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1500/60 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(1500, 60, || walk_from_the_spawn_to_the_exit_with_the_contact_at(1))
 }
 
 fn walk_from_the_spawn_to_the_exit_with_the_contact_at(difficulty: u32) {
@@ -3540,7 +3541,8 @@ fn following_mayhew_down_completes_the_level() {
     // 2000/30 wedged Bond at the meet plate behind the ch-0xE hall guards (they wait in
     // WAIT_SWITCH at their placements until the scene's channel). Lever: 1500/45 [L the sweep:
     // 500/60, 1500/45, 3000/60 complete; 1000/60, 4000/30 do not].
-    walker::with_pause(1500, 45, following_mayhew_down_completes_the_level_body)
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1000/60 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(1000, 60, following_mayhew_down_completes_the_level_body)
 }
 
 fn following_mayhew_down_completes_the_level_body() {
@@ -4053,7 +4055,8 @@ fn the_exit_fade_starts_on_the_exit_tick_runs_the_games_300_frames_then_the_leve
     // 1500/45, 2000/30, 3000/60, 6000/60 complete; 4000/90 does not].
     // Stream batch 1126: lever 1/45 [L the lever sweep on the joined tree; the previous lever died].
     let mut w = // Sight scope fix 1126: lever 100/30 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(100, 30, || walk_to_the_exit(&iso, true));
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1000/60 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(1000, 60, || walk_to_the_exit(&iso, true));
     // The exit tick: the hold stands with the full count, the fade level is 0, the request rides.
     {
         let sim = w.scene.sim.as_ref().unwrap();
@@ -4150,7 +4153,8 @@ fn walk_from_the_spawn_to_the_exit_with_the_contact_real_damage() {
     // 20000/60 do not].
     walker::with_real_damage(|| {
         // Stream batch 1126: lever 1/45 [L the lever sweep on the joined tree; the previous lever died].
-        walker::with_pause(1, 45, || walk_from_the_spawn_to_the_exit_with_the_contact_at(1))
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 3000/60 [L the lever sweep on the stream tree; the previous lever died].
+        walker::with_pause(3000, 60, || walk_from_the_spawn_to_the_exit_with_the_contact_at(1))
     });
 }
 

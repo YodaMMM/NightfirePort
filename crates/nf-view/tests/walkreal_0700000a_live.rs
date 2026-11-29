@@ -983,7 +983,10 @@ fn walk_qworm_and_back_at(difficulty: u32) -> Walker {
     w.walk_to(Wp::new(-13.5, 0.4, -30.6).r(0.5), "the column north of beam #621");
     jump_over_low_beam(&mut w, BEAM_621, [-13.5, 0.4, -34.4], 1.0, "jump beam #621 southbound");
     w.walk_to(Wp::new(-16.5, 0.4, -34.6).r(0.7), "the band west, south of #621");
-    w.walk_to(Wp::new(-16.8, 0.4, -34.0).r(0.3), "the south stand");
+    // The stand sits 0.6 north of the low seat block at x -17.2..-16.8, z -34.6..-34.2 (top 0.58
+    // [D floor rays]): the old (-16.8, -34.0) lay 0.2 from it, inside the 0.55 capsule, so the
+    // walk only arrived by riding up onto the block. Still inside the probe-clear band above.
+    w.walk_to(Wp::new(-16.8, 0.4, -33.6).r(0.3), "the south stand");
     // The REAL install: equip the Q-Worm through the real gadget cycle (mode-1 bounds 0x4A..0x5E,
     // owned entries only [M player.rs Input::gadget_cycle / Gun_Update's cycle]) — the prior
     // round proved the old legs' 112 blocked shots were the spawn loadout, never the gadget —

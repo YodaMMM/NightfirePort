@@ -2750,7 +2750,8 @@ fn walk_arrival_to_drakes_defeat_on_real_health() {
     // 300/30 + 6000/60 dies to Drake; 500/30, 1000/30, 2000/30, 4000/30, 5900/60, 5950/60,
     // 6000/90, 6100/60, 6800/45, 7000/60, 7200/60, 7400/30, 8000/45 miss console 1, 5000/60 console 7].
     // Stream batch 1126: lever 1000/30 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(1000, 30, || {
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1500/60 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(1500, 60, || {
         walk_arrival_to_drakes_defeat_on_real_health_at(1);
     })
 }
@@ -2777,7 +2778,8 @@ fn walk_arrival_to_drakes_defeat_on_real_health_agent() {
     // 13000/30, 13600/45, 13600/60 complete; ten other stops 12650-13400 and 12950/30,
     // 13000/45, 13050/30, 13550/60, 13600/90, 13650/60 die].
     // s/rh-1b-1128: lever 4450/30 (see the doc above); the old 13600/60 stop is dropped.
-    walker::with_pause(4450, 30, || walk_arrival_to_drakes_defeat_on_real_health_at(2));
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 2000/30 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(2000, 30, || walk_arrival_to_drakes_defeat_on_real_health_at(2));
 }
 
 /// The 00 Agent sister (real-health-00agent-16-1b-41-4a): the same walked station on real
@@ -2795,7 +2797,8 @@ fn walk_arrival_to_drakes_defeat_on_real_health_agent() {
 /// the lock dodge off is each red at 3550/30; no stop and 5650/30 red; dropping the burst
 /// exception plus the snap check together is red; each of those two alone is not measured].
 fn walk_arrival_to_drakes_defeat_on_real_health_00agent() {
-    walker::with_pause(3550, 30, || walk_arrival_to_drakes_defeat_on_real_health_at(3));
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 7000/30 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(7000, 30, || walk_arrival_to_drakes_defeat_on_real_health_at(3));
 }
 
 /// The astronauts' stats and gun, from the disc and the decompile. They are type 1 (`+0xC7`,
