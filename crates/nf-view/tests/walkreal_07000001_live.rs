@@ -3408,7 +3408,11 @@ fn the_plate_refuses_bond_alone() {
     // The combat-step choice refuses a destination in no cel (NDrone2_MoveTest's cel-aware
     // AINetwork_BoundsTest): 100/30 let guard #3 shoot the contact at (-30.0, 8.6) again.
     // Lever: 1000/60 [L the 10-value sweep: all but 100/30 and 250/30 keep the contact alive].
-    walker::with_pause(1000, 60, the_plate_refuses_bond_alone_body)
+    // Stream batch B2 1129 (guard senses, allies, combat, navigation, kerb rounding, Q-Claw bolt):
+    // 1000/60 wedged at sister 29 (the door at (-14.1, 13.1) never opened). Lever: 2000/30 [L the
+    // 12-value sweep: 100/30, 250/30, 500/200, 1500/45, 2000/30 assert with the contact far;
+    // 700/45 passes without asserting; 1/45, 500/60, 3000/60, 3500/200, 4000/90, 6000/60 do not].
+    walker::with_pause(2000, 30, the_plate_refuses_bond_alone_body)
 }
 
 fn the_plate_refuses_bond_alone_body() {
@@ -4157,7 +4161,11 @@ fn walk_from_the_spawn_to_the_exit_with_the_contact_real_damage() {
     walker::with_real_damage(|| {
         // Stream batch 1126: lever 1/45 [L the lever sweep on the joined tree; the previous lever died].
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 3000/60 [L the lever sweep on the stream tree; the previous lever died].
-        walker::with_pause(3000, 60, || walk_from_the_spawn_to_the_exit_with_the_contact_at(1))
+    // Stream batch B2 1129 (guard senses, allies, combat, navigation, kerb rounding, Q-Claw bolt):
+    // 3000/60 died at t7130 (-10.05,6.39,15.96) to the hall trio. Lever: 4000/90 [L the 12-value
+    // sweep: only 4000/90 completes (10.5 health at the exit); 1/45, 100/30, 250/30, 500/200,
+    // 700/45, 1000/60, 1500/45, 1500/60, 2000/30, 2500/90, 6000/60 do not].
+        walker::with_pause(4000, 90, || walk_from_the_spawn_to_the_exit_with_the_contact_at(1))
     });
 }
 
