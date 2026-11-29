@@ -372,9 +372,9 @@ fn drake_defeat_by_real_fire_ends_the_mission() {
     }
 }
 
-/// The hub guard (drone #0, skin 0x0500008f [D §4]) stands at (2.86, 0.39, 0.00) present and
-/// enabled from load — Bond kills it with his own fire (the real path). Sister: it lives
-/// while unfired at.
+/// The hub figure (drone #0, skin 0x0500008f = Drake [D §4]) stands at (2.86, 0.39, 0.00) present and
+/// enabled from load. Before the fight gate (ch 10) he waits in SpaceDrake and Bond's own fire
+/// does nothing to him (the real path). Sister: he lives at load.
 ///
 /// The stand is the arena basin (the documented teleport + the real last walk — walkreal-c's
 /// hub-crossing blocker): from the arena floor the guard's hit volumes are body-clear (the
@@ -387,7 +387,7 @@ fn drake_defeat_by_real_fire_ends_the_mission() {
 /// the shot — the game's own geometry, ported; the harness just has to stand where the game's
 /// player stands.
 #[test]
-fn the_hub_guard_dies_to_fire() {
+fn the_hub_drake_ignores_fire_before_the_fight_gate() {
     let mut w = load();
     {
         let sim = w.scene.sim.as_ref().unwrap();
@@ -399,8 +399,20 @@ fn the_hub_guard_dies_to_fire() {
     w.scene.sim.as_mut().unwrap().bond.pos = [-4.0, -1.9, 0.2];
     w.scene.sim.as_mut().unwrap().bond.vel = [0.0; 3];
     w.walk_to(walker::Wp::new(-7.0, -1.5, 0.1).r(1.2), "the arena floor");
-    assert!(w.shoot(0, "the hub guard"), "the guard dies to Bond's fire");
-    assert!(w.scene.sim.as_ref().unwrap().drones.list[0].corpse, "the guard is a corpse after the kill");
+    // The hub figure is Drake (placement #140, voice set 0x14): on 0700001b his Idle ENTER sends
+    // him to SpaceDrake 0xc2 [M NDrone2_DSTATE_Idle 0x15bf18 case 1], whose bullet arm runs only
+    // while switch_channels[10] is up [M NDrone2_DSTATE_SpaceDrake 0x16dee0 case 8]. Before the
+    // fight gate Bond's rounds land and do nothing.
+    {
+        let sim = w.scene.sim.as_ref().unwrap();
+        assert_eq!(sim.drones.list[0].state, nf_game::drone::state::SPACE_DRAKE, "the hub Drake waits in SpaceDrake 0xc2");
+        assert!(!sim.drones.channels.on(10), "the fight gate ch 10 is still down");
+    }
+    let killed = w.shoot_bounded(0, "the hub Drake", 900);
+    let sim = w.scene.sim.as_ref().unwrap();
+    let g = &sim.drones.list[0];
+    assert!(!killed && !g.corpse && g.present, "Bond's fire does nothing to the waiting Drake [M 0x16dee0 case 8]");
+    assert_eq!(g.health, 10.0, "SpaceDrake ENTER's health 10.0 holds [M 0x16dee0 case 1]");
 }
 
 /// The hub's 0xE1 destroyables (placements #276/#278 at (−12.95, 0, ±0.14) [D the census])
