@@ -1742,6 +1742,10 @@ pub struct Drone {
     /// surface's body sound); the death scripts' body-hits-the-ground frames. Drained with the footsteps.
     pub body_ops: u8,
     pub anim_stops: Vec<u32>,
+    /// The body scripts' op-1 sounds fired this tick: each one is a `Rand_Rand(500)` pitch draw on the shared
+    /// stream (`AnimProcessScriptCmds` 0x1c1b38 case 1: `iVar4 = Rand_Rand(500); Sound_Play3D(..., iVar4 - 250, ...)`
+    /// for every fired op-1 [M]). `Drones::tick` consumes them right after `update_anim`.
+    pub anim_sound_draws: u8,
     /// Pickups this drone made this tick (`DroneWeap_DropWeapon`, `DroneFunc_DropGrenade`), collected by `Drones`.
     pub drops: Vec<crate::pickup::Pickup>,
     /// Drone modes (`behaviour_util_get`: placement parameter 15 = type `+0xC7`, 16 = the normal block's mode `+0xC8`,
@@ -2452,7 +2456,7 @@ impl Drone {
             // obj+0xFE bit 0 (delete-me; docs/fields/obj-tag.md:44) — see the field.
             delete_me: false,
             talk_script: 0, talk_cooldown: 0,
-            last_voice: 0, bond_talk_count: 0, bond_talk_cooldown: 0, bond_talk_done: 0, saw_opp_last_frame: false, footstep_ops: Vec::new(), body_ops: 0, anim_stops: Vec::new(), drops: Vec::new(),
+            last_voice: 0, bond_talk_count: 0, bond_talk_cooldown: 0, bond_talk_done: 0, saw_opp_last_frame: false, footstep_ops: Vec::new(), body_ops: 0, anim_stops: Vec::new(), anim_sound_draws: 0, drops: Vec::new(),
             play_script_talk_gate: 0, script_impact_resume: 0,
             free_root: false, bounded: true, dtype: param(15) as u8, mode_normal: param(16) as u8, mode_alert: param(21) as u8, mode: 0, alt_mode: 0, team: 1, alt_state: 0, scared_radius: 20.0, screamed: false, scare_shouted: false, pending_shout: None,
             // `DroneFunc_NearPlayerCollision`'s source array:
@@ -3466,7 +3470,23 @@ impl Drone {
         }
         // The fading scripts keep playing (`AnimScriptTick`) while their blend clocks run down (`AnimFrameResolve`).
         let n_out = self.anim.outgoing.len();
-        self.anim.outgoing.retain_mut(|o| { let len = d.scripts.get(&o.script).map_or(1.0, |s| s.length as f32); o.tick(len) });
+        // Their commands run too, oldest first, before the current script's (the list order) — see
+        // `run_script_commands`.
+        let mut outgoing = std::mem::take(&mut self.anim.outgoing);
+        outgoing.retain_mut(|o| {
+            let script = d.scripts.get(&o.script);
+            let len = script.map_or(1.0, |s| s.length as f32);
+            let from = o.time as u32;
+            let alive = o.tick(len);
+            if let Some(s) = script {
+                let to = o.time as u32;
+                let wrapped = o.looping && to < from;
+                if to != from { self.run_script_commands(s, from, to, wrapped, false); }
+            }
+            alive
+        });
+        // An event above cannot touch the list (`event_func` writes flags and outboxes only).
+        self.anim.outgoing = outgoing;
         // A faded script's `AnimScriptDelete` zeroes +0x538 through its back-pointer [M 0x1c14f0:26-29].
         if self.anim.outgoing.len() < n_out { self.anim.blend_out = false; }
         if self.anim.held { self.root_prev = None; return self.call_handler(d); }
@@ -3572,12 +3592,24 @@ impl Drone {
     /// `once`/`held`/`early_end` state being reset with the replaced script — see `begin_blend` / `set_danim`.)
     fn script_commands(&mut self, d: &Data, from: u32, to: u32, wrapped: bool) {
         let Some(script) = self.anim.script.and_then(|h| d.scripts.get(&h)) else { return };
+        self.run_script_commands(script, from, to, wrapped, true);
+    }
+
+    /// The command sweep of one script (see `script_commands`). `current`: the script is the drone's playing one
+    /// (`*(drone+0x530)`); false for a script still fading out of a blend. `AnimObjectUpdate` 0x1befd8:137-153 ticks
+    /// EVERY script in the object's list through `AnimScriptTick` 0x1c2630 → `AnimProcessScriptCmds`, the fading
+    /// ones included (`AnimScriptAppendBlend` 0x1c17c0 only marks them 0x500000 and starts their fade), and
+    /// `DroneAnim_SetHTAnim` 0x13b1c8:84-88 clears only the replaced script's OnStop — its OnEvent stays
+    /// `DroneAnim_EventFunc`. So a fading script's sounds, footsteps and events still fire; `event_func` drops the
+    /// ones the game gates on `script == *(drone+0x530)` [M 0x13b750].
+    fn run_script_commands(&mut self, script: &nf_formats::anim::Script, from: u32, to: u32, wrapped: bool, current: bool) {
         let len = script.length as u32;
         let hit = |f: u32| if wrapped { f > from && f <= len || f <= to } else { f > from && f <= to };
         let mut events = Vec::new();
         for c in &script.commands {
             match (c.op, c.args.as_slice()) {
-                (1, [f, sfx, ..]) if hit(*f as u32) => self.anim_sounds.push(*sfx as u32),
+                // One `Rand_Rand(500)` pitch draw per fired sound [M 0x1c1b38 case 1].
+                (1, [f, sfx, ..]) if hit(*f as u32) => { self.anim_sounds.push(*sfx as u32); self.anim_sound_draws = self.anim_sound_draws.saturating_add(1); }
                 (4, [f, 2, arg, ..]) if hit(*f as u32) => events.push(*arg),
                 // fx-npc-footsteps: the footstep markers queue their EVENT KIND (0 toggle / 4 foot 4 /
                 // 5 foot 8) — `AnimProcessScriptCmds` 0x1c1b38:372-401 mutates the global
@@ -3591,7 +3623,7 @@ impl Drone {
                 _ => {}
             }
         }
-        for e in events { self.event_func(e); }
+        for e in events { self.event_func(e, current); }
     }
 
     /// `DroneAnim_EventFunc` (0x13b750): 3 / 4 holster swap, 7 `+0x579` = 0, 0xF `+0x20`, 0x12 `+0x20` and `+0x21`, 0x10
@@ -3605,8 +3637,9 @@ impl Drone {
     /// explicit here. Not ported: 0xE (`Drone_SM_SendMsg(0xB, 10, …)` to the `+0x2B0` partner's SMI +0x108 — carried by
     /// one script on the whole disc, 07000029's 060003e9 frame 1 [D census of every 07* archive], no single-player
     /// level) and the datum-entity swap behind 3 / 4 (the port's `holstered` bool stands in).
-    fn event_func(&mut self, e: u16) {
-        let alive = self.health > 0.0;
+    fn event_func(&mut self, e: u16, current: bool) {
+        // The game's gate pair on 1 / 5 / 6 / 9 / 0xB / 0xE: `0.0 < drone+0xAC` and `script == *(drone+0x530)`.
+        let alive = self.health > 0.0 && current;
         match e {
             3 => self.holstered = true,
             7 => self.anim.early_end = true,
@@ -24164,6 +24197,12 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             }
             drop(_pa);
             let _pt = crate::prof::scope("drone: anim events + sounds");
+            // The body scripts' op-1 sounds: one `Rand_Rand(500)` pitch draw each, at command time
+            // [M 0x1c1b38 case 1]; the pitch itself is not applied (the EE sound layer stores it and never
+            // forwards it — sound.rs header), the same as the facial and cutscene-script paths. *Deviation
+            // (order)*: drawn here after the whole sweep, so a grenade event fired in the same tick by an
+            // earlier command draws after these rather than between them.
+            for _ in 0..std::mem::take(&mut dr.anim_sound_draws) { let _pitch = rng.rand(500); }
             // `DroneAnim_EventFunc` datum 1 (the grenade-throw release): `DroneWeap_ThrowGrenade` creates a
             // projectile (WORKLOG 0080). rocket-sound-leak: the 0x5EF this used to play here is a LOOPED
             // id ([L ACTION.ELF SFXOutputData entry 0x5ef: looped 1, weight 0]) entered fire-and-forget —
@@ -26550,7 +26589,7 @@ mod tests {
             // obj+0xFE bit 0 (delete-me; docs/fields/obj-tag.md:44) — see the field.
             delete_me: false,
             talk_script: 0, talk_cooldown: 0,
-            last_voice: 0, bond_talk_count: 0, bond_talk_cooldown: 0, bond_talk_done: 0, saw_opp_last_frame: false, footstep_ops: Vec::new(), body_ops: 0, anim_stops: Vec::new(), drops: Vec::new(),
+            last_voice: 0, bond_talk_count: 0, bond_talk_cooldown: 0, bond_talk_done: 0, saw_opp_last_frame: false, footstep_ops: Vec::new(), body_ops: 0, anim_stops: Vec::new(), anim_sound_draws: 0, drops: Vec::new(),
             play_script_talk_gate: 0, script_impact_resume: 0,
             facial_talk: None, facial_talk_start: 0, facial_talk_fired: 0, facial_talk_pending: None, facial_played: Vec::new(), talk_line: None, talk_track: false, talk_track_until: 0, facial_last_stamp: None,
             free_root: false, bounded: true, dtype: 0, mode_normal: 0, mode_alert: 0, mode: 0, alt_mode: 0, team: 1, alt_state: 0, scared_radius: 20.0, screamed: false, scare_shouted: false, pending_shout: None, alert_block: 0.0,
