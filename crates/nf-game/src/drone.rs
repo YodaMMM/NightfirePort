@@ -832,6 +832,11 @@ pub struct Player {
     /// floor, 07000011's #235 ~0.85 over pos — the documented ref-gate/extent divergence), so the
     /// general deep reach stays blocked by those route pins.
     pub riding: bool,
+    /// The player-update byte `BL+0x94a` reads 0: `Player_Disable` 0x195f70:16 (the script
+    /// event 4 / the scene's `disabled`) or the keypad page while it holds the pad (`Lock_Update`
+    /// case 3 writes 0 until case 4 closes it [M 0x1ae3d8 case 3/4]). `GT_Track` adds the player
+    /// only while the byte is non-zero [M 0x17f9c8:124 `*(char *)(glb_blokes + 0x94a) != 0`].
+    pub disabled: bool,
 }
 
 /// The player as an AI target (`DAT_00298fd0`): his position when the nodes were found, the frame (`+0x54`), and per
@@ -20716,7 +20721,9 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             // 0x1edf50 with GT_Track's own 0x72f filter [M 0x17f9c8:258] through the static
             // world — a candidate behind geometry is not trackable.
             let mut cands: Vec<crate::gt::TrackCand> = Vec::new();
-            if self.health.health > 0.0 {
+            // `GT_Track`'s player block also needs `BL+0x94a != 0` [M 0x17f9c8:124]: a
+            // disabled player (a script holding him, the keypad page open) is no target.
+            if self.health.health > 0.0 && !player.disabled {
                 cands.push(crate::gt::TrackCand { obj: u32::MAX, pos: player.pos, copter: false, los_ok: true });
             }
             for (i, dr) in self.list.iter().enumerate() {

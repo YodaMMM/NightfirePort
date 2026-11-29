@@ -4376,7 +4376,10 @@ impl Sim {
             // (level-0a-ceiling-gun-route).
             crouched: self.bond.crouched,
             move_local: self.bond.move_local,
-            riding: self.riding };
+            riding: self.riding,
+            // `BL+0x94a == 0`: `Player_Disable` (the scene's `disabled`) or the keypad page holding
+            // the pad (`Lock_Update` case 3 [M 0x1ae3d8], the same gate `step_bond` applies).
+            disabled: self.disabled || (self.drones.keypad.is_some() && self.drones.keypad_page_drawn) };
         let d = nf_game::drone::Data { tables: &self.tables, props: &self.props, scripts: &self.scripts, weapons: &self.weapons, world: &self.world, level: self.level, sequences: &self.seqs, skins: &self.skins, skeletons: &self.skeletons, nav: &self.nav, covers: &self.covers, tuning: &self.tuning, hitboxes: &self.hitboxes, volumes: &self.volumes, sfx: self.sfx.as_ref(), models: &self.models, surfaces: self.surfaces.as_ref(), voices: self.voices.as_deref(), difficulty: self.drones.difficulty,
             ai_points: &self.ai_points };
         // `Player_WeaponFiring` → `Player_WeaponInitBullet` from the eye along the view (*deviation*: no auto-aim and
