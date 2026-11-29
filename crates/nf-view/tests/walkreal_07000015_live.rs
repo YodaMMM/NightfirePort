@@ -2369,7 +2369,8 @@ fn walk_spawn_to_the_omega_sector_exit_real_damage_00agent() {
     // grenades-1129: plus a stop 15800/60 for the exit hall [L the lever sweep on the joined tree:
     // 15500/60, 15800/60, 16000/60 pass; 15000/60 and 16500/60 die at the hall].
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 7000/30 [L the lever sweep on master + this branch; the previous lever died].
-    walker::with_pause(7000, 30, || walk_spawn_to_the_omega_sector_exit_at(3)));
+    // Stream batch B2 (1129): 7000/30 dies t21399 at the exit hall. Lever 3000/30, exit at 32.8 health [L the 22-value sweep on the B2 tree: 3000/30 and 10000/60 (9.6) complete; 500-9000 and 12000-20000 at 30/60 die].
+    walker::with_pause(3000, 30, || walk_spawn_to_the_omega_sector_exit_at(3)));
 }
 
 #[test]

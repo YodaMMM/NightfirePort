@@ -3384,7 +3384,8 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_agent() {
     // stop 17600/30 before the finale [L the 22-run sweep on the joined tree: every stop from
     // 17000 to 18000 at 30 and 60 completes; 500/30 alone dies at t18422].
     // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1500/60 [L the lever sweep on master + this branch; the previous lever died].
-    walker::with_pause(1500, 60, || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(2)));
+    // Stream batch B2 (1129): 1500/60 dies t13963 in the pit room. Lever 1000/30, end at 26.0 health [L the 21-value sweep on the B2 tree: 1000/30, 3000/30 (7.4), 12000/60 (5.3) complete; the rest die].
+    walker::with_pause(1000, 30, || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(2)));
 }
 
 /// The 00 Agent sister (real-health-00agent-16-1b-41-4a): the same walked chaser mission on
@@ -3442,5 +3443,6 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_00agent() {
     // stops 12000/30 and 14000/30 after 3000/60 [L the 56-run sweep on the joined tree: the one
     // complete; 12000/30 alone clears the room and dies at t17564 to the pit squad; a stop at
     // 11600 breaks the pinned pulse 1 length].
-    walker::with_real_damage_head_hunting(|| walker::with_pauses(&[(3000, 60), (12000, 30), (14000, 30)], || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(3)));
+    // Stream batch B2 (1129): dies t2615 in the gallery before the first stop. Lever: a 500/60 stop ahead of the others [L the 26-value sweep on the B2 tree: only 500/60 first completes (5.5 health; 500/60 alone 2.0); 300-2400 at 30/45/60/90 die in the gallery].
+    walker::with_real_damage_head_hunting(|| walker::with_pauses(&[(500, 60), (3000, 60), (12000, 30), (14000, 30)], || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(3)));
 }
