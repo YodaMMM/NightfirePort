@@ -111,12 +111,14 @@ fn the_skybridge_point_latches_from_the_west_stub_once_the_bridge_falls() {
     draw_claw(&mut w);
     aim(&mut w, POINT);
     let mut latched = None;
-    for k in 0..30 {
+    // qclaw-bolt: the bolt flies 0.6667 a tick [L record 0x50 +0x20] — the latch waits for it.
+    for k in 0..120 {
         w.tick_fire(Input::default());
         if let Some(g) = w.scene.sim.as_ref().unwrap().bond.grapple.as_ref() { latched = Some((k, g.point)); break; }
     }
     let (_, at) = latched.expect("the claw latches the SkyBridge point from the west stub");
-    assert!(dist(at, POINT) < 0.01, "it latched GRAPPLEPOINT_SkyBridge1, got {at:?}");
+    // The hang point is the bolt's stop on GRAPPLEPOINT_SkyBridge1's sphere [M Bullet_Delete 0x12e660:55].
+    assert!(dist(at, POINT) < 1.4, "it latched GRAPPLEPOINT_SkyBridge1, got {at:?}");
     // The reel: 0.05/tick to the 1.5 cap, then the hang under 2.0 while the fire is held.
     let mut prev = w.scene.sim.as_ref().unwrap().bond.pos;
     let mut hung = false;
@@ -127,13 +129,13 @@ fn the_skybridge_point_latches_from_the_west_stub_once_the_bridge_falls() {
         let g = sim.bond.grapple.as_ref().expect("the held fire stays on the rope [M 0x192860:56-62]");
         assert!(dist(p, prev) <= 1.5001, "a reel step past the 1.5 cap: {:.3}", dist(p, prev));
         prev = p;
-        if g.phase == 2 { assert!(dist(p, POINT) < 2.5, "the hang sits by the point, got {p:?}"); hung = true; break; }
+        if g.phase == 2 { assert!(dist(p, g.point) < 2.0 && dist(p, POINT) < 3.4, "the hang sits by the point, got {p:?}"); hung = true; break; }
     }
     assert!(hung, "Bond reels across the gap and hangs at the point");
     for _ in 0..30 {
         w.tick_fire(Input::default());
         let sim = w.scene.sim.as_ref().unwrap();
-        assert!(sim.bond.grapple.as_ref().is_some_and(|g| g.phase == 2) && dist(sim.bond.pos, POINT) < 2.5,
+        assert!(sim.bond.grapple.as_ref().is_some_and(|g| g.phase == 2 && dist(sim.bond.pos, g.point) < 2.0),
             "the hang holds while the fire is held, got {:?}", sim.bond.pos);
     }
 }

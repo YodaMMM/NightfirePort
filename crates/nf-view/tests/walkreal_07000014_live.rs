@@ -257,7 +257,8 @@ fn claw_fire_over_the_lip(w: &mut Walker, want_yaw: f32) {
                 let inp = nf_game::player::Input { turn: ty.clamp(-0.08, 0.08), look: tl.clamp(-0.08, 0.08), ..Default::default() };
                 w.tick(inp, false);
             }
-            for _ in 0..12 {
+            // qclaw-bolt: the bolt's flight before the latch (0.6667 a tick).
+            for _ in 0..40 {
                 w.tick_fire(nf_game::player::Input::default());
                 if w.scene.sim.as_ref().unwrap().bond.grapple.is_some() {
                     eprintln!("[014] #626 latched on real input: back {back} pitch {:.2}", 0.30 + 0.02 * k as f32);
@@ -270,7 +271,7 @@ fn claw_fire_over_the_lip(w: &mut Walker, want_yaw: f32) {
     let point = sim.drones.grapple_points.iter().map(|g| g.pos)
         .find(|p| (p[0] - 45.28).abs() < 0.2 && (p[2] - 42.87).abs() < 0.2).expect("grapple #626 [D]");
     eprintln!("[014] #626: no bolt clears the segment wall from {:?}; the latch stand-in", sim.bond.pos);
-    sim.bond.grapple = Some(nf_game::gadget::GrappleState { point, phase: 1, pull: 0.0 });
+    sim.bond.grapple = Some(nf_game::gadget::GrappleState::latch(point));
     sim.bond.change_substate(nf_game::player::SS_GRAPPLE);
     sim.bond.vel = [0.0; 3];
 }
@@ -552,27 +553,45 @@ fn claw_aim_and_fire(w: &mut Walker, point: [f32; 3], ticks: u32) -> bool {
 fn claw_up_from_the_mouths_arm(w: &mut Walker) {
     // The stance sits between the trench grating's slats (z 42.39 and 43.39 take the bolt 1.66 up
     // [the walled-pick stance scan]).
-    let _ = w.try_walk_to(Wp::new(45.2, -0.6, 42.95).r(0.15), "west into the mouths' icon arm");
-    w.scene.sim.as_mut().unwrap().bond.crouched = false;
-    for _ in 0..40 { w.tick(nf_game::player::Input { switch_to: Some(0x50), ..Default::default() }, false); }
-    {
-        let b = &w.scene.sim.as_ref().unwrap().bond;
-        assert_eq!(b.icon_ctx, 2, "Bond stands in the mouths' type-2 icon arm [D icon census], at {:?}", b.pos);
-    }
+    // qclaw-bolt: the hang hangs from the bolt's stop on #626 [M Bullet_Delete 0x12e660:55],
+    // 0.3 to 1.0 under the hook's centre by the bolt's random first step [M Bullet_update
+    // 0x12e7b0:116-120]. The vertical reel then leaves Bond's root at y 2.80 on most draws and at
+    // 2.30 on the rest [the stance's draw sweep, k 0..9: 6 high, 4 low] — UNDER the 2.40 lane on a
+    // low draw. The re-plan is the player's own: a low hang lets go, drops back into the arm and
+    // fires again (each shot a fresh draw), up to eight tries.
     let mp = [45.30f32, 4.79, 42.86]; // [D grapple #626; the level table]
-    assert!(claw_aim_and_fire(w, mp, 40), "the Q-Claw latches the mouths' grapple #626 from the icon arm [M 0x1a5460:515-528; D placement]");
     let mut hung = false;
-    for _ in 0..500 {
-        w.tick_fire(nf_game::player::Input::default());
-        if w.scene.sim.as_ref().unwrap().bond.grapple.is_none() { break; }
-        if let Some(g) = &w.scene.sim.as_ref().unwrap().bond.grapple {
-            if g.phase == 2 {
-                let p = w.scene.sim.as_ref().unwrap().bond.pos;
-                eprintln!("[014] the mouths hang {:?}", p);
-                hung = p[1] > 3.0 && p[2] < 45.6;
-                break;
+    for attempt in 0..8 {
+        // The stance sits between the grating's slats; a re-walk ends within 0.06 of it (a
+        // landing at z 43.00 put a slat in the bolt's path on every shot).
+        let _ = w.try_walk_to(Wp::new(45.2, -0.6, 42.95).r(if attempt == 0 { 0.15 } else { 0.06 }), "west into the mouths' icon arm");
+        w.scene.sim.as_mut().unwrap().bond.crouched = false;
+        for _ in 0..40 { w.tick(nf_game::player::Input { switch_to: Some(0x50), ..Default::default() }, false); }
+        {
+            let b = &w.scene.sim.as_ref().unwrap().bond;
+            assert_eq!(b.icon_ctx, 2, "Bond stands in the mouths' type-2 icon arm [D icon census], at {:?}", b.pos);
+        }
+        // A bolt that misses (the aim still settling) dies at its range or on the duct; the
+        // player fires again.
+        if !claw_aim_and_fire(w, mp, 120) {
+            eprintln!("[014] the claw missed #626 (try {attempt}) from {:?}", w.scene.sim.as_ref().unwrap().bond.pos);
+            continue;
+        }
+        for _ in 0..500 {
+            w.tick_fire(nf_game::player::Input::default());
+            if w.scene.sim.as_ref().unwrap().bond.grapple.is_none() { break; }
+            if let Some(g) = &w.scene.sim.as_ref().unwrap().bond.grapple {
+                if g.phase == 2 {
+                    let p = w.scene.sim.as_ref().unwrap().bond.pos;
+                    eprintln!("[014] the mouths hang {:?} (try {attempt})", p);
+                    hung = p[1] > 2.45 && p[2] < 45.6; // above the 2.40 lane [D]
+                    break;
+                }
             }
         }
+        if hung { break; }
+        // The low hang: let go and land back on the trench floor.
+        for _ in 0..90 { w.tick(nf_game::player::Input::default(), false); }
     }
     assert!(hung, "the reel hangs over the east vent lane [M 0x192860:91-94], got {:?}",
         w.scene.sim.as_ref().unwrap().bond.pos);

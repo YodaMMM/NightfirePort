@@ -32,7 +32,8 @@ fn press_at(at: [f32; 3]) -> (u8, bool) {
     sim.step_bond(Default::default(), false, false, false);
     let ctx = sim.bond.icon_ctx;
     let mut latched = false;
-    for _ in 0..20 {
+    // qclaw-bolt: the bolt flies 0.6667 a tick [L record 0x50 +0x20] before it latches.
+    for _ in 0..90 {
         sim.step_bond(nf_game::player::Input { fire: true, ..Default::default() }, true, false, false);
         if sim.bond.grapple.is_some() { latched = true; break; }
     }
@@ -41,8 +42,10 @@ fn press_at(at: [f32; 3]) -> (u8, bool) {
 
 #[test]
 fn the_claw_fires_from_the_icon_arm() {
-    // The trench floor beside the icon (1.7 u off its centre, inside reach 1.28·1.5 + 0.55).
-    let (ctx, latched) = press_at([44.37, 0.45, 62.84]); // between the grating's slats: the bolt clears them [the walled-pick stance scan]
+    // qclaw-bolt: the hook test is the hook's own sphere [M Collide_PickObj 0x1eae80:91-107]; the old
+    // stance (44.37, 62.84) skimmed it only inside the port's +1.0 window. Under the icon's centre the
+    // bolt meets the hook [the reel survey: icon 2 → the SkyBridge point hangs].
+    let (ctx, latched) = press_at([45.27, 0.45, 62.94]);
     assert_eq!(ctx, 2, "the trench floor under the SkyBridge point is the type-2 icon's arm [D]");
     assert!(latched, "the claw latches the SkyBridge point from the icon's arm [M 0x1a5460:515-528]");
 }

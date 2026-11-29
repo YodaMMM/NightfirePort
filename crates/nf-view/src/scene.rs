@@ -792,6 +792,9 @@ pub struct Sim {
     /// clears the byte and `ThirdIcon_Update` 0x196e80 rewrites it in the collide pass, after the
     /// player's weapon arm reads it.
     pub claw_gate_open: bool,
+    /// qclaw-bolt: the claw bolt's hook stop recorded by last tick's bullet pass, applied as the
+    /// latch this tick (the `Bullet_Delete` lag — see the Sim's claw block).
+    pub claw_latch_lag: Option<[f32; 3]>,
     /// Each wire's owning cel — the game's own home-cel rule, not a stand-in: every dynamic
     /// object gets its cel at runtime, `build_LinkToRoom` 0x1c9680:40-49 calling
     /// `build_FindCel` 0x1c8cb0 over the object's world-sphere centre (bbox containment plus
@@ -3170,23 +3173,38 @@ impl Sim {
             // byte is last tick's collide pass (see `claw_gate_open`). A refused press neither latches
             // nor runs the fire script (`run`'s `claw_block`).
             self.claw_gate_open = self.bond.icon_ctx == 2 || self.mp.is_some();
-            if trigger
+            // qclaw-bolt: offline the claw fires its real bolt (the gun path's round — see the
+            // bullet pass's claw arm), and the latch comes from where that bolt stops on a hook.
+            // `Bullet_Delete` 0x12e660:50-55 runs on the tick after the bolt's collide (the dead
+            // round's case-2 tick marks it [M Bullet_update 0x12e7b0:279-284]), so the stop the
+            // bullet pass recorded is applied one tick later: the claw's latch clunk
+            // `Sound_Play3D(100, -1, -1, 0x28d, bullet+0xC0)` and `Player_SetGrapplePoint(BL,
+            // bullet+0xC0, hook)` — substate 2, phase 1, the hold 15 [M 0x195da0:13-24]. [S] the
+            // delete pass's exact tick within the frame.
+            let claw_due = self.claw_latch_lag.take();
+            self.claw_latch_lag = self.drones.claw_latch.take();
+            if net_row.is_none() {
+                if let Some(point) = claw_due {
+                    if self.bond.grapple.is_none() {
+                        self.drones.audio.play3d(GRAPPLE_LATCH_SFX, point, None);
+                        self.bond.grapple = Some(nf_game::gadget::GrappleState::latch(point));
+                        self.bond.change_substate(nf_game::player::SS_GRAPPLE);
+                        self.bond.vel = [0.0; 3];
+                    }
+                }
+            } else if trigger
                 && self.claw_gate_open
                 && self.bond.substate == nf_game::player::SS_WALK
                 && self.bond.grapple.is_none()
                 && nf_game::gadget::is_grapple(claw)
             {
-                // The bolt flies from the gun's spawn point and dies on the first solid contact: a
-                // wall, floor or ceiling before the point means no latch [M Bullet_CollisionHandler
-                // 0x12ce80 state 2; Bullet_Delete 0x12e660:42-55].
+                // Online the claw still latches on the press, at the hook's centre: every machine's
+                // replica of this body runs the same instant latch (`step_net_remotes`), which has
+                // no bolt of its own to fly. [S] the online bolt flight is not ported.
                 let (from, dir) = self.claw_bolt_ray(self.bond.head(), self.bond.look(), claw, claw == self.gun.weapon);
                 if let Some(point) = Self::claw_latch(&self.world, &self.drones.grapple_points, &self.weapons, claw, from, dir) {
-                    // The claw's latch clunk: `Bullet_Delete` 0x12e660:50-55 — the claw bolt (+0x70 &
-                    // 0x40) dying on a class-'Q' (0x51) grapple object plays `Sound_Play3D(100, -1,
-                    // -1, 0x28d, bullet+0xC0)` right before `Player_SetGrapplePoint` [M disasm $a0
-                    // 0x12e74c]. The port has no claw bolt; the bolt dies at the point it latches.
                     self.drones.audio.play3d(GRAPPLE_LATCH_SFX, point, None);
-                    self.bond.grapple = Some(nf_game::gadget::GrappleState { point, phase: 1, pull: 0.0 });
+                    self.bond.grapple = Some(nf_game::gadget::GrappleState::latch(point));
                     self.bond.change_substate(nf_game::player::SS_GRAPPLE);
                     self.bond.vel = [0.0; 3];
                     trigger = false;
@@ -3503,6 +3521,12 @@ impl Sim {
             self.drones.player_contacts.clear(); // no walk tick → no collide-pass contacts this tick
             if !self.drones.death.active && !net_dead && !self.local_gun_mounted() && !(net_row.is_some() && self.net_gun_busy[self.mp_local_slot]) {
                 self.bond.jump_locked = self.level == 0x0700_0007 && !self.drones.channels.on(0x48);
+                // qclaw-bolt: `Player_Move` 0x191dd0:78-83 zeroes the turn, the strafe and the
+                // forward while `BL+0x160` is set — from `Bullet_init` 0x12c5a0:257-260 (a player's
+                // `+0x6C & 0x4000` round: the claw bolt) to the bolt's `Bullet_Delete` 0x12e660:38.
+                let input = if net_row.is_none() && self.claw_bolt_live() {
+                    nf_game::player::Input { turn: 0.0, strafe: 0.0, forward: 0.0, ..input }
+                } else { input };
                 { let _pphase = nf_game::prof::scope("phase: player move");
                 self.bond.tick_ctx(&self.world, &ctx, &input); }
                 // The collide pass's contact list, by drone (see `Bond::bot_contacts`): the drones'
@@ -4853,7 +4877,8 @@ impl Sim {
                 0x54 => !self.aiming,
                 0x50 | 0x51 => {
                     let reeling = self.bond.substate == nf_game::player::SS_GRAPPLE && self.bond.grapple.as_ref().is_some_and(|g| g.phase == 1);
-                    reeling
+                    // `BL+0x160 != 0` (a claw bolt in flight) RETURNS too [M 0x1a5460:519-521].
+                    reeling || self.claw_bolt_live()
                 }
                 _ => false,
             };
@@ -7153,13 +7178,24 @@ impl Sim {
         (o, [v[0] / l, v[1] / l, v[2] / l])
     }
 
-    /// The claw fire's latch: the aim's grapple point, unless the bolt meets the world first
-    /// (`nf_game::gadget::pick_grapple_point_walled`).
+    /// `BL+0x160`: a claw bolt of Bond's is in flight (`Bullet_init` 0x12c5a0:257-260 sets it for
+    /// a player-owned `+0x6C & 0x4000` round; `Bullet_Delete` 0x12e660:38 clears it when the bolt
+    /// dies, latched or not).
+    pub fn claw_bolt_live(&self) -> bool {
+        self.drones.player_bullets.iter().any(|b| !b.dead && nf_game::gadget::is_claw_bolt(&self.weapons, b.weapon))
+    }
+
+    /// The online claw's instant latch (no bolt flight online — see the Sim's claw block): the
+    /// aim's hook, by its own sphere [M Collide_PickObj 0x1eae80:91-107], unless the world stops
+    /// the bolt's path first. Returns the hook's centre.
     fn claw_latch(world: &nf_game::world::CollisionWorld, points: &[nf_game::gadget::GrapplePoint], weapons: &nf_formats::weapon::WeaponData, claw: u8, from: [f32; 3], dir: [f32; 3]) -> Option<[f32; 3]> {
         let range = nf_game::gadget::grapple_range(weapons, claw);
         let glass = nf_game::gadget::grapple_bolt_passes_glass(weapons, claw);
         let stop = nf_game::gadget::grapple_bolt_world_stop(world, world.find_cel(from), from, dir, range, glass);
-        nf_game::gadget::pick_grapple_point_walled(points, from, dir, range, stop)
+        nf_game::gadget::pick_grapple_point(points, from, dir, range, |a, b| {
+            let d = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+            stop.is_none_or(|s| d <= s)
+        })
     }
 
     /// (sequence index, frame) the first-person gun's script shows.
@@ -11482,7 +11518,7 @@ pub fn build(level: &Level, cels_only: bool, skeletons: &HashMap<u8, Skeleton>, 
                 pda_display: [0; 4],
                 pda_hold: 0,
                 pda_lock: None,
-                hints, hint_cels, hint_fired, icon_msg_timers, claw_gate_open: false, trigger_link_cels,
+                hints, hint_cels, hint_fired, icon_msg_timers, claw_gate_open: false, claw_latch_lag: None, trigger_link_cels,
                 view_alert: false,
                 prev_aiming: false, aim_forced_off: false, ride_trigger_prev: false,
                 view_aim_anim: None,
@@ -15320,7 +15356,7 @@ impl Sim {
                 {
                     let (head, dir) = (b.head(), b.look());
                     if let Some(point) = Self::claw_latch(&self.world, &self.drones.grapple_points, &self.weapons, r[slot].held, head, dir) {
-                        b.grapple = Some(nf_game::gadget::GrappleState { point, phase: 1, pull: 0.0 });
+                        b.grapple = Some(nf_game::gadget::GrappleState::latch(point));
                         b.change_substate(nf_game::player::SS_GRAPPLE);
                         b.vel = [0.0; 3];
                         trigger = false;
