@@ -16815,6 +16815,12 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             if self.breaks.list[i].health < 0.0 {
                 if let Some(k) = self.breaks.kill(i, pos, pos, &mut self.rng) {
                     self.break_kills.push((k.placement, k.kind, k.sound));
+                    // `Break_Kill` 0x12b970:60 deletes the object (obj+0xFE |= 1) whatever killed
+                    // it — a blast-killed SCRIPT pane leaves the draw and the world exactly as a
+                    // shot-out one does (the two bullet paths delete it the same way).
+                    if let Some(o) = k.script_obj {
+                        if let Some(slot) = self.scripts.objects.list.get_mut(o) { *slot = None; }
+                    }
                     let id = u32::from(k.sound);
                     self.audio.play3d(id, k.pos, None);
                     if let Some(t) = d.sfx {
@@ -24403,6 +24409,27 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             }) {
                 if let Some(shape) = d.world.shape(hash) {
                     self.breaks.script_pane(o, &params, shape, m);
+                }
+            }
+        }
+        // The script-created destroyables (`Script_CreateEntity` 0x1d8968's 0xE1 arm →
+        // `Destroy_Create` 0x12c318 [M 0x1d8a90-0x1d8ab0]): the same per-tick upsert as the
+        // panes above. 07000008's cable-car ride script 0x0600004C turns the dark car's doors,
+        // front and back into leaves at t1261 (death channels 0xA5-0xA8, health 10, type 3) and
+        // adds the eight GlassBreakers at t1410 (kill channels 0xA5-0xA8, type 1, blast radius
+        // 1.8) [D the level bin script]: a shot-out panel blasts and its breakers' blasts break
+        // the windows round it. The leaves join the props list, so the bullet pass, the blast
+        // sweep and `channel_kills` treat them like placed ones.
+        {
+            let live: Vec<usize> = self.scripts.objects.list.iter().enumerate().filter_map(|(i, o)| match o {
+                Some(crate::nis::Obj::Entity { kind: 0xE1, .. }) => Some(i),
+                _ => None,
+            }).collect();
+            self.props.retain_script_destroys(&live);
+            for &o in &live {
+                if let Some(Some(crate::nis::Obj::Entity { hash, params, matrix, .. })) = self.scripts.objects.list.get(o) {
+                    let sphere = d.models.get(hash).map(|m| (m.centre, m.radius));
+                    self.props.script_destroy(o, params, d.world.shape(*hash), sphere, matrix);
                 }
             }
         }

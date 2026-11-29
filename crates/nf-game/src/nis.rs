@@ -855,7 +855,10 @@ impl Script {
     fn entity_start(&mut self, i: usize, subs: &mut Vec<Option<Script>>, lib: &HashMap<u32, Arc<Nis>>, hash: u32, has_parent: bool, parent: i8, spline: bool, obj_type: u8, params: Vec<u32>, objs: &mut Objects, ch: &mut Channels, w: &dyn World, frame: u32, out: &mut Vec<Request>) {
         let s = &mut self.streams[i];
         // An object of another type is deleted; one of the same type takes the new glist.
-        if let Some(o) = s.obj { if s.obj_type != obj_type { objs.list[o] = None; s.obj = None; } }
+        // The game's reuse test compares the old object's CLASS byte (obj+0xFF) with the arm's
+        // code [M 0x1d8a68-0x1d8a80]: a Destroy is class 0x21 but its code is 0xE1, so a second
+        // 0xE1 entity on a stream never reuses — the old leaf is deleted and a fresh one created.
+        if let Some(o) = s.obj { if s.obj_type != obj_type || obj_type == 0xE1 { objs.list[o] = None; s.obj = None; } }
         if s.obj.is_none() { s.tag = s.clock as i16 as u16 + 1; }
         let fresh = s.obj.is_none();
         let e = Obj::Entity { hash, kind: obj_type, params: params.clone(), matrix: IDENT, alpha: 1.0, src: (self.nis.hashcode, i as u8) };
