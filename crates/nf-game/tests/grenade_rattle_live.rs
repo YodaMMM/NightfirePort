@@ -228,3 +228,96 @@ fn skim_probe() {
     let all: Vec<String> = starts.iter().map(|(t, id)| format!("t{t}:{id:#x}")).collect();
     eprintln!("all starts: {all:?}");
 }
+
+/// audit-weapon-sounds: the bounce, the flash bang and the smoke pop are default-arm
+/// `Sound_Play3D` calls [M Bullet_CollisionHandler 0x12ce80:412-413/:432 (0x51c / 0x15 / 0x13),
+/// Bullet_DoTrails 0x12d890:292 (0x16) and :411 (0x14); Sound_Play3D 0x1dd548 `param_8 == 0`
+/// takes the bank row's inner/outer/weight :27-52, :96-98], so each joins the node list the
+/// guards' `Sound_Alertness` 0x1ddc48 walks. The rows [D SFXOutputData]: 0x51c inner 2 outer 20
+/// weight 50; 0x13 inner 2 outer 15 weight 50; 0x14 inner 5 outer 30 weight 75; none looped.
+/// Runs the drop and returns every hearing-list entry of `ids` per tick, plus the audio starts.
+fn heard_drop(l: &Level05, drop: nf_game::grenade::Grenade, ticks: usize, ids: &[u32]) -> (Vec<(usize, nf_game::drone::Sound)>, Vec<(usize, u32)>) {
+    let d = l.data();
+    let (drones, rng) = {
+        let mut rng = Rng::new(1);
+        let mut lights = nf_game::light::LightList::default();
+        (nf_game::drone::level_drones(&d, &l.level, &mut rng, &mut lights), rng)
+    };
+    let mut sim = l.sim(drones, rng);
+    let away = bond_at([SPOT[0] + 40.0, SPOT[1], SPOT[2]]);
+    for dr in &mut sim.list { dr.present = false; }
+    sim.grenades.push(drop);
+    let (mut heard, mut starts) = (Vec::new(), Vec::new());
+    for t in 0..ticks {
+        sim.tick(&d, &away);
+        sim.audio.update(Some(&l.sfx), (SPOT, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]), &|_| true);
+        for c in sim.audio.take_commands() {
+            if let Cmd::Start { id, .. } = c { if ids.contains(&id) { starts.push((t, id)); } }
+        }
+        for s in sim.sounds.iter().filter(|s| ids.contains(&s.id)) { heard.push((t, *s)); }
+        if sim.grenades.first().map_or(true, |g| g.state >= 2) { break; }
+    }
+    (heard, starts)
+}
+
+fn floor_at_spot(l: &Level05) -> f32 {
+    let hit = l.data().world.segment_surface([SPOT[0], SPOT[1] + 5.0, SPOT[2]], [SPOT[0], SPOT[1] - 20.0, SPOT[2]], false)
+        .expect("ground under the start spot");
+    SPOT[1] + 5.0 - 25.0 * hit.0
+}
+
+#[test]
+fn frag_bounce_is_heard_by_the_guards() {
+    let Some(l) = Level05::load() else { eprintln!("skip: NF_ISO not set"); return };
+    let floor = floor_at_spot(&l);
+    let (heard, starts) = heard_drop(&l, frag_drop(SPOT[0], floor + 1.2, SPOT[2]), 400, &[0x51c]);
+    eprintln!("heard {:?}\nstarts {starts:?}", heard.iter().map(|(t, s)| (*t, s.id, s.weight)).collect::<Vec<_>>());
+    assert!(!starts.is_empty(), "the drop bounces audibly");
+    // One hearing entry per played bounce, same tick, at the bank's radii and weight.
+    let ticks: Vec<usize> = heard.iter().map(|(t, _)| *t).collect();
+    assert_eq!(ticks, starts.iter().map(|(t, _)| *t).collect::<Vec<_>>(), "every played bounce is heard");
+    for (_, s) in &heard {
+        assert_eq!((s.inner, s.outer, s.weight), (2.0, 20.0, 50.0), "0x51c's bank row [D SFXOutputData]");
+    }
+}
+
+#[test]
+fn smoke_bounce_and_pop_are_heard_by_the_guards() {
+    let Some(l) = Level05::load() else { eprintln!("skip: NF_ISO not set"); return };
+    let floor = floor_at_spot(&l);
+    // The smoke grenade 0x36 (+0x70 carries the fuse 0x200 and the smoke 0x20000 bits [L weapon
+    // record, asserted]) on a short fuse so the pop lands inside the run.
+    let rec = l.weapons.records[0x36].clone();
+    let f70 = u32::from_le_bytes(rec[0x70..0x74].try_into().unwrap());
+    assert!(f70 & 0x20200 == 0x20200, "0x36 is a fused smoke record: {f70:#x}");
+    let g = nf_game::grenade::Grenade { weapon_type: 0x36, range: 90.0, ..frag_drop(SPOT[0], floor + 1.2, SPOT[2]) };
+    let (heard, starts) = heard_drop(&l, g, 200, &[0x13, 0x14]);
+    eprintln!("heard {:?}\nstarts {starts:?}", heard.iter().map(|(t, s)| (*t, s.id, s.weight)).collect::<Vec<_>>());
+    assert!(starts.iter().any(|(_, id)| *id == 0x13) && starts.iter().any(|(_, id)| *id == 0x14), "bounce and pop both play");
+    let b: Vec<_> = heard.iter().filter(|(_, s)| s.id == 0x13).collect();
+    let p: Vec<_> = heard.iter().filter(|(_, s)| s.id == 0x14).collect();
+    assert_eq!(b.len(), 1, "the first bounce only, heard once");
+    assert_eq!((b[0].1.inner, b[0].1.outer, b[0].1.weight), (2.0, 15.0, 50.0));
+    assert_eq!(p.len(), 1, "the pop, heard once");
+    assert_eq!((p[0].1.inner, p[0].1.outer, p[0].1.weight), (5.0, 30.0, 75.0));
+}
+
+/// The flash grenade 0x35's first bounce (0x15: inner 2 outer 15 weight 50) and its bang (0x16:
+/// inner 15 outer 45 weight 100) [D SFXOutputData] both reach the hearing list.
+#[test]
+fn flash_bounce_and_bang_are_heard_by_the_guards() {
+    let Some(l) = Level05::load() else { eprintln!("skip: NF_ISO not set"); return };
+    let floor = floor_at_spot(&l);
+    let rec = l.weapons.records[0x35].clone();
+    let f70 = u32::from_le_bytes(rec[0x70..0x74].try_into().unwrap());
+    assert!(f70 & 0x2200 == 0x2200, "0x35 is a fused flash record: {f70:#x}");
+    let g = nf_game::grenade::Grenade { weapon_type: 0x35, range: 90.0, ..frag_drop(SPOT[0], floor + 1.2, SPOT[2]) };
+    let (heard, starts) = heard_drop(&l, g, 200, &[0x15, 0x16]);
+    eprintln!("heard {:?}\nstarts {starts:?}", heard.iter().map(|(t, s)| (*t, s.id, s.weight)).collect::<Vec<_>>());
+    let b: Vec<_> = heard.iter().filter(|(_, s)| s.id == 0x15).collect();
+    let p: Vec<_> = heard.iter().filter(|(_, s)| s.id == 0x16).collect();
+    assert_eq!(b.len(), 1, "the first bounce only, heard once");
+    assert_eq!((b[0].1.inner, b[0].1.outer, b[0].1.weight), (2.0, 15.0, 50.0));
+    assert_eq!(p.len(), 1, "the bang, heard once");
+    assert_eq!((p[0].1.inner, p[0].1.outer, p[0].1.weight), (15.0, 45.0, 100.0));
+}

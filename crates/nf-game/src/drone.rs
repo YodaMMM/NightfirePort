@@ -25285,7 +25285,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                             g.state = 2; // the object is destroyed by the blast
                             break;
                         }
-                        if let Some(t) = d.sfx {
+                        if d.sfx.is_some() {
                             // The bounce sound's gate [M Bullet_CollisionHandler 0x12ce80 — the block at
                             // LAB_0012d4bc]: the flash (`+0x70 & 0x2000`) plays 0x15 and the smoke
                             // (`& 0x20000`) plays 0x13 on the FIRST bounce only (counter == 0); every
@@ -25303,7 +25303,12 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                                 else if flags70b & 0x20000 != 0 { (n == 0).then_some(0x13) }
                                 else if n & 1 == 0 && n < 0xf { Some(0x51c) }
                                 else { None };
-                            if let Some(sid) = id { let h = t.get(sid); self.audio.play3d(h.id, p, None); }
+                            // audit-weapon-sounds: the bounce is a default-arm `Sound_Play3D` (param_8 = 0
+                            // takes the bank row's radii and weight [M Sound_Play3D 0x1dd548:27-52, :96-98]),
+                            // so it enters the node list `Sound_Alertness` 0x1ddc48 walks: 0x51c, 0x15 and
+                            // 0x13 carry weight 50, outer 20/15/15, not looped [D SFXOutputData]. The guards
+                            // hear a grenade land; the port played it on the audio pool only.
+                            if let Some(sid) = id { Self::play_impact_on(&mut self.audio, &mut self.sounds, d, sid, p); }
                         }
                         // `DroneFunc_HandleExplosives` (0x1435f0): the kind-2 explosive entries — a guard with the
                         // fear props within the entry's radius that sees the object sends itself msg 0x21
@@ -25358,7 +25363,9 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                             self.health.flashbang = 600.0 * f;
                             self.health.flash_total = 600.0 * f;
                             self.health.flash_alpha = f;
-                            if let Some(t) = d.sfx { let h = t.get(0x16); self.audio.play3d(h.id, pos, None); }
+                            // audit-weapon-sounds: heard too — 0x16 weight 100, outer 45 [D SFXOutputData;
+                            // the default-arm `Sound_Play3D` at 0x12d890:292 feeds `Sound_Alertness`].
+                            Self::play_impact_on(&mut self.audio, &mut self.sounds, d, 0x16, pos);
                             self.lights.create(10.0, 5.0, pos, [0xff, 0xff, 0xff], 0, 10, 1, 0, &mut self.rng);
                             // The flashbang's own gas puff [M Bullet_DoTrails 0x12d890 decompile :288-290,
                             // disasm 0x12dd60-0x12ddb8]: Gas_Init(0.5, 1.68, cel, blast pos, quat obj+0x50,
@@ -25406,7 +25413,9 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                                 g.smoke_popped = true;
                                 g.state = 1;
                                 g.range += rearm;
-                                if let Some(t) = d.sfx { let h = t.get(0x14); self.audio.play3d(h.id, pos, None); }
+                                // audit-weapon-sounds: heard too — 0x14 weight 75, outer 30 [D SFXOutputData;
+                                // the default-arm `Sound_Play3D` at 0x12d890:411 feeds `Sound_Alertness`].
+                                Self::play_impact_on(&mut self.audio, &mut self.sounds, d, 0x14, pos);
                                 // `Occlude_Create(pos, rearm, 1)` [M 0x12e114-0x12e1b4]: the cloud visual —
                                 // mesh 0x2000273, the re-arm tick countdown (Occlude_Update 0x17eba0).
                                 // fix-grenade-throw: the port played the pop but spawned no cloud.
