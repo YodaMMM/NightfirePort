@@ -317,3 +317,93 @@ fn a_corrupt_load_surfaces_the_load_failed_page() {
     assert_eq!(fe.page, Page::Difficulty, "the load's continuation ran [M load_codename]");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Play without saving puts the default codename in play even after a saved codename was
+/// loaded: the pick maps template 1 [M C_SBNFCN 0x20b390:19-23 — DAT_002e1ae0 = 1,
+/// Menu_MapDefaultCodename(0,1,0xff)], so the unlocks drop to the template's rows 0-1
+/// [M 0x2023a0 status 0 → 3; D def_codename 0x2e1b18 +4 = 0], the results never ask to save
+/// [M P_NFRESULTS 0x208e78:24-36's `1 < DAT_002e1ae0`], and the improvement goes back into the
+/// template instead [M :33-36 → Menu_UpdateDefaultCodename 0x1f8218], which the next Play
+/// without saving resumes. The port kept the loaded codename in play: its unlocks, and a save
+/// prompt that wrote the default session over it.
+#[test]
+fn play_without_saving_after_a_saved_codename_never_saves() {
+    let dir = card_dir("pws");
+    let mut fe = FrontEnd::new();
+    fe.set_profile_dir(dir.clone());
+    create_via_flow(&mut fe, "JAMES");
+    assert_eq!(fe.card.ops_done, 1, "sister: the create wrote once");
+    // The codename's session holds rows 0-5.
+    for (i, u) in fe.unlocked.iter_mut().enumerate() { *u = i < 6; }
+    assert!(fe.saved_codename_in_play(), "sister: JAMES is in play");
+
+    // Main → Night Fire → row 1 "Play without saving" → the box → Yes.
+    fe.page = Page::Codename;
+    fe.cursor = 1;
+    assert!(fe.action(Action::Confirm), "the pick opens the confirm box");
+    assert!(fe.confirming_default_profile);
+    assert!(fe.action(Action::Confirm), "Yes continues");
+    assert!(!fe.saved_codename_in_play(), "the default codename is in play [M 0x20b390:21-23]");
+    assert_eq!(fe.packed_unlocks(), 0x3, "the template's rows 0-1 [M 0x2023a0; D 0x2e1b18]");
+
+    // Finish The Exchange (row 1) with an improving score.
+    let mut progress = nf_game::progress::Progress::default();
+    progress.stats[0].dispatched = 2;
+    progress.stats[0].shots_fired = 10;
+    progress.stats[0].shots_hit_enemy = 6;
+    progress.set_nightfire_status(fe.packed_unlocks());
+    fe.mission_ended(Outcome::Complete, Stats::default());
+    fe.requested_level = None;
+    fe.reopen_queued_page();
+    assert!(fe.results_enter(&mut progress, 0x0700_0005, 6, 2, None));
+    assert!(fe.results_improved, "sister: the first completion improves");
+    assert!(fe.action(Action::Confirm));
+    assert!(!fe.results_box, "no save prompt for a default codename [M 0x208e78:24-27]");
+    assert_eq!(fe.card.ops_done, 1, "nothing was written over JAMES");
+    let james = nf_game::profile::Profile::load_file(&nf_game::profile::Profile::path_in(&dir, "JAMES")).unwrap();
+    assert_eq!(james.progress.nightfire_status(), 0x3, "JAMES's file is untouched");
+    let won = fe.packed_unlocks();
+    assert_ne!(won & (1 << 2), 0, "sister: the award unlocked row 2");
+
+    // A saved codename again, then Play without saving: the template resumes the session's award.
+    for (i, u) in fe.unlocked.iter_mut().enumerate() { *u = i < 6; }
+    fe.page = Page::Codename;
+    fe.cursor = 1;
+    fe.confirming_default_profile = false;
+    assert!(fe.action(Action::Confirm));
+    assert_eq!(fe.packed_unlocks(), won, "the template kept the default session [M 0x1f8218 → 0x1f7fa8]");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A new codename starts on the template's unlocks, not the session's: New Codename maps
+/// template 0 before the name page [M C_SBNFCN 0x20b390:46 / C_SBCNSELECT 0x212f58:33-35 —
+/// Menu_MapDefaultCodename(0,0,0xff); status 0 → rows 0-1, 0x2023a0]. The port kept the
+/// previous codename's flags and the new codename's first save wrote them.
+#[test]
+fn a_new_codename_starts_on_the_first_two_missions() {
+    let dir = card_dir("newcn");
+    let mut fe = FrontEnd::new();
+    fe.set_profile_dir(dir.clone());
+    create_via_flow(&mut fe, "FIRST");
+    for (i, u) in fe.unlocked.iter_mut().enumerate() { *u = i < 6; }
+    create_via_flow(&mut fe, "SECOND");
+    assert_eq!(fe.card.ops_done, 2, "sister: both creates wrote");
+    assert_eq!(fe.active_profile.as_deref(), Some("SECOND"));
+    assert_eq!(fe.packed_unlocks(), 0x3, "the new codename's rows 0-1 [M 0x1f7fa8 → 0x2023a0]");
+    // Its first improving results save writes the template's rows plus the award only.
+    let mut progress = nf_game::progress::Progress::default();
+    progress.stats[0].dispatched = 2;
+    progress.set_nightfire_status(fe.packed_unlocks());
+    fe.mission_ended(Outcome::Complete, Stats::default());
+    fe.sync_profile_progress(&progress);
+    fe.requested_level = None;
+    fe.reopen_queued_page();
+    assert!(fe.results_enter(&mut progress, 0x0700_0005, 6, 2, None));
+    assert!(fe.action(Action::Confirm), "the prompt opens");
+    assert!(fe.action(Action::Confirm), "Yes");
+    assert!(fe.card_answer(nf_view::menu::BTN_YES), "the overwrite Yes");
+    fe.tick();
+    let back = nf_game::profile::Profile::load_file(&nf_game::profile::Profile::path_in(&dir, "SECOND")).unwrap();
+    assert_eq!(back.progress.nightfire_status() & !(1 << 2), 0x3, "only rows 0-1 and the award");
+    let _ = std::fs::remove_dir_all(&dir);
+}

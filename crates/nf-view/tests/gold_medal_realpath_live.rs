@@ -64,7 +64,7 @@ fn act(fe: &mut FrontEnd, a: Action) -> bool {
 /// Returns (level, difficulty, bonus word riding the load).
 fn walk_to_mission(dir: &std::path::Path, card_row: usize, level: u32) -> (u32, u32, u64) {
     let mut fe = FrontEnd::new();
-    nf_view::menu::ProfileSession { dir: Some(dir.to_path_buf()), name: None, profile: None, session_progress: None }
+    nf_view::menu::ProfileSession { dir: Some(dir.to_path_buf()), name: None, profile: None, session_progress: None, unlocked: None, ..Default::default() }
         .apply_to(&mut fe);
     assert_eq!(fe.page, Page::Start);
     assert!(act(&mut fe, Action::Confirm), "the title's Enter");
