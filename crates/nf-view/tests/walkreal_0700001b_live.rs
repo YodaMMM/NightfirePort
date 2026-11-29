@@ -217,6 +217,36 @@ const DODGE_RESERVE: u32 = 700;
 /// Radii 4 and 9 measured red, 6 green [L this branch's Operative runs].
 const SHELTER_RAD: f32 = 6.0;
 
+/// s/rh-1b-1128 (00 Agent only): the ticks the float may sit AT its station with the level
+/// round's predicted line still outside the tap gate before the station is banned and re-planned.
+/// Measured: the k8 float settled at (50.3,-7.8,-3.6), 0.3 u above its station height (the
+/// near-floor creep holds it), the predicted miss sat at 0.35 against the 0.17 gate for 400+
+/// ticks (6945..7350) and no tap fired; the old stall test only counts a dead SNAP line, not a
+/// line the level view cannot lower onto [L this branch's runs].
+const AIM_DEAD_TICKS: u32 = 90;
+
+/// s/rh-1b-1128 (00 Agent only): see the burst gate in `shoot_consoles`.
+const BURST_RESERVE: u32 = 300;
+
+/// s/rh-1b-1128 (00 Agent only): the tap gate on the predicted miss, as a share of the held
+/// sphere's radius. The sphere is only the broad phase (the round must meet the screen's
+/// triangles [M Collide_Intersect 0x1ebaa8]): on the k4 chain the rounds fired at predicted
+/// misses 0.15 crossed the sphere 0.25-0.27 off its centre and met nothing (no bullet_hits on
+/// the UI player), while the round fired at 0.03 answered the hold. Each miss costs 12 of the
+/// laser's pool and the recharge only restarts ~100 ticks after the last tap, so two misses dried
+/// the clip at 10 from 4650 and k4's read passed at ~4718 [L this branch's per-round dump].
+/// On the final tree at 3550/30: 0.4 green, 0.5 (the d1/d2 gate) red [L this branch's runs].
+const HARD_MISS_GATE: f32 = 0.4;
+
+/// s/rh-1b-1128 (00 Agent only): the kite treats any point within this of a charging space
+/// laser's lock as taken. Measured: the kite stood still at (12.2,-4.0,1.7) from ~10800 while
+/// two lasers locked that exact point (the lock copies the player position [M SpaceLaser_Update
+/// 0x1aa3f8:105-112]); the walker's sidestep pushes away from the lock, and with Bond ON the
+/// lock the away row is zero, so it fed a zero input and held him there. Both shots landed at
+/// 11329 (kind 107, -20.0 twice) and Drake's fight began at 4.6 health [L NF_DMG_TRACE].
+/// The kite re-picks the tick a lock lands near its spot and flies off with the sidestep off.
+const KITE_LOCK_RAD: f32 = 10.0;
+
 /// real-health-00agent-1b-7: the 00 Agent (hard) order with the +5999 pair REVERSED — k8
 /// before k6. k6 and k8 share the read 7774 (missile_start 5375 + P0_LEN − 1) and BOTH
 /// missiles read on time (m6 launched on the +14-late k6 latch [L /tmp/lever3.log], m8
@@ -577,6 +607,7 @@ fn shoot_consoles(w: &mut Walker, alive: &impl Fn(&nf_view::scene::Sim) -> bool,
     let mut last_goal = [0.0f32; 3];
     let mut last_goal_dist = f32::MAX;
     let mut dead_ticks = 0u32;
+    let mut aim_dead = 0u32;
     let mut last_esc_pos = [0.0f32; 3];
     let mut dumped: Vec<u32> = Vec::new();
     // aim-route-4: the disc countdown (seed·60 gated ticks) spreads the console phase — the
@@ -1024,7 +1055,18 @@ fn shoot_consoles(w: &mut Walker, alive: &impl Fn(&nf_view::scene::Sim) -> bool,
             // lever7 shape died 8777 with only m8 launched). The 12 u arm stays.
             let melee = live_astronauts(w.scene.sim.as_ref().unwrap()).iter()
                 .any(|&i| dist3(w.scene.sim.as_ref().unwrap().drones.list[i].pos, w.scene.sim.as_ref().unwrap().bond.pos) < 12.0);
-            if (lined >= 2 && slack_ok || melee) && cooled && chain_clear && !w.tops_up() {
+            let tail_pending = {
+                let sim = w.scene.sim.as_ref().unwrap();
+                order.iter().find(|&&c| !sim.drones.channels.on(c)).map_or(false, |&c| matches!(c, 1 | 2 | 7))
+            };
+            // s/rh-1b-1128: a tail console (1/2/7) pending skips this mid-phase defense (the
+            // tail has its own wave_close fight and dead-window kite) unless one astronaut is
+            // inside 3.5 u. Measured: with k7 pending the block ran four fights 9627..11091
+            // (~1100 ticks, 4 kills of 10), k7's first hold answered only at 11924 and its
+            // latch (12008) came after m1/m2/m7 took the launch branch [L this branch's runs].
+            let tail_skip = tail_pending && !live_astronauts(w.scene.sim.as_ref().unwrap()).iter()
+                .any(|&i| dist3(w.scene.sim.as_ref().unwrap().drones.list[i].pos, w.scene.sim.as_ref().unwrap().bond.pos) < 3.5);
+            if (lined >= 2 && slack_ok || melee) && cooled && chain_clear && !w.tops_up() && !tail_skip {
                 last_defense = w.scene.sim.as_ref().unwrap().drones.frame;
                 let f0 = w.scene.sim.as_ref().unwrap().drones.frame;
                 let here = w.scene.sim.as_ref().unwrap().bond.pos;
@@ -1307,9 +1349,13 @@ fn shoot_consoles(w: &mut Walker, alive: &impl Fn(&nf_view::scene::Sim) -> bool,
                 }
                 let snap_ok_here = snap_shot_ok(sim, sim.bond.head(), c, c0, r);
                 if dist3(sim.bond.pos, goal) < 1.0 && !snap_ok_here { dead_ticks += 1 } else { dead_ticks = 0 }
-                let stalled = (tt.saturating_sub(moved_at) > 150 && gd >= 1.0) || dead_ticks > 150;
+                let stalled = (tt.saturating_sub(moved_at) > 150 && gd >= 1.0) || dead_ticks > 150
+                    || (hard && aim_dead > AIM_DEAD_TICKS);
                 if stalled {
-                    banned.push(goal); moved_at = tt; dead_ticks = 0;
+                    if hard && aim_dead > AIM_DEAD_TICKS {
+                        eprintln!("[1b] k{k} f{} parked off the aim line (the eye cannot reach the screen's height) — replan", sim.drones.frame);
+                    }
+                    banned.push(goal); moved_at = tt; dead_ticks = 0; aim_dead = 0;
                     if !pocket_probe_done { pocket_probe(sim, goal, k, tt, &mut pocket_probe_done); }
                 }
                 if !default_ok || stalled || (plan.0 == k && plan.1.is_some()) {
@@ -1323,6 +1369,9 @@ fn shoot_consoles(w: &mut Walker, alive: &impl Fn(&nf_view::scene::Sim) -> bool,
                 // earlier bursts restarted the recharge churn inside each hold chain); the
                 // latches with 36 are in the branch history (run 1) vs 48 below.
                 if clip >= 48 { in_burst = true; }
+                // s/rh-1b-1128 (00 Agent): inside the last BURST_RESERVE ticks of the console's read
+                // any loaded tap may go (the 48 restart gate waits ~150 ticks of recharge).
+                if hard && clip >= 12 && read_deadline_in(sim, k).map_or(false, |n| n < BURST_RESERVE) { in_burst = true; }
                 if clip < 12 { in_burst = false; }
                 let (o, f) = cal.ray(sim);
                 // The round's miss distance from the sphere centre.
@@ -1341,7 +1390,13 @@ fn shoot_consoles(w: &mut Walker, alive: &impl Fn(&nf_view::scene::Sim) -> bool,
                 let latched_k = sim.drones.channels.on(k);
                 fire = (!hard || !latched_k)
                     && sphere_shot_ok(sim, o, c0, r) && along > 0.0 && dist3(sim.bond.head(), c) < 40.0 && in_burst
-                    && miss < r * 0.5 && view_level(sim) && tt.saturating_sub(last_shot) >= 12 && tt % 6 == 0;
+                    && miss < r * if hard { HARD_MISS_GATE } else { 0.5 } && view_level(sim) && tt.saturating_sub(last_shot) >= 12 && tt % 6 == 0
+                    // s/rh-1b-1128 (00 Agent): the tap also needs the aim snap's line from the
+                    // CURRENT eye (the stance pick checks it only at planning time) — a lined
+                    // astronaut that crosses after the pick takes the round [M
+                    // Player_WeaponInitBullet 0x1a4bf0:154-164].
+                    && (!hard || snap_shot_ok(sim, sim.bond.head(), c, c0, r));
+                if dist3(sim.bond.pos, goal) < 1.0 && view_level(sim) && miss >= r * 0.5 && !latched_k { aim_dead += 1 } else { aim_dead = 0 }
             }
             // The crossing rides the gap between the two panel rows (z ±1.1 [D the panels' glist
             // at z ±4.62]): the panels are solid and whole, so a float that drifts under a row
@@ -1833,7 +1888,10 @@ fn kite_wait(w: &mut Walker, done: impl Fn(&nf_view::scene::Sim) -> bool + Copy,
             last_defense = w.scene.sim.as_ref().unwrap().drones.frame + 300;
             continue;
         }
-        if t % 30 == 0 {
+        let locks: Vec<[f32; 3]> = s.drones.space_lasers.iter()
+            .filter(|l| l.state == 1 && !l.deleted).map(|l| l.target).collect();
+        let lock_near = locks.iter().any(|&lt| dist3(lt, spot) < KITE_LOCK_RAD);
+        if t % 30 == 0 || lock_near {
             let p = s.bond.pos;
             let mut repulse = 0.0f32;
             for &ai in live_astronauts(s).iter() {
@@ -1844,6 +1902,7 @@ fn kite_wait(w: &mut Walker, done: impl Fn(&nf_view::scene::Sim) -> bool + Copy,
                 let (sn, cl) = exposure(s, [c[0], c[1] + eye_off, c[2]]);
                 sn as f32 + 4.0 * cl as f32 + 0.05 * repulse
                     + if !hurt_free(s, c) { 1000.0 } else { 0.0 }
+                    + if locks.iter().any(|&lt| dist3(lt, c) < KITE_LOCK_RAD) { 500.0 } else { 0.0 }
             };
             if let Some((c, _)) = best_float_point(s, p, 15.0,
                 &(0..=6).map(|kk| p[1] - 6.0 + kk as f32 * 1.5).collect::<Vec<f32>>(),
@@ -1883,12 +1942,15 @@ fn kite_wait(w: &mut Walker, done: impl Fn(&nf_view::scene::Sim) -> bool + Copy,
             level_turn(s, &mut inp, kill_cal.eye_target(s, a), 0.08);
             fire = ray_on(s, ai) && view_level(s) && s.gun.clip >= 12;
         }
+        let dodge_was = w.laser_dodge;
+        if lock_near { w.laser_dodge = false; }
         if fire {
             let nb = s.drones.player_bullets.len();
             w.tick_fire(inp);
             kill_cal.learn(w.scene.sim.as_ref().unwrap(), nb);
             last_kill_tap = t;
         } else { w.tick(inp, false); }
+        w.laser_dodge = dodge_was;
         t += 1;
     }
     {
@@ -1952,7 +2014,9 @@ fn play_the_mission_opts(w: &mut Walker, alive: impl Fn(&nf_view::scene::Sim) ->
     // start died in the Drake phase (t13331); the 200-tick hold reaches Drake's defeat. A
     // shared-stream roll, not a tactic law: re-measure when the walk re-rolls. HARD-GATED: the
     // Operative/Agent sisters' timelines stay byte-exact.
-    if hard { w.wait(200); }
+    // s/rh-1b-1128: the hold is the kite now (a still Bond is the space lasers' lock point; see
+    // KITE_LOCK_RAD — the idle hold took the -40.0 there).
+    if hard { kite_wait(w, |s| !alive(s), 200); }
     // 3. The disarm branch, the fly-by chain, Drake — the later waves waited out in cover.
     // The Agent tactics (waves_first): Drake is fought FROM the shelter the wave-wait just
     // proved — the deck cover the floaters' LOS already respects — not from the open hub (the
@@ -2700,7 +2764,11 @@ fn walk_arrival_to_drakes_defeat_on_real_health() {
 /// GREEN 2026-11-13: the waits shift cover (a no-owner 0x6b explosive bolt landed on the held
 /// missile-wait spot) and the Drake fight's cover ring reaches 8 and 11 u (every point within 5 u
 /// of the hold was blind to Drake); the walk defeats Drake on real health at Agent.
-#[ignore = "s/hard-walks-b (master b60b1ff79): the old miss was the laser sidestep, not the order: a lock on the x32 station at 4400 flew Bond 12 u down and back and k4 latched 143 past its read. With the sidestep yielding inside DODGE_RESERVE and the idle-gap shelter, k5/k4/k3/k6 latch 470/457/475/1039 inside their reads and k8 on time, then Bond dies at 8862 in the k1 wave fight (7356..8862, the wave 12 strong at y 7-11, 41 hits for 100.0) before k1's UI holds open. Measured and dropped: a shelter instead of that fight (radii 4/6/9 die 9107-9421 as the wave grows to 14-16) and the kite missile-wait (all 8 latched, reaches Drake at 1.2 health, dies 13600). Next lever: surviving the tail window (~7400..9350), not the console order"]
+/// GREEN (s/rh-1b-1128, master 13531b226): the shared-stream drift since the 13600/60 lever moved
+/// the death to 8446 in the k1 wave fight (7093..8446, 12 astronauts; k5/k4/k3/k6 latched, k8
+/// latched only at the death). Lever 4450/30 [L the 33-value sweep 3100..7900 step 150 on this tree: only
+/// 4450/30 completes, 7.9 health, 37 hits for 92.1; 4420/30, 4480/30, 4450/20 and 4450/45 die
+/// or miss a read]. The 13600/60 Drake stop is no longer needed (4450/30 alone completes).
 fn walk_arrival_to_drakes_defeat_on_real_health_agent() {
     // s/walks-1121-15-1b: un-ignored. The float now sidesteps a charging space laser's locked
     // target at Agent too (the 00 Agent walk's laser_dodge): the console run's world blasts
@@ -2708,7 +2776,8 @@ fn walk_arrival_to_drakes_defeat_on_real_health_agent() {
     // 2026-11-21 ledgers]. A 60-tick stop at tick 13600 re-rolls Drake's fight [L the sweep:
     // 13000/30, 13600/45, 13600/60 complete; ten other stops 12650-13400 and 12950/30,
     // 13000/45, 13050/30, 13550/60, 13600/90, 13650/60 die].
-    walker::with_pause(13600, 60, || walk_arrival_to_drakes_defeat_on_real_health_at(2));
+    // s/rh-1b-1128: lever 4450/30 (see the doc above); the old 13600/60 stop is dropped.
+    walker::with_pause(4450, 30, || walk_arrival_to_drakes_defeat_on_real_health_at(2));
 }
 
 /// The 00 Agent sister (real-health-00agent-16-1b-41-4a): the same walked station on real
@@ -2717,9 +2786,16 @@ fn walk_arrival_to_drakes_defeat_on_real_health_agent() {
 /// astronauts' hit chance by Accuracy Hard [M DroneWeap_DoBulletAccuracy 0x179740:74-88].
 /// Real input only; no health/ammo/channel writes.
 #[test]
-#[ignore = "s/hard-walks-b (master b60b1ff79): base run k3 latched 365 past its read (the mid-phase defenses 4974..5274 and 6126..6426 killed 0). With the sidestep yielding inside DODGE_RESERVE k5/k4/k3 latch 470/435/160 inside, but the defenses then run through the shared k8/k6 read (7861): MissileDeploy [1,1,2,2,2,3,1,3], stuck at 8864 with 37.5 health. Next lever: no zero-kill defense fight once k8/k6 holds are live (the defenses killed nothing in every measured run)"]
+/// GREEN (s/rh-1b-1128, master 13531b226): the measured base run missed k4's read (two of five
+/// rounds crossed the screen's sphere and met nothing, the clip dried at 10 and m4 launched at
+/// ~4718, deploy [0,0,1,3,2,1,0,1]). With HARD_MISS_GATE, AIM_DEAD_TICKS, BURST_RESERVE, the
+/// current-eye snap check, the tail-pending defense skip and the kite's lock dodge the walk
+/// latches all eight and defeats Drake at 42.1 health (18 hits for 57.9) with the lever 3550/30
+/// [L the sweep on this tree: 3550/30 completes; the miss gate at 0.5, the defense skip off or
+/// the lock dodge off is each red at 3550/30; no stop and 5650/30 red; dropping the burst
+/// exception plus the snap check together is red; each of those two alone is not measured].
 fn walk_arrival_to_drakes_defeat_on_real_health_00agent() {
-    walk_arrival_to_drakes_defeat_on_real_health_at(3);
+    walker::with_pause(3550, 30, || walk_arrival_to_drakes_defeat_on_real_health_at(3));
 }
 
 /// The astronauts' stats and gun, from the disc and the decompile. They are type 1 (`+0xC7`,
