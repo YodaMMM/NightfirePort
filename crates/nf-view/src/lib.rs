@@ -8726,10 +8726,21 @@ pub fn mission_end_stats(p: &nf_game::progress::Progress) -> menu::Stats {
     menu::Stats {
         shots_fired: s.shots_fired,
         shots_hit: s.shots_hit_enemy,
+        // The row-5 value: `hit × count / fired` in INTEGER arithmetic (count = 100 on every
+        // ScoringTable row), so the pause SCORE tab's "%d" truncates [M 0x1984b0:74-78 the signed
+        // div; C_GCPAUSE_Handler 0x204408 sprintf of row+0x6c]. The old float round showed 67 for
+        // 2 of 3 where the game shows 66.
         accuracy_pct: if s.shots_fired > 0 {
-            (s.shots_hit_enemy as f32 / s.shots_fired as f32 * 100.0).round() as u32
+            (100u64 * s.shots_hit_enemy as u64 / s.shots_fired as u64) as u32
         } else { 100 },
-        time_s: s.elapsed / 100, // +0x30 counts 1/100 s [M 0x1995a0:10-13]
+        // The row-6 value `fptoui(+0x1C)` — the pause SCORE tab's Health Remaining CURRENT column
+        // [M 0x1984b0 row 6; C_GCPAUSE_Handler 0x204408: row+0x80 → cell 0x80001, the literal
+        // 100 → cell 0x80002 (the Target column)].
+        health: s.health.max(0.0) as u32,
+        // +0x30 counts 1/100 s [M 0x1995a0:10-13]; the tab prints it through
+        // `Timer_Seconds2String`, which rounds to the nearest second: `fptoui(t * 0.01 + 0.5)`
+        // [M 0x1deaa8]. The old `/ 100` truncated 79.5 s to 01:19 where the game shows 01:20.
+        time_s: (s.elapsed as f32 * 0.01 + 0.5) as u32,
         bond_moves: s.bond_moments,
         dispatched: s.dispatched,
         subdued: s.disabled,
@@ -10181,6 +10192,16 @@ mod bonus_pause_stats {
         let s = crate::pause_stats(scene.sim.as_ref().unwrap());
         assert_eq!(s.time_s, 79, "+0x30 in 1/100 s → the Time row");
         assert_eq!(s.accuracy_pct, 75, "the Accuracy Rating row");
+        // The game's integer row value truncates: 2 of 3 → 66, not 67 [M 0x1984b0:74-78].
+        scene.sim.as_mut().unwrap().drones.progress.stats[0].shots_fired = 3;
+        scene.sim.as_mut().unwrap().drones.progress.stats[0].shots_hit_enemy = 2;
+        scene.sim.as_mut().unwrap().drones.progress.stats[0].health = 63.75;
+        let s = crate::pause_stats(scene.sim.as_ref().unwrap());
+        assert_eq!(s.accuracy_pct, 66, "hit x 100 / fired, integer division");
+        assert_eq!(s.health, 63, "Health Remaining's current column = fptoui(+0x1C) [M 0x204408]");
+        scene.sim.as_mut().unwrap().drones.progress.stats[0].elapsed = 7950;
+        let s = crate::pause_stats(scene.sim.as_ref().unwrap());
+        assert_eq!(s.time_s, 80, "Timer_Seconds2String rounds 79.5 s up [M 0x1deaa8]");
     }
 }
 

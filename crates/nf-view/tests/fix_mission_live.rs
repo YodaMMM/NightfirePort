@@ -100,7 +100,11 @@ fn mission_fails_when_the_alarm_raises() {
     tick_idle(sim, 2);
     let mission: Vec<&str> = sim.hud.mission_msgs.iter().map(|m| m.text.as_str()).collect();
     assert!(mission.contains(&"Mission Fail"), "the type-3 banner is queued; got {mission:?}");
-    // The banner runs 300 ticks, then the restart (the port's 0x40000042 menu stand-in).
+    // The banner's own life is VIDEO_FRAME_RATE·4 = 240 [M 0x182c60 disasm 0x182dac-0x182dc8];
+    // the 300 is the mission TimeOut before the menu [M 0x182dd4-0x182de8].
+    let banner = sim.hud.mission_msgs.iter().find(|m| m.text == "Mission Fail").unwrap();
+    assert_eq!(banner.life, 240.0, "the Mission Fail message lives 240 ticks, not the 300 TimeOut");
+    // The mission waits 300 ticks, then the restart (the port's 0x40000042 menu stand-in).
     let mut restarted = false;
     for _ in 0..420 {
         tick_idle(sim, 1);
