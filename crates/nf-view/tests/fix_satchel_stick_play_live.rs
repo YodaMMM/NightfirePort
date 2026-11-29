@@ -230,7 +230,18 @@ fn second_satchel_at_the_same_wall_sticks() {
         if scene.sim.as_ref().unwrap().drones.grenades.iter().any(|g| g.weapon_type == 0x3b && g.stuck) { first_stuck = true; break; }
     }
     assert!(first_stuck, "the first satchel stuck (spawn press+{s1})");
-    // Refire: the fire script ended; a fresh trigger tick starts the next throw.
+    // Refire: after a placement the next charge comes up through the draw (case 0xc's end →
+    // view state 3/4 [M 0x1a2e38 case 0xc :521-551 → case 3]), and a press during the draw is
+    // refused (states 3/4 are outside {0, 9, 0xB} [M 0x1a5460:631-648]). A player throws again
+    // once the charge is up: wait for the idle script, then one fresh trigger tick.
+    {
+        let sim = scene.sim.as_mut().unwrap();
+        for _ in 0..300 {
+            if !sim.gun.fire_state && sim.gun.switch_state == 0 && sim.gun.clip > 0 && sim.view_script == sim.weapons.idle_script(0x3b) { break; }
+            sim.step_bond(Input::default(), false, false, false);
+        }
+        assert!(sim.view_script == sim.weapons.idle_script(0x3b) && sim.gun.clip > 0, "the next satchel came up");
+    }
     let s2 = throw_once(&mut scene, false, None);
     let mut second_stuck = false;
     for _ in 0..200 {
