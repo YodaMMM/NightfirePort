@@ -181,6 +181,16 @@ pub struct GunImp {
 }
 
 impl GunImp {
+    /// The heat and cooldown drains at the top of `GunImp_Update` 0x1320d8:100-112: each drains
+    /// 1.0 (FRAME_RATE_MUL) a tick while positive, clamped at 0; the heat's floor clears the hot
+    /// byte. They sit AHEAD of the `obj+0xf4` mounted gate (:113-118), and every dynamic object's
+    /// class update runs each tick (`control_movement_object_handler` 0x1336f8:62-63 through
+    /// `control_funcs[0x47]` = 0x1320d8 [D ACTION.ELF @0x26fbe4]), so an idle mount cools too.
+    pub fn drain(&mut self) {
+        if self.heat > 0.0 { self.heat -= 1.0; } else { self.heat = 0.0; self.hot = false; }
+        self.cooldown = if self.cooldown > 0.0 { self.cooldown - 1.0 } else { 0.0 };
+    }
+
     /// The drawn barrel matrix's +Z [M GunImp_Update 0x1320d8:325 — `Mat_GetDir(dir, cel+0x90)`,
     /// and Mat_GetDir 0x1e3398 reads the matrix's third row (+0x20..+0x28) un-negated — the
     /// disassembly]. The cel is the matrix the aim drives and the draw poses

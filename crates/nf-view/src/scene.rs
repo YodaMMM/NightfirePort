@@ -2583,6 +2583,9 @@ impl Sim {
         // body collide with the last tick's doors and the remotes with this tick's: a body in a
         // moving door split the machines. The callers' later `step_net_remotes` is a no-op.
         self.net_remotes_done = false;
+        // `GunImp_Update`'s drains run for every mount each tick, ridden or not [M 0x1320d8:100-118]:
+        // the idle ones here, ahead of both mounted ticks (the online gun pass and the local one).
+        self.drones.gunimp_idle_drain();
         let net_row = self.net_row.take().filter(|_| self.net_rng.is_some() || self.net_rng_shared.is_some());
         if let Some(row) = net_row.as_ref() {
             let inputs = std::array::from_fn(|i| crate::mpnet::to_player_input(&row[i]));

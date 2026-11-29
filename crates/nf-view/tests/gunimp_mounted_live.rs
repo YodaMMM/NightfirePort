@@ -207,3 +207,35 @@ fn unmounted_bond_is_unaffected() {
     let seat_z = MOUNT[2] + SEAT;
     assert!((sim.bond.pos[2] - seat_z).abs() > 0.05, "Bond is not parked on the seat");
 }
+
+/// level-audit-ns-1129: an overheated laser left alone cools down. `GunImp_Update` 0x1320d8's
+/// heat and cooldown drains (:100-112 — 1.0 a tick while positive, the floor clearing the hot
+/// byte `ext+0x9c`) sit AHEAD of the mounted gate (:113-118), and the class update runs for every
+/// dynamic object each tick (`control_movement_object_handler` 0x1336f8:62-63 through
+/// `control_funcs[0x47]` = 0x1320d8 [D ACTION.ELF @0x26fbe4]). So 150 heat + the hot byte left on
+/// an idle mount are gone 151 ticks later, and a re-mount fires at once. Fail-first: the old
+/// port drained only inside the mounted tick, so the idle mount stayed hot (150 heat) forever and
+/// the laser re-mounted still overheated.
+#[test]
+fn an_idle_mount_cools_down() {
+    let mut scene = nf_view::load(&iso(), "0700000d.bin", false).expect("load 0700000d");
+    for _ in 0..3100 { scene.sim.as_mut().unwrap().step_bond(Input::default(), false, false, false); }
+    {
+        let g = &mut scene.sim.as_mut().unwrap().drones.props.gunimps[0];
+        assert!(!g.active, "the mount is idle");
+        g.heat = 150.0;
+        g.cooldown = 1.0;
+        g.hot = true;
+    }
+    for _ in 0..100 { scene.sim.as_mut().unwrap().step_bond(Input::default(), false, false, false); }
+    {
+        let g = &scene.sim.as_ref().unwrap().drones.props.gunimps[0];
+        assert_eq!(g.heat, 50.0, "1.0 a tick off the idle heat [M 0x1320d8:100-105]");
+        assert_eq!(g.cooldown, 0.0, "the cooldown drained [M 0x1320d8:106-111]");
+        assert!(g.hot, "still hot until the heat floors");
+    }
+    for _ in 0..51 { scene.sim.as_mut().unwrap().step_bond(Input::default(), false, false, false); }
+    let g = &scene.sim.as_ref().unwrap().drones.props.gunimps[0];
+    assert_eq!(g.heat, 0.0);
+    assert!(!g.hot, "the heat's floor clears the hot byte on the idle mount [M 0x1320d8:103-104]");
+}

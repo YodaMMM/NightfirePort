@@ -19000,6 +19000,14 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
     /// bullet (`Bullet_init`'s owner is the player object [M 0x1320d8:327-331]) and flies the
     /// player-bullet flight, so its class-5 contacts drain the C5 `Destroy` leaves
     /// (`Destroy_CollisionHandler` 0x12bd48).
+    /// The idle mounts' share of `GunImp_Update` 0x1320d8: the heat/cooldown drains run before
+    /// the mounted gate [M :100-118], so a mount nobody rides keeps cooling (an overheated laser
+    /// left and re-mounted is cool again). Call once a tick before the mounted tick; the mounted
+    /// imps drain inside `gunimp_tick_slot`.
+    pub fn gunimp_idle_drain(&mut self) {
+        for g in self.props.gunimps.iter_mut().filter(|g| !g.active) { g.drain(); }
+    }
+
     pub fn gunimp_tick(&mut self, weapons: &nf_formats::weapon::WeaponData, world: &crate::world::CollisionWorld, look: f32, turn: f32, fire: bool, use_key: bool, bond: &mut crate::player::Bond) {
         self.gunimp_tick_slot(None, weapons, world, look, turn, fire, use_key, bond);
     }
@@ -19050,8 +19058,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             // the heat and cooldown drains [M 0x1320d8:100-112]: each drains 1.0 per tick while
             // positive, clamped at 0; the heat's floor clears the hot byte (the overheat
             // recovers ~200 ticks after the last shot).
-            if g.heat > 0.0 { g.heat -= 1.0; } else { g.heat = 0.0; g.hot = false; }
-            g.cooldown = if g.cooldown > 0.0 { g.cooldown - 1.0 } else { 0.0 };
+            g.drain();
             // The player carry [M 0x1320d8:175-194]: the pose rides the smoothed turret (Bond's
             // yaw = the turret body's yaw, his position the seat through base·RotY, his view
             // pitch −pitch_s·0.5); the velocity zeroes — the game's disabled player runs no walk
