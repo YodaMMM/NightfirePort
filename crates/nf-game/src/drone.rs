@@ -3864,6 +3864,17 @@ impl Drone {
         if !self.walks_on_network(d) { return true; }
         let a = self.feet();
         let b = [a[0] + step[0], a[1], a[2] + step[1]];
+        // The probes' MoveTest runs on cels: A = the drone's own linked cel (obj+0x20 into the
+        // from CelPos), B = `build_FindCel` of the destination (then `NDrone2_FindCel`, the same
+        // lookup) [M NDrone2_CanStepLeft 0x14f640:81-93, the Can* family alike], and
+        // `AINetwork_BoundsTest` 0x157d80 returns 0 unless B's cel is on the straddle list the
+        // ray from A's cel reaches [M :112-126, :218] — a destination in no cel is refused. Without it a
+        // guard on 07000001's west stairwell picked the 1.8 side-step west past the stair edge
+        // (x -34.8, no cel, no boundary wall there), walked through the stairwell wall and fell
+        // out of the level.
+        if d.world.has_scope() {
+            return d.nav.bounds_test_cels(d.world, a, self.obj_cel, b, d.world.find_cel(b), true, false).0 == 1;
+        }
         d.nav.bounds_test(a, b, true, false).0 == 1
     }
     /// The guard move with no world gate [M DroneAnim_PreTransCallback 0x13b490, NDrone2_Collision
