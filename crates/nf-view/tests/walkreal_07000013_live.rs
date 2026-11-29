@@ -288,7 +288,7 @@ fn aimed_stand(w: &mut Walker, di: usize, label: &str, cap: u32) -> bool {
                 if aim.is_none() { unseen += 1; if unseen > 80 { return false; } } else { unseen = 0; }
                 let b = sim.bond.pos;
                 let eye = [b[0], b[1] + sim.bond.eye - sim.bond.crouch_drop, b[2]];
-                let at = aim.unwrap_or([d.pos[0], d.pos[1] + 0.3, d.pos[2]]);
+                let at = aim.unwrap_or_else(|| walker::aim_anchor(&sim, di));
                 let (dx, dy, dz) = (at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]);
                 let h = (dx * dx + dz * dz).sqrt().max(0.5);
                 let desired_yaw = dx.atan2(dz);
@@ -399,7 +399,7 @@ fn mezz_far_stand(w: &mut Walker, di: usize, label: &str, cap: u32) -> bool {
                 if aim.is_none() { unseen += 1; if unseen > 60 { return false; } } else { unseen = 0; }
                 let b = sim.bond.pos;
                 let eye = [b[0], b[1] + sim.bond.eye - sim.bond.crouch_drop, b[2]];
-                let at = aim.unwrap_or([d.pos[0], d.pos[1] + 0.3, d.pos[2]]);
+                let at = aim.unwrap_or_else(|| walker::aim_anchor(&sim, di));
                 let (dx, dy, dz) = (at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]);
                 let h = (dx * dx + dz * dz).sqrt().max(0.5);
                 let desired_yaw = dx.atan2(dz);

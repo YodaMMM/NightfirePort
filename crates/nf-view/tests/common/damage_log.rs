@@ -17,6 +17,9 @@ thread_local! {
     /// `with_real_damage_head_hunting`: the fights on this thread take the clear head box first
     /// (see `exposed_impl`).
     static HEAD_HUNT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `with_chest_box_aim`: the fights on this thread aim at the target's CURRENT torso box
+    /// (part 4) instead of the standing anchor root + 0.3 (see `aim_anchor`).
+    static CHEST_BOX_AIM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// `with_real_damage_unseen_fights`: the fights on this thread answer guards whose boxes no
     /// eye ray reaches (desk cover) — the hurting-first fallback pick plus the stand's creep,
     /// the `lane_fights` machinery without the lane windows.
@@ -105,6 +108,43 @@ pub fn with_real_damage_head_hunting<R>(f: impl FnOnce() -> R) -> R {
     HEAD_HUNT.with(|c| c.set(true));
     let _reset = Reset;
     with_real_damage(f)
+}
+
+/// OPT-IN: the walkers' fights on this thread aim at the target guard's chest hit box as he
+/// stands NOW (part 4's centre from the sim's posed boxes, `Drone::hit_boxes` =
+/// `AnimGetCollData`) instead of the fixed standing anchor root + 0.3. The game tests a round
+/// against the posed boxes [M Collide_Jointy 0x1ec180:97-150], so a crouched guard's boxes sit
+/// low (AIM_CROUCH_FIRE 0x70: about root - 0.95 .. root - 0.06) and the standing anchor passes
+/// over his head. Composes with any other scope (it sets no real-damage state of its own).
+/// Off = every walk's fight timeline unchanged.
+#[allow(dead_code)]
+pub fn with_chest_box_aim<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset { fn drop(&mut self) { CHEST_BOX_AIM.with(|c| c.set(self.0)); } }
+    let _reset = Reset(CHEST_BOX_AIM.with(|c| c.replace(true)));
+    f()
+}
+
+/// `with_chest_box_aim` is live on this thread (or NF_CHEST_BOX_AIM is set, for a sweep run).
+#[allow(dead_code)]
+pub fn chest_box_aim_on() -> bool {
+    CHEST_BOX_AIM.with(|c| c.get()) || std::env::var_os("NF_CHEST_BOX_AIM").is_some()
+}
+
+/// The live torso box (part 4) centre of drone `i`, from the posed boxes.
+#[allow(dead_code)]
+pub fn chest_box_centre(sim: &nf_view::scene::Sim, i: usize) -> Option<[f32; 3]> {
+    sim.drones.list[i].hit_boxes(&sim.data()).iter().find(|b| b.part == 4).map(|b| [b.m[3][0], b.m[3][1], b.m[3][2]])
+}
+
+/// The fights' torso anchor for drone `i`: root + 0.3 (the standing chest), or with
+/// `with_chest_box_aim` the live torso box centre (root + 0.3 when the skin has no part 4).
+#[allow(dead_code)]
+pub fn aim_anchor(sim: &nf_view::scene::Sim, i: usize) -> [f32; 3] {
+    let p = sim.drones.list[i].pos;
+    let stand = [p[0], p[1] + 0.3, p[2]];
+    if !chest_box_aim_on() { return stand; }
+    chest_box_centre(sim, i).unwrap_or(stand)
 }
 
 /// `with_real_damage` plus the unseen-cover fights: the plain pick only answers a shooter
@@ -621,7 +661,7 @@ impl DamageLog {
             surfaces: sim.surfaces.as_ref(), voices: sim.voices.as_deref(), difficulty: sim.drones.difficulty,
             ai_points: &sim.ai_points,
         };
-        let torso = [d.pos[0], d.pos[1] + 0.3, d.pos[2]];
+        let torso = aim_anchor(sim, i);
         let mut best: Option<(f32, [f32; 3])> = None;
         let mut head: Option<[f32; 3]> = None;
         for b in d.hit_boxes(&data) {
@@ -1216,7 +1256,7 @@ impl Walker {
                 }
                 let b = sim.bond.pos;
                 let eye = [b[0], b[1] + sim.bond.eye - sim.bond.crouch_drop, b[2]];
-                let torso = [d.pos[0], d.pos[1] + 0.3, d.pos[2]];
+                let torso = aim_anchor(sim, di);
                 // Re-pick the exposed part every 10 ticks (the guard animates, cover buries a part).
                 // The ray set follows the fight's pick: sniper stands use the strict muzzle
                 // stand-ins (the yard stand's idiom — the round leaves low-right of the eye and

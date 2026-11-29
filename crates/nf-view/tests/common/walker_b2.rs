@@ -736,10 +736,14 @@ impl Walker {
             {
                 let sim = self.scene.sim.as_ref().unwrap();
                 if sim.drones.list[di].corpse || sim.drones.list[di].health <= 0.0 { return true; }
-                let (bp, dp) = (sim.bond.pos, sim.drones.list[di].pos);
+                let bp = sim.bond.pos;
+                // The torso anchor: root + 0.3, or with `with_chest_box_aim` the live torso box
+                // centre (x/z too: a crouched or leaning guard's box stands off his root).
+                let a = aim_anchor(sim, di);
+                let dp = if chest_box_aim_on() { a } else { sim.drones.list[di].pos };
                 let dx = dp[0] - bp[0];
                 let dz = dp[2] - bp[2];
-                let dy = (dp[1] + 0.3) - (bp[1] + sim.bond.eye - sim.bond.crouch_drop);
+                let dy = a[1] - (bp[1] + sim.bond.eye - sim.bond.crouch_drop);
                 let desired = dx.atan2(dz);
                 let err = wrap_pi(desired - sim.bond.yaw);
                 let want_pitch = (dy / dxz(bp, dp).max(0.5)).atan() / std::f32::consts::FRAC_PI_2;
