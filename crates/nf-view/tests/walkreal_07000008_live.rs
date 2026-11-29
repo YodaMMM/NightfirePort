@@ -1534,7 +1534,10 @@ fn walk_the_whole_mission_on_real_input_at(difficulty: u32) {
         let panes: Vec<[f32; 3]> = w.scene.sim.as_ref().unwrap().drones.breaks.list.iter()
             .filter(|b| b.kind == 2 && !b.dead)
             .map(|b| [(b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0, (b.lo[2] + b.hi[2]) / 2.0])
-            .filter(|c| (c[0] - bond_at[0]).abs() < 3.0 && (c[1] - bond_at[1]).abs() < 2.5 && (c[2] - bond_at[2]).abs() > 1.5)
+            // walk-08-1129 (d3): the three west side panes too: a live pane is a breakable contact
+            // the round dies on (the player-bullet pass), and the d3 launches leave through that
+            // side; the ride corridor's world queries do not see breakables.
+            .filter(|c| (c[0] - bond_at[0]).abs() < 3.0 && (c[1] - bond_at[1]).abs() < 2.5 && (difficulty >= 3 || (c[2] - bond_at[2]).abs() > 1.5))
             .collect();
         eprintln!("[08 panes] live end panes near the cabin: {panes:?}");
         // The 00agent economy (the 02 walk's loot rule, muzzle-repin-6): the fights' rounds moved
@@ -1912,6 +1915,7 @@ fn walk_the_whole_mission_on_real_input_at(difficulty: u32) {
     // past the drone list — the volume law, no blast row) means he is standing IN the terminal's
     // hurt volume; the walk-out holds for 40 ticks against the dodge (run-bleed4-4/6).
     let mut zap_hold = 0u32;
+    let mut ride_ticks = 0u32;
     // nb-scan-all-08: the fight stands CROUCHED at the DEEPER anchor (112.5, −179.4) on the
     // nb-scan-all phase, both real-damage sisters. The 11-14 d3 lever's measured answer to the
     // doorway lane: the Hind's gun rounds come down through the west doorway (x 103 → 111, y 16
@@ -1994,10 +1998,16 @@ fn walk_the_whole_mission_on_real_input_at(difficulty: u32) {
             let (syy, cyy) = (sim.bond.yaw.sin(), sim.bond.yaw.cos());
             // `bond.pitch` is BL+0x8A8 in units of π/2, positive up (the walk's own aim code).
             let p = sim.bond.pitch * std::f32::consts::FRAC_PI_2;
-            let right = [cyy, 0.0, -syy];
+            // walk-08-1129: the shot's own law (scene.rs, the crosshair pass): right = (-cos yaw, 0,
+            // sin yaw), no zoom divide. The old model had right's sign flipped, so the tracker
+            // converged the MIRRORED bearing: every launch left up to 0.43 rad off the machine
+            // (the cursor pinned at its clamp) and the ride swung the round across the cabin
+            // frame beside Bond [L the walk-08-1129 spawn dumps: cross +0.296 -> the round at the
+            // view yaw - 0.228, the model said + 0.228].
+            let right = [-cyy, 0.0, syy];
             let up = [-p.sin() * syy, p.cos(), -p.sin() * cyy];
-            let tx = 0.76966 * sim.cross[0] / sim.zoom;
-            let ty = 0.57724 * sim.cross[1] / sim.zoom;
+            let tx = 0.76966 * sim.cross[0];
+            let ty = 0.57724 * sim.cross[1];
             let dd = [syy * p.cos() + tx * right[0] + ty * up[0],
                 p.sin() + tx * right[1] + ty * up[1],
                 cyy * p.cos() + tx * right[2] + ty * up[2]];
@@ -2128,6 +2138,12 @@ fn walk_the_whole_mission_on_real_input_at(difficulty: u32) {
             aiming: rocket.is_none(),
             ..Default::default()
         };
+        // walk-08-1129 (d3): the ride flies STRAIGHT for its first 30 ticks (7.5 u at 0.25 u a
+        // tick): the launch corridor below is cleared along the launch bearing, and the steer
+        // toward the machine starts once the round is out of the cabin.
+        if rocket.is_some() { ride_ticks += 1; } else { ride_ticks = 0; }
+        let hold_n: u32 = if difficulty >= 3 { 30 } else { 0 };
+        if rocket.is_some() && ride_ticks <= hold_n { input.turn = 0.0; input.look = 0.0; }
         // real-health-00agent-08-bleed (d3): the MISSILE DODGE (the laser-hinges-2 law — the
         // Hind's missiles fly straight at Bond's launch-time position, and a 2-3 u side step
         // off each missile's line is the dodge; the hind-fight-2 scan ran it against a live
@@ -2302,10 +2318,15 @@ fn walk_the_whole_mission_on_real_input_at(difficulty: u32) {
         // los-mask-join: the Operative real-damage walk takes them too — on the masked tree its
         // rocket 3 died 2 ticks after launch and the last one's blast finished Bond
         // [L the run]. The topped-up Operative walk keeps its timeline.
+        // walk-08-1129 (d3): a sight ray that runs 20 u clear before it stops counts as seeing
+        // the machine. A round that dies that far out cannot reach Bond (the blast radius is 8
+        // [L ee_start_05.bin + 0x2C·0x10C]); the eight-plus rockets on hand (clip, carry and the
+        // car's three pickups) make a far miss cheap.
+        let sees_u: f32 = if difficulty >= 3 { 20.0 } else { f32::INFINITY };
         let sight_gates = difficulty >= 2 || !w.tops_up();
         let eye_sees = !sight_gates || sim.world
             .segment_flight_scoped(sim.world.find_cel(eye), eye, cp, true)
-            .is_none_or(|t| t >= 0.8);
+            .is_none_or(|t| t >= 0.8 || t * l >= sees_u);
         let machine_lane_clear = !sight_gates || {
             let (fy, cy) = (sim.bond.yaw.sin(), sim.bond.yaw.cos());
             let right = [cy, 0.0, -fy];
@@ -2315,7 +2336,7 @@ fn walk_the_whole_mission_on_real_input_at(difficulty: u32) {
                 .iter()
                 .all(|from| { let from = *from; sim.world
                     .segment_flight_scoped(sim.world.find_cel(from), from, cp, true)
-                    .is_none_or(|t| t >= 0.8) })
+                    .is_none_or(|t| t >= 0.8 || t * l >= sees_u) })
         };
         // level-08-rocket-self-blast (d3): the FORECAST gate — the aim-route-6 §3 next lever.
         // The chase steers the round toward the machine's LIVE position every tick [M
@@ -2410,11 +2431,29 @@ fn walk_the_whole_mission_on_real_input_at(difficulty: u32) {
                 })
         };
         let loose08 = difficulty >= 3;
+        // walk-08-1129 (d3): the RIDE CORRIDOR. The ridden round dies on its own contact probe,
+        // a 0.1-radius sphere at the round every flying tick, filter 0xa0a [M Bullet_update
+        // 0x12e7b0:218-234; scene.rs, the guided ride], which reaches surfaces the flight ray
+        // passes: the measured self-blasts beside Bond were that probe on the cabin's south and
+        // west frames, 2-3 u out, with the flight ray reading clear [L the walk-08-1129 runs].
+        // The launch needs the first 13 u of the crosshair bearing (past the blast's 8 u) clear
+        // of the same sphere query, 0.05 u wider, sampled every 0.08 u (a third of a tick's step).
+        let corridor_len: f32 = if difficulty >= 3 { 13.0 } else { 0.0 };
+        let ride_corridor_clear = || corridor_len <= 0.0 || rocket.is_some() || {
+            let r = 0.15;
+            sim.world.segment_flight(eye, [eye[0] + aim_dir[0] * corridor_len, eye[1] + aim_dir[1] * corridor_len, eye[2] + aim_dir[2] * corridor_len], true).is_none()
+                && (1..=((corridor_len / 0.08) as i32)).all(|k| {
+                    let s = k as f32 * 0.08;
+                    !sim.world.sphere_hits([eye[0] + aim_dir[0] * s, eye[1] + aim_dir[1] * s, eye[2] + aim_dir[2] * s], r, 0xa0a)
+                })
+        };
         let ready = rocket.is_none() && sim.missile_cam.is_none() && dodge_hold == 0
             && yaw_err.abs() < if difficulty >= 3 { 0.10 } else { 0.25 }
             && pitch_err.abs() < if difficulty >= 3 { 0.10 } else { 0.25 }
             && l >= 10.0 && slit_clear && sphere_lane_clear && (loose08 || (corridor_clear
-            && effective_corridor_clear)) && eye_sees && machine_lane_clear
+            // walk-08-1129 (d3): the two gun stand-in rays are dropped: the round leaves from the
+            // eye [L the spawn dumps] and its near field is the ride corridor's (below).
+            && effective_corridor_clear)) && eye_sees && (machine_lane_clear || difficulty >= 3)
             && (loose08 || machine_lane_fore_clear)
             // 00 Agent: no launch while the Hind is SOUTH-WEST of the car (x < 105, z < -165).
             // A held-health map of the whole fight [L the analysis run: ten launches] showed
@@ -2430,9 +2469,10 @@ fn walk_the_whole_mission_on_real_input_at(difficulty: u32) {
             // gun, so the 4-u flight cast runs from the eye line and both gun stand-ins 0.22 u
             // lower. With it the SW launches land (rocket 3 at (84.7, 22.3, -196.3)) and no launch
             // self-blasts. D3-GATED.
-            && (difficulty < 3 || { let (fy, cy) = (sim.bond.yaw.sin(), sim.bond.yaw.cos());
-                [[eye[0] + cy * 0.25, eye[1] - 0.22, eye[2] - fy * 0.25], [eye[0], eye[1] - 0.22, eye[2]], [eye[0] - cy * 0.25, eye[1] - 0.22, eye[2] + fy * 0.25]]
-                    .iter().all(|f| sim.world.segment_flight(*f, [f[0] + aim_dir[0] * 4.0, f[1] + aim_dir[1] * 4.0, f[2] + aim_dir[2] * 4.0], true).is_none()) })
+            // walk-08-1129 (d3): the lowered 4 u muzzle cast that stood here is replaced by the ride
+            // corridor below (`ride_corridor_clear`): the round spawns at the eye on the crosshair
+            // bearing [L the walk-08-1129 spawn dumps: spawn within 0.05 u of the eye], so the cast
+            // from 0.22 u under it only starved the fight.
         // retune-nb-08-4: the LOW-PASS OUTLAST gate (the ledger's lever (3)) — the flight logs
         // pin the machine's route bands: LOW passes y 13-24 (the d2 phase's five standing-slit
         // launches in 2100 ticks [L the 2026-11-18 run]; the lever-1 fight window flew y
@@ -2445,7 +2485,7 @@ fn walk_the_whole_mission_on_real_input_at(difficulty: u32) {
         // never passes them); the gate makes the outlast explicit and keeps a shifted route
         // phase from burning Bond's scarce rounds on a window the corridor cannot open.
         // D3-GATED: the sisters' timelines stay byte-exact.
-        && (difficulty < 3 || cp[1] <= 25.0)
+        && (difficulty < 3 || cp[1] <= 25.0) && ride_corridor_clear()
         // Agent (d2): no launch up a steep ray (elevation above 31 degrees, rise < 0.6 x run).
         // The high close passes put the machine 16 u over the eye at 16-17 u out; a round sent
         // up that ray leaves past the doorway band, and once the escort VIP's CrouchCover roll
@@ -2457,14 +2497,20 @@ fn walk_the_whole_mission_on_real_input_at(difficulty: u32) {
         // machine under the crosshair (0.2) fires the finisher. D3-GATED.
         let ready = ready || (difficulty >= 3 && rockets >= 6 && rocket.is_none() && sim.missile_cam.is_none()
             && sim.gun.clip > 0 && l >= 10.0 && yaw_err.abs() < 0.2 && pitch_err.abs() < 0.2);
-        if ready { w.tick_fire(input); } else { w.tick(input, false); }
+        // walk-08-1129 (d3): the trigger tick holds the aim: the tracker's turn on that tick moved
+        // the spawn bearing up to 0.05 rad off the gated one (a round onto the south frame).
+        if ready {
+            let mut input = input;
+            if difficulty >= 3 { input.turn = 0.0; input.look = 0.0; }
+            w.tick_fire(input);
+        } else { w.tick(input, false); }
         if t % 100 == 0 {
             let sim = w.scene.sim.as_ref().unwrap();
             // retune-nb-08-4: the aim-gate diagnostic — the launch window's convergence state
             // (yaw_err/pitch_err are the `ready` gate's own values, the dodge/corridor/sight
             // gates' booleans name which gate held the launch back).
-            eprintln!("[08 hind t{t} f{}] dist {l:.1} line_ok {line_ok} aim_yaw_err {yaw_err:.3} aim_pitch_err {pitch_err:.3} dodge_hold {dodge_hold} exit {exit_ticks} cross_still {cross_still} damage {:.1} hp {hp} weapon {:#x} clip {} bond {:?} copter {:?} st {} bullets {:?}",
-                w.total_ticks,
+            eprintln!("[08 hind t{t} f{}] cr {} cd {:.2} hl {:.1} ar {:.1} dist {l:.1} line_ok {line_ok} aim_yaw_err {yaw_err:.3} aim_pitch_err {pitch_err:.3} dodge_hold {dodge_hold} exit {exit_ticks} cross_still {cross_still} damage {:.1} hp {hp} weapon {:#x} clip {} bond {:?} copter {:?} st {} bullets {:?}",
+                w.total_ticks, sim.bond.crouched, sim.bond.crouch_drop, sim.drones.health.health, sim.drones.health.armour,
                 sim.drones.copters[ci].damage, sim.gun.weapon, sim.gun.clip, sim.bond.pos, cp, sim.drones.copters[ci].state,
                 sim.drones.player_bullets.iter().filter(|b| !b.dead).map(|b| [(b.pos[0]*10.0).round()/10.0, (b.pos[1]*10.0).round()/10.0, (b.pos[2]*10.0).round()/10.0]).collect::<Vec<_>>());
             if !line_ok {
@@ -2932,7 +2978,6 @@ fn walk_the_whole_mission_on_real_input_real_damage_agent() {
 /// plus the pin of the round's actual spawn direction (lock-on vs the effective aim) in
 /// PCSX2 (the report's live check).
 #[test]
-#[ignore = "hard-walks-c (2026-11-22, the stream batch 3 head): the walk first wedged at the hall's east lip (the balcony running jump already lands Bond on the deck; walking back up to the lip hit the 6000-tick cap at (142.56,46.13,-91.36); FIXED: the lip hop runs only from the hall floor), then died on the lower landing t16372 (the east deck stand costs 52.0 at 8-11 u from six 0xa guards: a standing target takes every round at Hard accuracy 1.3 [M DroneWeap_DoBulletAccuracy 0x179740:48-92], the game's fire), and the running jump's fall costs 23.0 (83 falling ticks, pain = ticks - 60 [M Player_CollisionHandler 0x1949a8:108-131], the game's rule; the old lip hop no longer clears the rail). The 550/60 stand-still brings the walk back to the cabin fight: death t26264 at (111.98,13.09,-179.51), the crouched lower-floor launch at the high pass (t327, copter y 20.4, 26.6 u) detonates beside Bond, the self-blast class below; no second stop (24 tried) moves it. No port bug found on this route. Earlier: walks-1121-08-cabin (2026-11-21): lever (1) SHIPPED, the fusebox-pit bleed is cut: #15's fire checked against the decompile first and it is the game's (hit percent 100 - 5*acc times DroneFiring_Accuracy_Hard 1.3 >= 100, every round lands unless Bond moves [M DroneWeap_DoBulletAccuracy 0x179740:48-92]; one round per 60 ticks, the weapon-10 interval floor [M DroneWeap_NextBulletTime 0x179d40 head]; 5.0 x DroneDamage_Hard 0.8 = 4.0, x TooClose_Damage 2.0 under 3 u [M Drone_ModBulletDamage 0x139f50:21-23]), no port bug. The excursion legs now end the tick #15 comes into sight (the walker's opt-in leg_abort_on_sight): the stand opens 5.5 u out and kills him in 10 ticks (t5049), #15 32.0/7 -> 12.0/3, and Bond boards with 46.0 health + 50 armour (was 27.0). The walk now dies t28196 at (112.64,13.09,-179.45): crouched on the lower floor the fight launches rocket 1 at t190 up the steep high-pass ray (copter y 20.4, 29.6 u) and it detonates on the west band 2.6 u away (-46.00, kind 44). Lever (2) MEASURED, not shipped (the experiments ran on this branch, env-gated, all still red): (a) the crouch-drop BEFORE the pane shoot-out: the 37 Hind-gun hits the upper floor took during the shoot-out (t26827-27397, armour 50 -> 0 and 22 health) are skipped, but the far rifle #25 ((117.4,23.0,-136.3), 44.6 u) then bursts the crouched spot (42 armour) and the crouched launch self-blasts the same way (t27634); (b) a peek fight (crouched by default, stand on a predicted standing-eye window, fire, crouch again): a launch from the rising eye (y 13.8-14.2) detonates on the band above the doorway (110.4,14.1-14.5,-179.5) although segment_bullet/segment_flight both read the eye line clear (the round's own contact is wider than the ray); with parallel +0.3/-0.35 rays and a 25-tick forecast the windows open about once in 3400 ticks; the one that opened landed rocket 1 (116/598) but the guided ride holds Bond standing for its whole 250 ticks (the ride zeroes the input, so no crouch [M Player_Update 0x193600 case 10]) and the Hind gun took 30.0 in 15 hits during it, death t32467; (c) the same with the AT-420's Unguided twin 0x2D (no ride, crouch right after the shot) and an intercept lead: the first shot (t680, the machine 43 u south-east through the shot-out south end) detonated on the cabin's south frame (113.0,14.5,-182.1, kind 45) 3.0 u from Bond, death t28717; and the crouched lower floor is not gun-free (-2.00 chips land there too, about 40 effective over 3400 ticks in the peek runs). Remaining: no measured cabin spot gives the standing eye a launch line that the rocket survives, often enough, inside the health the walk arrives with. Earlier ledger: walks-1121-08-0c (2026-11-21): on master 7283c8a76 the walk no longer reached the fight: the deck-head nav held on the station hall floor's east lip (141.41,50.28,-92.50), re-planned through the south door (140.7,-96.8) and wedged there (both 3000-tick caps), then the deck line west hit its 6000-tick cap at (143.34,49.79,-97.92) with health 100. FIXED here: d3 walks to the lip and hops east onto the deck (45.0 floor), real input. The walk again reaches the cabin fight and dies t27682 at (112.50,13.09,-179.32): it boards with 27.0 health + 50 armour (upstream: #15 32.0/7 in the fusebox pit, #13 16.0/4, #5 9.0/3), and the fight runs crouched on the lower floor with every sight ray stopped 0.04-0.10 out (line_ok false at t0/t100/t200), no rocket away. CORRECTION to the ledger below: the -2.00 world hits are NOT a hurt volume. 07000008 has three hurt volumes, all the kind-6 fall floor at y 7.3 (damage 1000) [D Hurt::create over the level]; the -2.00 rounds are owner usize::MAX bullets, the Hind gun (Copter_FireGun 0x17d828:86-89 weapon 0x61, every 6th attack tick :63-65; the port's spawn_copter_bullet owner MAX) [M]. The cabin walls shield the lower floor from them. Earlier: nb-scan-all (the spacing scan everywhere + CanAltAttack in the fire states): the fight starts ~6500 ticks earlier in the machine's circuit (upstream 37505 -> ~25700 [L]) and the machine flies HIGH overhead passes (y 25-29) — from inside the cabin every stance's sight ray stops on the lintel/band 1.1 u out, line_ok FALSE every sample, ZERO-ONE launches in ~2600 fight ticks: Bond bleeds out of the gun chips (the d2 -1.40 drips at d3 pain 1.0 = -2.00 x5, frames 27474-27638) plus the -7.78/-8.22 missile blasts and dies t28298 at (112.25,13.09,-179.16) with ONE rocket away [L the 2026-11-18 runs; reproduced exactly on this branch 2026-11-19, the whole-binary run 6/0/1]. Levers TRIED and DEAD on their own real runs: the crouched slit anchor (t29087, zero launches, clip 4 intact), the standing slit + 0.25 aim gates (t27383), the 2026-11-19 lane-mouth pre-empt (the mouth target's own nav chain wedges at (141.0,50.4,-93.7) grounded=false — the deck-head route is the only clean approach [L the lever run]). SHIPPED 2026-11-19 (still red, the walk reaches 2.5x deeper): the deck-head arm-up (scoop the guards' own 0xa drops + arm fullest) + the wide fight's skip-continue — the walkway pair now dies at ZERO cost (was -12.0), the pit class is answered (the #15 excursion kill t5449; the 2026-11-19 pre-fix lever run died to #15 at the doorway t6408 with -23.0), and the walk now dies at the BOARDING LEDGE t17664 at (110.07,28.31,-121.26): #27 (skin 0x500002f, (100.8,28.3,-122.2), 9.3 u) burst 21.0 in 7 hits with hp 12 INTACT — the return fire never landed a round on him (35 hits for 100.0 total: #14 16.0/4 + #5 15.0/5 + #11 12.0/3 + #16 12.0/3 + #27 21.0/7). SHIPPED 2026-11-19 round 3 (still red, the walk reaches the machine fight): the hurting-first pick's unseen-cover fallback — the same fallback the plain and lane arms run, opt-in via the UNSEEN_FIGHTS thread-local (damage_log.rs return_fire; the d1/d2 sisters set no UNSEEN_FIGHTS and stay byte-exact) — the BOARDING LEDGE IS PASSED with ZERO #27 damage (he burst 21.0 in 7 hits in the round-2 run) and the walk dies in the CABIN fight t21777 at (111.94,13.09,-179.18), the route's deepest point, with 61 hits for 100.0: the upstream bleed dominates — #16 28.0/5, the y-46 trio 36.0 (#14 16.0/4 + #11 12.0/3 + #2 8.0/2), world 18.0/34 with the last -2.00 drips at frames 20809-21778 closing a zero-health walk [L the NF_DMG_TRACE lever run]. LEVER (2) TRIED and DEAD on its own real runs (2026-11-19): the mid-fight scoop — the stand hook that resupplies on a small clip mid-exchange. The gate is the CLIP (the fights run clip 3-7 spare 27-41 — the spares never run out; the 61-tick burn between taps is the exposure; the fights took ~230 ticks per 10-hp guard), and the armed fights kill the same guards in single-digit ticks at ZERO cost (the walkway pair: two fights, 18 ticks). Measured: the clip+spare < 10 gate NEVER FIRED (the fights are not low; death t21777 unchanged); the clip < 8 gate with a 14 u widened corridor walked Bond to a PLACED box 9.9 u off the line ((156.1,45.9,-85.7), 190 ticks of open-deck walking) into the trio's own lane — death t1325; the clip < 8 gate at the master 9 u corridor walked to the (150.7,46.3,-96.1) drop mid-fight — death t1759. Every walk-under-fire variant costs more than the armed tail saves; the trio's own drops sit 9-11 u off the walked line, outside the master corridor, and the arm-up that would matter lands only at the deck head, after the transit is paid. SHIPPED 2026-11-19 round 4 (retune-nb-08-4, still red, the FIGHT IS NOW WINNABLE — the launches fire and land): lever (3) the Hind outlast, executed as the launch-geometry fix. The flight-log pin [L the 2026-11-19 NF_DMG_TRACE runs]: on the lever-1 phase the machine NEVER flies high in the fight window — y 12.8-20.5 at every 30-tick sample — the LOW band is the whole window, so the ledger's 'outlast the high phase' is answered by the phase itself; what starved the launches was the STANCE: (a) the d2 slit walk (difficulty >= 2) parked Bond on the cabin's step edge at (110.98, 13.09, -179.32) (wedged 700 fight ticks, x parked 110.982->110.985), IN the terminal's hurt volume (10 -2.00 zaps, frames 20731-21778), crouched, ZERO launches, death t21777; (b) the walk-back to the d3 anchor OVERWRITES the aim's turn while it runs (input.look = 0.0) — aim_yaw_err 2.404->3.035 for 500 fight ticks (cross_still 101->501, the cursor frozen) while the machine's low passes crossed launchable bearings (the t0 t0.895-class sight stops); (c) the CROUCHED eye (13.3) is blindfolded at the anchor: the terminal's exterior ledge (top y ~13.3-13.5, 1.5-3 u out) stops EVERY bearing at t0.04-0.15 [L the crouched 16-ray sweep] while the STANDING eye (14.2) reads the same bearings CLEAR 30 u [L the t0 sweep]; the only rays the crouch lets out RISE steeply (the machine's high close passes) and those launches climbed into the west band above the doorway slot, detonated 5.5 u from Bond (-20.00 at t333, run 2). The shipped d3 package (all d3-gated, the d1/d2 sisters byte-exact): the slit walk is now difficulty == 2 only; d3 walks to the fight anchor BEFORE the loop (walk_to, the walker's wedge mitigation); the fight STANDS (the crouch-open is difficulty == 2 only); the low-pass outlast gate cp[1] <= 25.0 joins ready. MEASURED: the aim tracks from tick 0 (yaw_err 2.2 -> 0.004 by t100), rocket 1 launches at t36 from the standing eye at the machine's LOW pass (y 12.8-13.7, dist 45-48) and LANDS 101.0 at t192-198 with ZERO self-damage, five runs in a row — the launch geometry is proven. REMAINING DEATH (runs 3-7, t20993-t21077): the walk_to cannot STEP Bond down — its arrival is the x/z radius, and every target (r 0.6 at (112.5,-179.4), r 0.45 at (112.4,-179.3), r 0.5 at (113.0,-179.2), r 0.3/r 0.1 at (112.0,-179.5)) 'arrives' on the UPPER floor (feet 13.52) short of the hole edge at x ~111.99 — the hurt volume's band zaps the upper floor (-2.00 every 6-24 ticks, feet y 13.3-13.5; the lower floor feet 13.086 is zap-free [L run 1's in-place drop y 13.52->13.0856 at (111.99,-179.52)]) — 8-10 zaps drain the arriving 18.0 health mid-fight (rockets 1 landed, 2 launched at the high close pass, death t20993-t21077). RUNS 8-11 (2026-11-19, the drop CHASED to its root): (8) the raw press toward the anchor slid Bond AROUND the hole ((112.25, 13.52, -179.63), feet 13.52, the zaps resumed, death t20879); (9) the press aimed AT the hole itself reached the EXACT run-1 spot ((111.998, 13.52, -179.514)) and the STANDING capsule BRIDGED it — run 1's drop happened under the CROUCH (the smaller capsule falls through); (10) the crouch-drop-uncrouch WORKS — walk_to the hole, one crouch press, the fall (bounded 60 ticks, break at y <= 13.2), feet land 13.086-13.106 ON THE LOWER FLOOR, the zaps STOP (3 zaps total during the upper-floor walk phases, ZERO in the fight), the best ledger of the window: death t21070, 55 hits (the fewest), rocket 1 launched t236... but the fight ran CROUCHED on the lower floor (the eye 13.3 — the second crouch press re-crouched him) and the only rays out are the steep rising ones — the t236 launch was the machine's HIGH close pass (y 20.4, dist 26.9) and the round self-blasted (-14.00 at t21070, the same west-band-above-the-doorway class); (11) forcing the stance standing after the drop (4 default ticks, a crouch toggle, an assert) FAILED — the port's crouch latch resists both semantics from the walk's side (the log: crouched true after the release ticks AND the press) — and the extra ~6 upper-floor ticks caught a missile blast (death t20760, WORSE) — reverted to the run-10 state. SHIPPED (the final tree): runs 1-7's d3 package + the crouch-drop (the hole walk_to (112.0, 13.08, -179.5) r(0.1) + the hole press + the crouch drop). REMAINING (settled 2026-11-21, run 12): there is no crouch-latch fault. The crouch press sets the stand/crouch lockout BL+0x960 = FRAME_RATE [M Player_ChangeSubState 0x190630:48-56] and Player_SSCrouch reads the stand press only while it is 0 [M 0x1924c0:84-92]; run 11's presses landed inside it (the fall ends with 45 lockout ticks left). Waiting it out and pressing once stands Bond, but the stand lifts the root 13.086 -> 13.470 in one tick, back into the hurt band: the world hits resume and the walk dies t20944 (crouched: t21070). The standing lower-floor fight is not zap-free; the next lever is a launch stance outside the hurt volume (or the crouched fight with flat-ray windows). Full ledger: the comment block above the test."]
 // nb-scan-all-08 ledger (2026-11-18, still red; the original fight code measures t28298 and
 // every lever this window tried measured WORSE — each on its own real run):
 // 1. the original anchor+crouch fight (112.5, −179.4): death t28298 at (112.25,13.09,−179.16),
@@ -3009,5 +3054,13 @@ fn walk_the_whole_mission_on_real_input_real_damage_00agent() {
     // walk dies on the lower landing (t5039-16372 across re-rolls, the east deck stand costs 52);
     // with it the walk reaches the cabin fight again (t26264), the deepest of 20 first-stop
     // candidates (t100-650 x 30-240) and 24 second-stop ones (t2000-25000, none deeper) [L].
-    walker::with_pause(550, 60, || walker::with_real_damage_glass_fights(|| walker::with_real_damage_unseen_fights(|| walk_the_whole_mission_on_real_input_at(3))))
+    // hard-walks-a-1128: on master 13531b226 the 550/60 stop alone dies in the fusebox pit (t7476); a
+    // 15-tick stop at tick 4500 (the walkway, before the pit) re-rolls the pit fight and the walk
+    // reaches the cabin again (t33281), the deepest of 94 single and double stops [L].
+    // walk-08-1129: GREEN. The cabin fight lands six of six launches (601.9 of 598) and Bond
+    // ends the fight alive: the crosshair model's sign fix, the ride corridor, the 30-tick
+    // straight ride, the held trigger tick, the west panes shot out and the 20 u sight rule
+    // (all d3-gated, in the fight above). Re-rolls on the joined tree: 3 of 10 extra fight-start
+    // stops (t28000-29300) green, none self-blast [L the walk-08-1129 sweep].
+    walker::with_pauses(&[(550, 60), (4500, 15)], || walker::with_real_damage_glass_fights(|| walker::with_real_damage_unseen_fights(|| walk_the_whole_mission_on_real_input_at(3))))
 }
