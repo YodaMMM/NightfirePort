@@ -4022,7 +4022,19 @@ impl Drone {
             // state [M 0x16dd28:49-52; 0x174458:33-36; 0x174690:32-36]; CombatMove passes 0xBE —
             // the flinch [M 0x174550:38-42 → 0x1461c8:127].
             ASTRONAUT_LAUNCH | ASTRONAUT_COMBAT | ASTRONAUT_HIT | ASTRONAUT_DEATH => (0, false),
-            ASTRONAUT_COMBAT_MOVE => (ASTRONAUT_HIT, true),
+            // CombatMove's case 8/9 is `HandleImpact(dc, msg, 0xBE, 0)` — allow 0 [M 0x174550:38-42];
+            // HandleImpact's case 8 hands its a3 straight to BulletImpact (no write to a3 between
+            // the entry `sll/sra a3` and the `jal 0x1461c8` at 0x146ca8 [M-dis 0x1469bc-0x146ca8]),
+            // so a surviving bullet enters AstronautHit 0xBE at once (no location flinch, no flinch
+            // stamps), and a surviving blast runs ExplosiveImpact(0xBE, 0) → AstronautHit. The old
+            // allow 1 sent the blast into 0x54, whose mode-0x1D gate returns before any anim: the
+            // astronaut froze there.
+            ASTRONAUT_COMBAT_MOVE => (ASTRONAUT_HIT, false),
+            // AmbushWait 0x161560: cases 6/8 → HandleImpact(0x56, 0), 7/9/0x17/0x18/0x19 →
+            // (0x56, 1) [M 0x161560:46-59]; the blast's allow is raised in `on_explosion`. Without
+            // the arm a shot ambusher kept crouching (GLOBAL's resume 0) and a blast did nothing
+            // (GLOBAL has no case 9).
+            AMBUSH_WAIT => (ATTACK, false),
             // The ally / escort family: every DSTATE's case 8 → HandleImpact(resume, 0) and the
             // 7/9/0x17/0x18/0x19 group → (resume, 1) — the blast's allow is raised in
             // `on_explosion`. AllyLeadInit passes resume 0 [M 0x15e4f0]; AllyGoToGoalPosition 0x28
@@ -4213,6 +4225,8 @@ impl Drone {
             // [M 0x165640:159-177], StandFiddle (SM+4, 1) [M 0x1687c0:31-49] — a surviving guard
             // staggers (0x54) before resuming.
             | SEARCH_AREA | HEARD_NOISE_AWARE | HEARD_NOISE_SUSPECT | HEARD_NOISE_ALERT | GO_TO_GOAL | state::STAND_FIDDLE
+            // AmbushWait's group arm is (0x56, 1) [M 0x161560:50-55].
+            | AMBUSH_WAIT
             // escort-lead-substates (835): the ally family's group arm (resume, 1).
             | ALLY_LEAD_INIT | ALLY_LEAD | PLAYER_IN_WAY | LEAD_HIDE | ALLY_LEAD_WAIT | LEAD_MISSION_WAIT | LEAD_BOND_COMBAT
             | ALLY_LEAD_DONE | FOLLOW_INIT | FOLLOW | FOLLOW_WAIT | FOLLOW_DONE | GO_TO_GOAL_ALLY);
@@ -28458,6 +28472,61 @@ mod drone_gaps_b_tests {
         dr.send(&d, &mut rng, 2, msg::EXPLOSION);
         assert_ne!(dr.state, state::PLAY_SCRIPT, "the blast takes the impact route [M 0x15ba68:165-170]");
         assert_eq!(dr.impact_resume, state::ATTACK, "the stamped resume is +0xCD8");
+    }
+
+    /// AmbushWait 0x161560 case 8 → `HandleImpact(0x56, 0)` and case 9 → `(0x56, 1)` [M
+    /// 0x161560:46-59]. On the old code the state had no impact arm: the shot fell to GLOBAL's
+    /// resume 0 (the crouched ambusher took the damage and kept waiting) and the blast was
+    /// dropped (GLOBAL has no case 9).
+    #[test]
+    fn a_shot_or_blast_wakes_a_crouched_ambusher() {
+        empty_data!(0x0700_0014, d_keep, d);
+        let mut rng = Rng::new(0x5eed);
+        let mut dr = drone_at([0.0, 1.0, 0.0]);
+        dr.health = 100.0;
+        dr.max_health = 100.0;
+        dr.state = state::AMBUSH_WAIT;
+        dr.hit = Some(Hit { part: 4, ray: [0.0; 3], point: [0.0; 3], damage: 1.0, weapon: 2 });
+        dr.send(&d, &mut rng, 2, msg::BULLET);
+        assert!(dr.log.iter().any(|&(_, n)| n == state::ATTACK), "a surviving ambusher attacks (resume 0x56) — log {:?}", dr.log);
+        let mut bl = drone_at([0.0, 1.0, 0.0]);
+        bl.health = 100.0;
+        bl.max_health = 100.0;
+        bl.state = state::AMBUSH_WAIT;
+        bl.last_damage = 5.0;
+        bl.send(&d, &mut rng, 2, msg::EXPLOSION);
+        assert!(bl.log.iter().any(|&(_, n)| n == state::EXPLOSIVE_IMPACT), "allow 1: the stagger state 0x54 — log {:?}", bl.log);
+        assert_eq!(bl.impact_resume, state::ATTACK, "the stamped resume is 0x56");
+    }
+
+    /// AstronautCombatMove 0x174550 case 8/9 → `HandleImpact(0xBE, 0)` — allow 0 [M :38-42;
+    /// a3 reaches BulletImpact untouched, M-dis 0x1469bc-0x146ca8]. A surviving bullet or blast
+    /// goes straight to AstronautHit 0xBE. On the old code (allow 1) the bullet took the location
+    /// flinch (the shared 2 s flinch stamps) and the blast entered 0x54, whose mode-0x1D gate
+    /// returns before any anim — the astronaut stayed frozen in 0x54.
+    #[test]
+    fn a_strafing_astronaut_takes_hits_into_astronaut_hit() {
+        empty_data!(0x0700_001b, d_keep, d);
+        let mut rng = Rng::new(0x5eed);
+        let mut dr = drone_at([0.0, 1.0, 0.0]);
+        dr.mode = 0x1d;
+        dr.health = 100.0;
+        dr.max_health = 100.0;
+        dr.state = state::ASTRONAUT_COMBAT_MOVE;
+        dr.hit = Some(Hit { part: 4, ray: [0.0; 3], point: [0.0; 3], damage: 1.0, weapon: 2 });
+        dr.send(&d, &mut rng, 2, msg::BULLET);
+        assert_eq!(dr.state, state::ASTRONAUT_HIT, "bullet → 0xBE — log {:?}", dr.log);
+        assert!(!dr.log.iter().any(|&(_, n)| n == state::BULLET_IMPACT), "no BulletImpact 0x55 detour");
+        assert_eq!(dr.global_flinch, None, "allow 0 stamps no flinch [M 0x1461c8:51-84]");
+        let mut bl = drone_at([0.0, 1.0, 0.0]);
+        bl.mode = 0x1d;
+        bl.health = 100.0;
+        bl.max_health = 100.0;
+        bl.state = state::ASTRONAUT_COMBAT_MOVE;
+        bl.last_damage = 5.0;
+        bl.send(&d, &mut rng, 2, msg::EXPLOSION);
+        assert_eq!(bl.state, state::ASTRONAUT_HIT, "blast → ExplosiveImpact(0xBE, 0) → 0xBE — log {:?}", bl.log);
+        assert!(!bl.log.iter().any(|&(_, n)| n == state::EXPLOSIVE_IMPACT), "no 0x54 entry");
     }
 
     /// AimStandFire 0x166328's ENTER [M :21-38]: AlertStatusSet(1); mode 2 → SniperFire 0x2b; a

@@ -168,11 +168,10 @@ fn astronaut_hit_and_death_variants_fire() {
     dr.send(&d, &mut sim.rng, sim.frame, nf_game::drone::msg::ENTER);
     for _ in 0..3 { sim.tick(&d, &bond_at(bp)); }
     assert_eq!(sim.list[ai].state, state::ASTRONAUT_COMBAT_MOVE);
-    // Surviving bullet in CombatMove → HandleImpact(resume 0xBE) [M 0x174550:38-42]: the port's
-    // flow flinches through BulletImpact 0x55 with +0x118 = AstronautHit, then the resume.
+    // Surviving bullet in CombatMove → HandleImpact(0xBE, 0) [M 0x174550:38-42]: allow 0, so
+    // BulletImpact enters AstronautHit 0xBE directly (no location flinch, no +0x118 stamp).
     sim.list[ai].hit = Some(Hit { part: 4, ray: [0.0; 3], point: [0.0; 3], damage: 1.0, weapon: 2 });
     sim.list[ai].send(&d, &mut sim.rng, sim.frame, nf_game::drone::msg::BULLET);
-    assert_eq!(sim.list[ai].impact_resume, state::ASTRONAUT_HIT, "CombatMove's bullet resume is 0xBE");
     let mut resumed = false;
     for _ in 0..60 {
         sim.tick(&d, &bond_at(bp));
