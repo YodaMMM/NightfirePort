@@ -5485,7 +5485,32 @@ impl Sim {
                     // weapon-handling [M Bullet_init 0x12c5a0:139-170, the class-3 owner arm]: the pull
                     // bloom (+0x98 per shot of the pull) and the aimed 0x400000 gate.
                     let s = nf_game::bullet::player_spread(f32_at(0x24), f32_at(0x98), params.shots_per_pull - self.gun.pending, params.clip as i32, flags, self.aiming);
-                    let sdir = nf_game::bullet::cone(dir, s, &mut self.drones.rng);
+                    let flags68 = u32::from_le_bytes(w[0x68..0x6c].try_into().unwrap());
+                    let fp_model = u32::from_le_bytes(w[0xdc..0xe0].try_into().unwrap()) != 0;
+                    let excluded = matches!(u16::from_le_bytes([w[2], w[3]]), 1 | 0x52 | 0x54 | 0x58 | 0x59 | 0x5b);
+                    let zoomed_scope = self.aiming && flags68 & 0x40 != 0;
+                    let origin = if fp_model && !excluded && !zoomed_scope && flags68 & 0x10000 != 0 {
+                        // DATUM 0 [M 0x1c3120 — a non-negative id is a datum, not a bone]: the hand's mount.
+                        let g = self.gun_matrix();
+                        let d0 = self.view_datum(0).unwrap_or([g[3][0], g[3][1], g[3][2]]);
+                        [(camera[0] + d0[0]) * 0.5, (camera[1] + d0[1]) * 0.5, (camera[2] + d0[2]) * 0.5]
+                    } else { camera };
+                    // projectile-audit: the throw is RE-AIMED from that origin at the aiming point, as every
+                    // other round is [M Player_WeaponInitBullet 0x1a4bf0:154-164, 226-245 — the head ray to
+                    // `Player_GetAimingPoint` (head + aim·256) snapped by `Collide_RayIntersect` (mask 0x20a,
+                    // 0x208 with +0x6C & 0x800), then `Vec_Normalise(aim − start)` for every Bullet_init,
+                    // the grenade family included]. The port threw along the raw view ray from the shifted
+                    // origin, so a close throw (a satchel or tripbomb at the wall in front) landed off the
+                    // crosshair by the head-hand offset. The snap is a pure ray query (no draws).
+                    // (`tdir`: the MP net shot below keeps the raw view ray its own head-throw replays.)
+                    let tdir = if origin != camera {
+                        let aim_raw = [camera[0] + dir[0] * 256.0, camera[1] + dir[1] * 256.0, camera[2] + dir[2] * 256.0];
+                        let aim_pt = self.drones.aim_snap(&d, camera, aim_raw, flags6c & 0x800 == 0);
+                        let v = [aim_pt[0] - origin[0], aim_pt[1] - origin[1], aim_pt[2] - origin[2]];
+                        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+                        [v[0] / l, v[1] / l, v[2] / l]
+                    } else { dir };
+                    let sdir = nf_game::bullet::cone(tdir, s, &mut self.drones.rng);
                     let speed = f32_at(0x20);
                     // The fuse is the bullet's BU+0xFC: 210 ticks, 300 when weapon +0x70 & 0x10000, the
                     // mine 0x37 → 420 (7777.0 for a player owner — trigger-detonated; the port has no
@@ -5545,16 +5570,6 @@ impl Sim {
                     // which sits ~0.43 BEHIND the eye: the grenade starts behind the camera and comes into view
                     // only once it has flown past — the game shows no grenade on the release frame (PCSX2 frozen at
                     // the fire script's frame 26), where the eye origin drew a screen-filling frag.
-                    let flags68 = u32::from_le_bytes(w[0x68..0x6c].try_into().unwrap());
-                    let fp_model = u32::from_le_bytes(w[0xdc..0xe0].try_into().unwrap()) != 0;
-                    let excluded = matches!(base, 1 | 0x52 | 0x54 | 0x58 | 0x59 | 0x5b);
-                    let zoomed_scope = self.aiming && flags68 & 0x40 != 0;
-                    let origin = if fp_model && !excluded && !zoomed_scope && flags68 & 0x10000 != 0 {
-                        // DATUM 0 [M 0x1c3120 — a non-negative id is a datum, not a bone]: the hand's mount.
-                        let g = self.gun_matrix();
-                        let d0 = self.view_datum(0).unwrap_or([g[3][0], g[3][1], g[3][2]]);
-                        [(camera[0] + d0[0]) * 0.5, (camera[1] + d0[1]) * 0.5, (camera[2] + d0[2]) * 0.5]
-                    } else { camera };
                     self.drones.grenades.push(nf_game::grenade::Grenade {
                         pos: origin,
                         velocity: [sdir[0] * speed, sdir[1] * speed, sdir[2] * speed],
