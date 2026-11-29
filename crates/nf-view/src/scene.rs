@@ -5865,6 +5865,10 @@ impl Sim {
                 let dd = ((c[0] - pick_c[0]).powi(2) + (c[1] - pick_c[1]).powi(2) + (c[2] - pick_c[2]).powi(2)).sqrt();
                 if gbest.map_or(true, |(bd, _)| dd < bd) { gbest = Some((dd, i)); }
             }
+            // `GunImp_Activate` refuses a crouched player (`player obj+0xf6 != 4` gates the whole
+            // take-over [M 0x132f00:15]): the use key on the mount does nothing until Bond stands.
+            let crouched = self.bond.crouched && self.bond.substate == nf_game::player::SS_WALK;
+            if crouched { gbest = None; }
             if let Some((_, i)) = gbest {
                 let placement = self.drones.props.gunimps[i].placement;
                 self.drones.gunimp_activate(i);
@@ -15487,6 +15491,8 @@ impl Sim {
                 let dd = ((c[0] - pick_c[0]).powi(2) + (c[1] - pick_c[1]).powi(2) + (c[2] - pick_c[2]).powi(2)).sqrt();
                 if gbest.map_or(true, |(bd, _)| dd < bd) { gbest = Some((dd, i)); }
             }
+            // `GunImp_Activate` refuses a crouched player [M 0x132f00:15 — `obj+0xf6 != 4`].
+            if self.net_body(slot).is_some_and(|b| b.crouched && b.substate == nf_game::player::SS_WALK) { gbest = None; }
             if let Some((_, i)) = gbest {
                 self.drones.gunimp_activate_slot(i, slot);
                 // `Player_WeaponNone` [M 0x132f00]: the local view goes to hands at once.
