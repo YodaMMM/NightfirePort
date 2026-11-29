@@ -4022,14 +4022,34 @@ impl Sim {
                         self.drones.bond_door_skip = false;
                     }
                 }
-                nf_game::nis::Request::PlayerEnable { at, .. } => {
+                nf_game::nis::Request::PlayerEnable { at, mode } => {
                     // nis-timer-pause: Script_Free's arm is Player_Enable +
                     // PlarStat_LogTimerUnpause(0) [M 0x1da880:44-48 — +0x2C := the clock, +0x34 := 0].
                     self.drones.progress.stats[0].log_timer_unpause(nf_game::progress::PlrMissionStats::now_100ths(self.drones.frame));
+                    // `Player_Enable` writes obj+0x30 = the matrix translation [M 0x195498:57-68];
+                    // the attach sphere below is centred there.
+                    let enable_pos = at.map_or(self.bond.pos, |m| [m[3][0], m[3][1], m[3][2]]);
                     if let Some(m) = at {
                         self.bond = nf_game::player::Bond::stand_at(&self.world, [m[3][0], m[3][1], m[3][2]], m[2][0].atan2(m[2][2]));
                     }
                     self.disabled = false;
+                    // A non-zero enable mode re-attaches Bond to the wire or creepwall the
+                    // hand-back point touches [M 0x195498:89-110]. 07000005's ledge cut-scene
+                    // 0x06000994 hands back with mode 2 [D its stream 11 event 6] onto the
+                    // "Wall Hug Short" creepwall, so the crawl resumes after the scene.
+                    if mode != 0 {
+                        match nf_game::player::Bond::enable_attach(enable_pos, &self.wires, &self.creepwalls) {
+                            Some(nf_game::player::EnableAttach::Creep(i)) => {
+                                let cctx = nf_game::player::LadderCtx { creepwalls: &self.creepwalls, ..Default::default() };
+                                self.bond.start_creep(i, &self.world, &cctx);
+                            }
+                            Some(nf_game::player::EnableAttach::Wire(i)) => {
+                                let cctx = nf_game::player::LadderCtx { wires: &self.wires, wire_anims: Some(&self.wire_anims), creepwalls: &self.creepwalls, ..Default::default() };
+                                self.bond.grab_wire(i, &cctx);
+                            }
+                            None => {}
+                        }
+                    }
                 }
                 _ => {}
             }

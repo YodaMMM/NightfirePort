@@ -177,6 +177,11 @@ fn mat_normalize(mut m: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
     m
 }
 
+/// What `Player_Enable`'s attach pass grabs (`Bond::enable_attach`): a wire or a creepwall, by
+/// index into the level's lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnableAttach { Wire(usize), Creep(usize) }
+
 /// The per-tick ladder/wire/water context the Sim hands `Bond::tick_ctx` (the game reads the ladder and
 /// the wire through `BLData+0x884` and the water surface through the player's cel, `obj+0x20 → cel+0x90`).
 pub struct LadderCtx<'a> {
@@ -1671,6 +1676,26 @@ impl Bond {
             return;
         }
         self.mode = next_mode;
+    }
+
+    /// `Player_Enable` 0x195498's attach pass, run when the enable mode (the cut-scene's event-6
+    /// param 0, `SCRIPTINFO+0xAB6` → `Script_Free` 0x1da880:46-47) is non-zero [M 0x195498:89-110]:
+    /// `Collide_SphereIntersect(obj+0x30, 2.0, …)` around the hand-back position, then the hit list
+    /// is walked for the first class-',' (wire → `Player_CollWire`) or class-'+' (creepwall →
+    /// `Player_CollCreepWall`) object, and the walk stops there. The object arm of the sphere pick
+    /// is `Collide_PickObj` 0x1eae80's sphere case: a hit when |p − obj+0x80|² < (2.0 + obj+0x8C)²,
+    /// keyed by that squared distance [M 0x1eae80 sphere arm]; `Collide_SphereIntersect` 0x1ec940
+    /// sorts the list on the key before the walk, taken here as nearest first. Returns which object
+    /// the hand-back attaches to.
+    pub fn enable_attach(p: V3, wires: &[Wire], creepwalls: &[crate::creepwall::CreepWall]) -> Option<EnableAttach> {
+        let d2 = |c: V3| (c[0] - p[0]).powi(2) + (c[1] - p[1]).powi(2) + (c[2] - p[2]).powi(2);
+        let mut best: Option<(f32, EnableAttach)> = None;
+        let mut take = |d: f32, r: f32, a: EnableAttach| {
+            if d < (2.0 + r) * (2.0 + r) && best.as_ref().map_or(true, |(bd, _)| d < *bd) { best = Some((d, a)); }
+        };
+        for (i, w) in wires.iter().enumerate() { take(d2(w.centre), w.radius, EnableAttach::Wire(i)); }
+        for (i, w) in creepwalls.iter().enumerate() { take(d2(w.pos), w.half_len, EnableAttach::Creep(i)); }
+        best.map(|(_, a)| a)
     }
 
     /// The crawl entry, `Player_CollCreepWall` 0x196758 (the caller resolved the wall — the game's
