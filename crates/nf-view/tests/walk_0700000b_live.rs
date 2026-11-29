@@ -79,7 +79,21 @@ fn arrival_and_smoke() {
 /// Bond with his EYE (pos + 0.7 [M player.rs EYE]) level with the lock, close enough that the use
 /// sphere (r 1.0 at eye + look [M 0x1a5170]) covers it.
 fn use_at_lock(scene: &mut nf_view::scene::Scene, lock: [f32; 3]) {
-    step_look(scene, [lock[0] + 0.3, lock[1] - 0.7, lock[2] + 0.3], (-0.3f32).atan2(-0.3), 0.0, true);
+    // In front of the lock's panel: the switch answers only through its show's panel entity, whose facing test refuses a
+    // stand behind it [M SP_Activate 0x1dc338:50-61] (switch_reach_live).
+    // Held on the stand, looking at the lock from the head, one press edge per 6 ticks.
+    let pos = [lock[0] + 0.40, lock[1] - 0.17, lock[2] + 1.42];
+    for k in 0..36 {
+        let Some(sim) = scene.sim.as_mut() else { return };
+        if sim.drones.channels.on(9) { return; }
+        sim.bond.pos = pos;
+        sim.bond.vel = [0.0; 3];
+        let h = sim.bond.head();
+        let to = [lock[0] - h[0], lock[1] - h[1], lock[2] - h[2]];
+        sim.bond.yaw = to[0].atan2(to[2]);
+        sim.bond.pitch = (to[1] / (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt()).asin() / std::f32::consts::FRAC_PI_2;
+        sim.step_bond(Default::default(), false, false, k % 6 == 0);
+    }
 }
 
 /// The Q-Worm install through the real fire path: stand within the shot's 2-unit range

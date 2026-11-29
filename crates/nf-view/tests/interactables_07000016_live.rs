@@ -62,8 +62,11 @@ fn the_kiko_death_button_completes_the_final_mission() {
         assert!(!sim.drones.channels.on(0x8d), "sister: the gate ch 0x8d is off on the reach (touch #616 not crossed) — the switch is usable [M 0x1b02a8:22]");
         assert!(sim.drones.mission.status() != 6, "sister: the mission is not yet complete");
     }
-    // Reach: the tower room floor by the button (its placement y 1.16 [D #693]).
-    w.scene.sim.as_mut().unwrap().bond.pos = [7.02, 1.2, -154.0];
+    // Reach: the tower room floor at the button's front (its placement y 1.16 [D #693]). The
+    // switch is reached only through its show's panel entity, whose facing test refuses a stand
+    // behind it [M SP_Activate 0x1dc338:50-61]; the old stand at (7.02, -154.0) worked only by the
+    // port's removed placement-origin walk. This is the walkreal lane's stand (the button's side).
+    w.scene.sim.as_mut().unwrap().bond.pos = [6.3, 1.2, -155.45];
     w.scene.sim.as_mut().unwrap().bond.vel = [0.0; 3];
     w.wait(10);
     let pressed = press_use_until(&mut w, [7.02, 1.46, -155.61], "the KikoDeathButton", 180,

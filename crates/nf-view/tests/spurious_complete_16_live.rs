@@ -173,7 +173,9 @@ fn the_real_end_condition_posts_the_mission_complete_banner() {
         if scene.sim.as_ref().unwrap().drones.channels.on(0x90) { break; }
         {
             let sim = scene.sim.as_mut().unwrap();
-            sim.bond.pos = [7.02, 1.2, -154.4];
+            // The button's front (the walkreal lane's stand): the switch answers only through its show's panel entity, whose facing test refuses a
+            // stand behind it [M SP_Activate 0x1dc338:50-61] (switch_reach_live).
+            sim.bond.pos = [6.3, 1.2, -155.45];
             sim.bond.vel = [0.0; 3];
             let eye = [sim.bond.pos[0], sim.bond.pos[1] + sim.bond.eye - sim.bond.crouch_drop, sim.bond.pos[2]];
             let to = [at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]];

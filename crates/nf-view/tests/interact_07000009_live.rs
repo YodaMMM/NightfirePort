@@ -86,7 +86,9 @@ fn a_ch7d_alarm_pull_raises_the_alarm_too() {
     };
     {
         let sim = scene.sim.as_mut().unwrap();
-        sim.bond.pos = [spot[0] + 0.9, spot[1], spot[2]];
+        // In front of the pull (#76's panel faces -x): the switch answers only through its show's panel entity, whose facing test refuses a
+    // stand behind it [M SP_Activate 0x1dc338:50-61] (switch_reach_live).
+        sim.bond.pos = [spot[0] - 1.5, spot[1], spot[2]];
     }
     let mut fired = false;
     for k in 0..120 {
