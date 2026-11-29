@@ -2162,7 +2162,10 @@ pub struct Stats { pub shots_fired: u32, pub shots_hit: u32, pub accuracy_pct: u
     pub dispatched: u32,
     pub subdued: u32,
     pub surrendered: u32,
-    pub bonus_pickups: u32 }
+    pub bonus_pickups: u32,
+    /// `PlrMissionStats` +0x1C as the row-6 value (`fptoui`): the pause SCORE tab's Health
+    /// Remaining current column [M C_GCPAUSE_Handler 0x204408 — row+0x80 → cell 0x80001].
+    pub health: u32 }
 
 /// The results page's fields, built on page enter from the live progress layer — P_NFRESULTS
 /// 0x208e78 case 0x4c: `PlrStat_GetScore(0)` (the commit), the medal compare of the last score
@@ -10157,7 +10160,7 @@ fn tex_quad_or_plate(h: &mut Hud, textures: &[(u32, crate::scene::TextureImage)]
 /// Row order = `CAMPAIGN` (sp_level) order [M Menu_GetLevelIndex 0x2023e8 walks sp_level[i]+0xc].
 /// Slot layout: 0 Bond Moves (0x165), 1 Dispatched (0x15b), 2 Subdued (0x15c), 3 Surrendered
 /// (0x16e), 4 unused by the pause display, 5 Accuracy (0x15e), 6 Health (0x15f; the game prints
-/// the literal 100), 7 Time in seconds (0x160), 8 007 Bonus (0x161).
+/// the literal 100 as its target), 7 Time in seconds (0x160), 8 007 Bonus (0x161).
 pub const SCORE_TARGETS: [[u32; 9]; 12] = [
     [7, 1, 0, 0, 0, 100, 60, 240, 4],   // 09000001 Paris Prelude
     [2, 30, 3, 3, 30, 100, 100, 540, 7], // 07000005 The Exchange
@@ -10286,7 +10289,7 @@ fn pause_page(h: &mut Hud, fe: &FrontEnd, font: &nf_formats::hud::Font, lang: Op
                 (0x15c, true, st.subdued.to_string(), t[2].to_string()),          // Subdued
                 (0x16e, true, st.surrendered.to_string(), t[3].to_string()),      // Surrendered
                 (0x15e, false, st.accuracy_pct.to_string(), t[5].to_string()),   // Accuracy Rating
-                (0x15f, false, "100".into(), "100".into()),                      // Health Remaining [M the literal 100]
+                (0x15f, false, st.health.to_string(), "100".into()),              // Health Remaining [M row+0x80 / the literal 100 target]
                 (0x160, false, time_s(st.time_s), time_s(t[7])),                 // Time
                 (0x161, false, st.bonus_pickups.to_string(), t[8].to_string()),   // 007 Bonus
             ];

@@ -68,7 +68,14 @@ impl PlrMissionStats {
     pub fn log_shot_fired(&mut self, ms: u32) { if Self::gated(ms) { self.shots_fired += 1; } }
     /// `PlrStat_LogShotHitScenery` 0x198408: `+0x04 -= 1` behind the gate (SP_Update 0x1dbda8:261,
     /// Destroy_Smash 0x12bb60:55 — the accuracy denominator nets to the enemy hits).
-    pub fn log_shot_hit_scenery(&mut self, ms: u32) { if Self::gated(ms) { self.shots_fired = self.shots_fired.saturating_sub(1); } }
+    /// The same call then clamps the enemy hits to the new fired count (`+0x08 = min(+0x08,
+    /// +0x04)` [M 0x198408:20-24]), so a blast that hit several enemies off one round cannot
+    /// push the accuracy past 100 once any round lands in the scenery.
+    pub fn log_shot_hit_scenery(&mut self, ms: u32) {
+        if !Self::gated(ms) { return; }
+        if (self.shots_fired as i32) > 0 { self.shots_fired -= 1; } // [M 0x198408:18-20 `if (0 < *p)`]
+        if (self.shots_fired as i32) < (self.shots_hit_enemy as i32) { self.shots_hit_enemy = self.shots_fired; } // [M :21-24]
+    }
     /// `PlrStat_LogShotHitEnemy` 0x199840: `+0x08 += 1` behind the gate (NDrone2_HitDamage
     /// 0x145558:60,130, DroneFunc_HandleImpact 0x1469b8:316, NDrone2_ExplosiveImpact 0x146480:66,
     /// Copter_Update 0x17dbb8:315).
@@ -1163,6 +1170,20 @@ mod tests {
         p.log_enemy_dispatched(1);
         p.log_shot_hit_scenery(1);
         assert_eq!((p.stats().shots_fired, p.stats().dispatched), (0, 1), "fired 1, scenery −1");
+        // The scenery hit clamps the enemy hits to the fired count [M 0x198408:21-24]: one round
+        // that hit three enemies (an explosion), then a round into a wall → 1 fired, 1 hit.
+        let mut b = Progress::default();
+        b.log_shot_fired(1);
+        b.log_shot_fired(1);
+        for _ in 0..3 { b.log_shot_hit_enemy(1); }
+        b.log_shot_hit_scenery(1);
+        assert_eq!((b.stats().shots_fired, b.stats().shots_hit_enemy), (1, 1), "hits clamp to the fired count");
+        // Sister: no clamp while the hits stay within the fired count.
+        let mut c = Progress::default();
+        for _ in 0..3 { c.log_shot_fired(1); }
+        c.log_shot_hit_enemy(1);
+        c.log_shot_hit_scenery(1);
+        assert_eq!((c.stats().shots_fired, c.stats().shots_hit_enemy), (2, 1));
         p.log_enemy_dispatched(2); // the failure path — gated off
         p.log_shot_fired(6);
         assert_eq!((p.stats().shots_fired, p.stats().dispatched), (0, 1));

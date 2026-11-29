@@ -6746,10 +6746,14 @@ impl Sim {
                     }
                 }
                 nf_game::mission::Event::MissionFailed => {
-                    // The type-3 "Mission Fail" (0x2000007), 300 ticks [M 0x182c60:45-57].
+                    // The type-3 "Mission Fail" (0x2000007): the message lives VIDEO_FRAME_RATE·4 =
+                    // 240 ticks [M 0x182c60 disasm 0x182dac-0x182dc8: `(VFR << 18) >> 16` into
+                    // Text_AddMsg's life; L ee_start_05 VIDEO_FRAME_RATE = 60]. The 300 is the
+                    // mission's own TimeOut before the menu (VFR·4 + VFR [M 0x182dd4-0x182de8]),
+                    // so the banner clears a second before the fail menu opens.
                     if let Some(t) = self.lang.as_ref().and_then(|l| l.bind(0x0200_0007)) {
                         self.hud.drop_objective_lines();
-                        self.hud.mission_msgs.push_back(Msg::new(t.to_string(), 300.0));
+                        self.hud.mission_msgs.push_back(Msg::new(t.to_string(), MISSION_FAIL_MSG_TICKS));
                     }
                 }
                 nf_game::mission::Event::PlayerDead => {} // the red fade is render-side; the menu arrives below
@@ -7421,6 +7425,11 @@ pub fn flash_mod(frame: u32) -> f32 {
 fn clock_100ths(frame: u32) -> u32 { frame * 10 / 6 }
 
 /// The Q-Claw's latch sound (`Bullet_Delete` 0x12e660:53, `$a0` = 0x28d at 0x12e74c [M]).
+/// The "Mission Fail" banner's message life: `Mission_Update` case 2 hands `Text_AddMsg` the
+/// 16-bit `(VIDEO_FRAME_RATE << 18) >> 16` = VFR·4 [M 0x182c60 disasm 0x182dac-0x182dc8], 240 at
+/// the shipped VIDEO_FRAME_RATE 60 [L ee_start_05.bin @0x30d0c8]. The case's TimeOut before the
+/// fail menu is VFR·5 = 300 [M 0x182dd4-0x182de8].
+pub const MISSION_FAIL_MSG_TICKS: f32 = 240.0;
 pub const GRAPPLE_LATCH_SFX: u32 = 0x28d;
 
 /// A rigid mesh hung on a character's datum (`AnimObjectDraw`): world = `QuatTransToMat(q, t)` · bone world.
