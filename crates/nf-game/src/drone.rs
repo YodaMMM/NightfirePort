@@ -14428,6 +14428,9 @@ pub struct Drones {
     pub mp_pro_spawn: Option<u16>,
     /// The grapple points (placement 0x3A, `Grapple_Create` 0x198298; fix-gadgets).
     pub grapple_points: Vec<crate::gadget::GrapplePoint>,
+    /// qclaw-bolt: the claw bolt's stop on a hook this tick (`bullet+0xC0` — what `Bullet_Delete`
+    /// 0x12e660:55 hands `Player_SetGrapplePoint`), taken by the Sim's latch.
+    pub claw_latch: Option<V3>,
     /// The animated SimpleScripts (`SS_Create` 0x1a9c58 / `SS_Update` 0x1a9948; map-tower2): the
     /// 07000012 lift screens, shutters and lift doors swap on their switch channels.
     pub sss: crate::ss::SsList,
@@ -14997,7 +15000,7 @@ impl Drones {
             pickups: Vec::new(), inventory: crate::pickup::Inventory::level_start(0x73, 34), taken: Vec::new(), scripts: Default::default(), player_events: Vec::new(), npc_enabled: true, hold_npcs: false, hold_active: false,
             npc_system_disabled: false,
             bond_door_skip: false, // the boot value latches at the Mission_Init site (Player_Init 0x1910f8's write)
-            spawn_counter: 0, audio: Default::default(), script_sounds: Vec::new(), map_sounds: Default::default(), music: Default::default(), attack_gate: Default::default(), alarm_music: [0; 3], voice_last: Vec::new(), patrol_cooldown: 0, saw_opp_this_frame: false, saw_opp_last_frame: false, searchlights: Default::default(), doors: Default::default(), fuseboxes: Vec::new(), wire_geo: Default::default(), sss: Default::default(), trigger_walls: Vec::new(), bullet_paths: Vec::new(), script_round_damage: Vec::new(), script_round_hits: Vec::new(), sl_shots: Vec::new(), sl_round_shots: Vec::new(), props: Default::default(), break_kills: Vec::new(), guard_break_kills: Vec::new(), breaks: Default::default(), monitors: Default::default(), mission: crate::mission::Mission::new(), mission_carry: None, mission_inited: false, mission_events: Vec::new(), useobjs: Default::default(), use_picks: Default::default(), ai_points: Vec::new(), bullet_path_weapons: Vec::new(), copters: Vec::new(), copter_paths: Vec::new(), locks: Vec::new(), grapple_points: Vec::new(), prev_event2: 0,
+            spawn_counter: 0, audio: Default::default(), script_sounds: Vec::new(), map_sounds: Default::default(), music: Default::default(), attack_gate: Default::default(), alarm_music: [0; 3], voice_last: Vec::new(), patrol_cooldown: 0, saw_opp_this_frame: false, saw_opp_last_frame: false, searchlights: Default::default(), doors: Default::default(), fuseboxes: Vec::new(), wire_geo: Default::default(), sss: Default::default(), trigger_walls: Vec::new(), bullet_paths: Vec::new(), script_round_damage: Vec::new(), script_round_hits: Vec::new(), sl_shots: Vec::new(), sl_round_shots: Vec::new(), props: Default::default(), break_kills: Vec::new(), guard_break_kills: Vec::new(), breaks: Default::default(), monitors: Default::default(), mission: crate::mission::Mission::new(), mission_carry: None, mission_inited: false, mission_events: Vec::new(), useobjs: Default::default(), use_picks: Default::default(), ai_points: Vec::new(), bullet_path_weapons: Vec::new(), copters: Vec::new(), copter_paths: Vec::new(), locks: Vec::new(), grapple_points: Vec::new(), claw_latch: None, prev_event2: 0,
             bullet_contacts_now: Vec::new(),
             bullet_contacts_prev: Vec::new(),
             prev_player_touchers: None,
@@ -17376,6 +17379,43 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                     if best.is_none_or(|(_, _, bt)| t < bt) { best = Some((i, part, t)); }
                 }
             }
+            // qclaw-bolt: the Q-Claw's bolt (`weapon_data+0x70 & 0x40` [L 0x50/0x51]) flies as a
+            // plain round (0.6667/1.3333 a tick, the first tick's `(Rand_FRand(0.5)+0.5)` step
+            // above [M Bullet_update 0x12e7b0:116-120]) and its pick segment meets a hook (class 'Q',
+            // `Grapple_Create` 0x198298) by the hook's own sphere [M Collide_PickObj 0x1eae80:91-107
+            // — `gadget::claw_hook_contact`]. The sorted list's first solid node takes the bolt [M
+            // Collide_Update 0x1ea398:216-229]: a wall or a guard nearer than the hook means no
+            // latch. On the hook the bolt stops in state 2 [M Bullet_CollisionHandler
+            // 0x12ce80:163-179] where this tick's move left it (`obj+0x30 += dir·step` ran before the
+            // collide [M 0x12e7b0:470-475]), and `Bullet_Delete` 0x12e660:50-55 plays 0x28D there and
+            // hands that position to `Player_SetGrapplePoint` — the claw_latch the Sim applies.
+            // The bolt's world stop is the CLAW's own contact rule (`segment_claw_scoped`): the
+            // handler skips the surface-byte pass for the bases 0x50/0x51 [M 0x12ce80:145-160], so a
+            // pass-surface grating every other round flies through stops the claw. On any stop the
+            // bolt has already made this tick's move [M 0x12e7b0:470-475 before the collide]: the
+            // live 07000014 trench shot's BL+0x140 (the bolt's rope end) read 0.633, 1.009, 1.676,
+            // 2.342 and held 2.342 [L PCSX2 2026-11-29, live-1129-qclaw run.txt] — the 2.342 tick's
+            // segment [1.676, 2.676] met the grating.
+            if crate::gadget::is_claw_bolt(d.weapons, b.weapon) {
+                let claw_tw = d.world.segment_claw_scoped(d.world.find_cel(b.pos), b.pos, end, flight_glass);
+                let moved = [b.pos[0] + b.dir[0] * step, b.pos[1] + b.dir[1] * step, b.pos[2] + b.dir[2] * step];
+                if let Some((_, u)) = crate::gadget::claw_hook_contact(&self.grapple_points, b.pos, end) {
+                    let frac = u / l;
+                    if claw_tw.is_none_or(|w| frac <= w) && best.is_none_or(|(_, _, dt)| frac <= dt) {
+                        b.dead = true;
+                        b.pos = moved;
+                        self.claw_latch = Some(moved);
+                        continue;
+                    }
+                }
+                if claw_tw.is_some() {
+                    // A wall, floor, ceiling or grating first: state 2 on a non-hook contact, no
+                    // latch [M Bullet_Delete 0x12e660:42-49 — the contact's class is not 'Q'].
+                    b.dead = true;
+                    b.pos = moved;
+                    continue;
+                }
+            }
             if !net_world {
                 // The round's world stop rides the game's cel-scoped pick [M Collide_Pick 0x1eb320:125
                 // candidate nodes from Collide_StraddleCels 0x1eac98 only; Bullet_update re-feeds
@@ -18650,13 +18690,14 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         let mut best = if qclaw { rec_f32(0x1c).unwrap_or(t.Autoaim_Range) } else { t.Autoaim_Range };
         // weapon-handling [M Player_AutoAim 0x1a7c98:63-78]: the Q-Claw scans ONLY the class-'Q' objects
         // (the grapple points, `Grapple_Create` 0x198298), never the drones; the object position
-        // (`obj+0x30` for a class other than 2/3 [M :113-120]); the port's point is the placement plus its
-        // object's sphere centre [S, the centre offset, not obj+0x30]. Grapple points carry an index past
+        // (`obj+0x30` for a class other than 2/3 [M :113-120]) — the placement translation, not the
+        // world-sphere centre (qclaw-bolt; the old [S] read the centre). Grapple points carry an index past
         // `GRAPPLE_AIM` in `aim_target`.
         const GRAPPLE_AIM: usize = 1 << 20;
         let mut cands: Vec<(usize, V3)> = Vec::new();
         if qclaw {
-            for (gi, g) in self.grapple_points.iter().enumerate() { cands.push((GRAPPLE_AIM + gi, g.pos)); }
+            // obj+0x30, the placement translation [M 0x1a7c98:113-120; L the live 14 bolt — GrapplePoint::origin].
+            for (gi, g) in self.grapple_points.iter().enumerate() { cands.push((GRAPPLE_AIM + gi, g.origin)); }
         } else {
             for (i, dr) in self.list.iter().enumerate() {
                 // `Check_AutoAim` (0x1a73f8): skip drawn==0 (`obj+0xFC`), dead (`+0xAC <= 0`), voice set 0xB

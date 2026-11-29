@@ -1482,7 +1482,8 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
         w.tick(nf_game::player::Input::default(), false);
     }
     let mut latched = false;
-    for _ in 0..60 {
+    // qclaw-bolt: the claw's bolt flies 0.6667 a tick [L record 0x50 +0x20] before it latches.
+    for _ in 0..150 {
         let sim = w.scene.sim.as_mut().unwrap();
         let h = sim.bond.head();
         let d = [claw_pulley[0] - h[0], claw_pulley[1] - h[1], claw_pulley[2] - h[2]];
@@ -1522,15 +1523,33 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
         if max_ox > 177.0 && hung { break; }
     }
     assert!(max_ox > 176.5, "the gantry's east extreme ~177.22 [D the key trace], got {max_ox:.2}");
-    { let sim = w.scene.sim.as_ref().unwrap(); assert!(sim.bond.pos[1] > 15.0, "Bond hangs at the pulley [M 0x192860:91-94], got {:?} grapple {} health {}", sim.bond.pos, sim.bond.grapple.is_some(), sim.drones.health.health); }
+    { let sim = w.scene.sim.as_ref().unwrap(); eprintln!("[0d] hang {:?} point {:?}", sim.bond.pos, sim.bond.grapple.as_ref().map(|g| g.point)); assert!(sim.bond.pos[1] > 15.0, "Bond hangs at the pulley [M 0x192860:91-94], got {:?} grapple {} health {}", sim.bond.pos, sim.bond.grapple.is_some(), sim.drones.health.health); }
     { let sim = w.scene.sim.as_mut().unwrap(); sim.bond.yaw = -std::f32::consts::FRAC_PI_2; sim.bond.pitch = 0.0; } // the look and the stick toward the track, while hanging
+    // qclaw-bolt: the hang hangs from the bolt's stop, short of the pulley toward the deck stance
+    // [M Bullet_Delete 0x12e660:55], so Bond hangs at x ~180.4, ~1.6 east of the old centre hang,
+    // and the old drop (stick forward for 16 ticks off the rope) lands on the trolley's raised east
+    // side (y 15.06), not the aboard plate. The re-plan: drift west on the rope (fire held, stick
+    // forward with the look west — the hang's own drift [M Player_Move 0x191dd0 through
+    // Player_SSGrapple]) to (178.6, -296.0) over the plate, then a straight drop [the landing
+    // sweep: x 178.0..179.0 at z -295..-297 all board at y 14.58 and ride; 179.5 lands on the
+    // raised side, 180.4+ misses the gantry].
+    for _ in 0..80u32 {
+        let p = w.scene.sim.as_ref().unwrap().bond.pos;
+        let (ex, ez) = (178.6 - p[0], -296.0 - p[2]);
+        if ex.abs() < 0.08 && ez.abs() < 0.08 { break; }
+        // The look is west (yaw −π/2): the stick's forward is −x, its strafe +z.
+        w.tick_fire(nf_game::player::Input { forward: (-ex).clamp(-1.0, 1.0), strafe: ez.clamp(-1.0, 1.0), ..Default::default() });
+    }
+    eprintln!("[0d] drifted to {:?}", w.scene.sim.as_ref().unwrap().bond.pos);
     for k in 0..300u32 {
-        let input = if k < 16 { nf_game::player::Input { forward: 1.0, ..Default::default() } } else { nf_game::player::Input::default() };
-        w.tick(input, false);
+        let _ = k;
+        w.tick(nf_game::player::Input::default(), false);
         if w.scene.sim.as_ref().unwrap().bond.grounded { break; }
     }
     {
         let sim = w.scene.sim.as_ref().unwrap();
+        eprintln!("[0d] the drop landed {:?} grounded {} (gantry origin {:?})", sim.bond.pos, sim.bond.grounded,
+            sim.drones.scripts.entity_matrix((0x0600_09ef, 1)).map(|m| [m[3][0], m[3][1], m[3][2]]));
         assert!(sim.bond.grounded && sim.bond.pos[1] > 13.5, "Bond lands on the gantry, got {:?}", bond_pos(&w));
         assert!(sim.drones.channels.on(0x67), "the aboard plate fires ch 0x67 [D stream 2]");
     }

@@ -832,7 +832,7 @@ impl Bond {
         }
         match self.substate {
             SS_CLIMB => self.climb_tick(world, ctx, input),
-            SS_GRAPPLE => self.grapple_tick(&input),
+            SS_GRAPPLE => self.grapple_tick(world, &input),
             SS_SWIM => self.swim_tick(world, ctx, input),
             SS_WIRE => self.wire_tick(world, ctx, input),
             SS_CREEP => self.creep_tick(world, ctx, input),
@@ -903,14 +903,10 @@ impl Bond {
     ///   with them ([M] the flags are cleared at :27-28 and only re-set from that list walk).
     /// Position is untouched: the dead branch has no `obj+0x30` writer [M 0x193600 dead branch —
     /// the death-animation-sp probe pinned the freeze].
-    pub fn dead_contacts_tick(&mut self, world: &CollisionWorld) {
-        // [M 0x1949a8:21-24 / asm 0x1949e4] the context clear precedes every arm.
-        self.icon_ctx = 0xFF;
-        // [M 0x1949a8:27-29 + the freed list] no contact flags this pass.
-        self.head_bump = false;
-        // `Player_FeetOnPoint` [M 0x1949a8:76-77] — the game's ray starts at `obj+0x30` (the
-        // frozen position) and reaches B − up·(cc+0.6) [M 0x194188:89-100]; the band is the same
-        // f32 edge the walk tick pins ([M Intersect_RayGeom 0x10a8c8; the walk tick's comment]).
+    /// `Player_FeetOnPoint` 0x194188's down-ray half: the ray from `obj+0x30` to the capsule's
+    /// lower end − up·(cc + 0.6), its hit grounding when the hit distance − 0.1 ≤ cc [M
+    /// 0x194188:89-100, :106]. Returns (the hit, the band test).
+    fn feet_probe(&self, world: &CollisionWorld) -> (Option<(f32, V3)>, bool) {
         let (_, b) = self.capsule();
         let ray = self.cc + 0.6;
         let to = [b[0], b[1] + -ray, b[2]];
@@ -921,10 +917,34 @@ impl Bond {
             let dy = self.pos[1] - hit_y;
             (dy * dy).sqrt() - 0.1 <= self.cc
         });
+        (floor, band)
+    }
+
+    /// The feet flag on a reel tick: the down-ray band of `Player_FeetOnPoint` [M 0x194188:106].
+    /// The flag's other source is the HITTEST walkable count `+0x9C` [M 0x194188:128-131], from
+    /// `Player_Collision` 0x194df0's capsule (the grapple builds the standing capsule through the
+    /// second switch's default arm [M 0x194df0:313-338]). The port reads the ray alone [S]: its
+    /// capsule straddle (`capsule_push_scoped`'s walkable) fires mid-air beside the 07000011 and
+    /// 0700000c ledges (on 07000011 it dropped Bond 9 units off the reel) and the count's
+    /// behaviour on a reel is not traced.
+    fn feet_band(&self, world: &CollisionWorld) -> bool {
+        self.feet_probe(world).1
+    }
+
+    pub fn dead_contacts_tick(&mut self, world: &CollisionWorld) {
+        // [M 0x1949a8:21-24 / asm 0x1949e4] the context clear precedes every arm.
+        self.icon_ctx = 0xFF;
+        // [M 0x1949a8:27-29 + the freed list] no contact flags this pass.
+        self.head_bump = false;
+        // `Player_FeetOnPoint` [M 0x1949a8:76-77] — the game's ray starts at `obj+0x30` (the
+        // frozen position) and reaches B − up·(cc+0.6) [M 0x194188:89-100]; the band is the same
+        // f32 edge the walk tick pins ([M Intersect_RayGeom 0x10a8c8; the walk tick's comment]).
+        let (floor, band) = self.feet_probe(world);
         // `walkable` measures the capsule's straddle contacts without applying any push: the
         // game's dead pass adds no DeltaP (the `Player_Collision` rebuild is dead) and the freed
         // hit list skips the `pos += BL+0x750` add [M 0x1949a8:131-134].
-        let (_, walkable) = world.capsule_push_scoped(self.cel, self.capsule().0, b, RADIUS, false, self.pick_ref);
+        let (ca, cb) = self.capsule();
+        let (_, walkable) = world.capsule_push_scoped(self.cel, ca, cb, RADIUS, false, self.pick_ref);
         self.grounded = walkable || band;
         self.floor_ny = match floor.as_ref() {
             Some((_, n)) if band => n[1],
@@ -988,7 +1008,7 @@ impl Bond {
     /// the hang drifts horizontally at the walk's speed, never vertically. The port eases the same
     /// lanes in `grapple_drift`, moves pos by the walk's own axis add [M the walk's application of
     /// the +0x10 quad] and holds y — the rope pin; no push rides the drift (the dead push tail).
-    fn grapple_tick(&mut self, input: &Input) {
+    fn grapple_tick(&mut self, world: &CollisionWorld, input: &Input) {
         // The grapple's own quad memset [M Player_SSGrapple 0x192860 — disasm 0x192a24-0x192a34:
         // addiu $a0=BL+0x10 / $a1=0 / $a2=0x10, jal memset (symtab 0x23653c), the delay-slot sqc2
         // copying the old quad to +0x20; only the phase-4 exit branch at 0x192a18 skips it]: the
@@ -1031,6 +1051,11 @@ impl Bond {
         self.pos = pos;
         self.vel = [0.0; 3];
         self.grounded = false;
+        // The collision pass's feet probe for the next reel tick: `Player_CollisionHandler`
+        // 0x1949a8 runs `Player_FeetOnPoint` for every substate but the climb [M 0x1949a8:33,
+        // 75-77], and the reel's early exit reads the flag it leaves [M 0x192860:89].
+        let feet = !released && self.feet_band(world);
+        if let Some(st) = self.grapple.as_mut() { st.feet = feet; }
         if released {
             self.grapple = None;
             self.grapple_drift = [0.0; 2];
@@ -3663,7 +3688,7 @@ mod tests {
         let w = room();
         let mut b = Bond::stand_at(&w, [0.0, 0.0, 0.0], 0.0);
         b.substate = SS_GRAPPLE;
-        b.grapple = Some(crate::gadget::GrappleState { point: [0.0, 2.0, 0.0], phase: 2, pull: 0.0 });
+        b.grapple = Some(crate::gadget::GrappleState { phase: 2, ..crate::gadget::GrappleState::latch([0.0, 2.0, 0.0]) });
         let hang = Input { strafe: 1.0, forward: 1.0, fire: true, ..Default::default() };
         for _ in 0..30 { b.tick(&w, &hang); }
         assert_eq!(b.substate, SS_GRAPPLE, "the held fire keeps the hang");
@@ -3672,6 +3697,35 @@ mod tests {
         let mut b = Bond::stand_at(&w, [0.0, 0.0, 0.0], 0.0);
         for _ in 0..10 { b.tick(&w, &Input { strafe: 1.0, ..Default::default() }); }
         assert!(b.move_local[0] != 0.0, "sister: the on-foot strafe sets x: {:?}", b.move_local);
+    }
+
+    /// The reel's feet exit [M Player_SSGrapple 0x192860:51-52, :85-90 → :65, :68-72]: with the
+    /// 15-tick hold `+0x15E` (`Player_SetGrapplePoint` 0x195da0:23) run out, a reel whose feet the
+    /// collision pass finds on the floor (`Player_FeetOnPoint` [M 0x1949a8:75-77]) goes to phase 4
+    /// and the next tick returns Bond to the walk. A reel dragged along the floor ends on tick 16;
+    /// sister: a reel straight up leaves the floor and keeps going.
+    #[test]
+    fn a_reel_dragged_along_the_floor_ends_once_the_15_tick_hold_runs_out() {
+        let w = room();
+        let held = Input { fire: true, ..Default::default() };
+        let mut b = Bond::stand_at(&w, [0.0, 0.0, -10.0], 0.0);
+        b.substate = SS_GRAPPLE;
+        b.grapple = Some(crate::gadget::GrappleState::latch([-19.0, 0.0, -10.0]));
+        let mut ended = None;
+        for t in 1..=40 {
+            b.tick(&w, &held);
+            if b.substate != SS_GRAPPLE { ended = Some(t); break; }
+            if t == 15 { assert_eq!(b.grapple.as_ref().map(|g| g.phase), Some(4), "tick 15: the hold is out, the feet are down → phase 4"); }
+        }
+        assert_eq!(ended, Some(16), "the floor-dragged reel ends the tick after the hold runs out");
+        assert!(b.grapple.is_none());
+        assert!(b.pos[0] > -10.0, "Bond stopped well short of the point: {:?}", b.pos);
+        // Sister: straight up, the feet leave the floor before the hold ends.
+        let mut b = Bond::stand_at(&w, [0.0, 0.0, -10.0], 0.0);
+        b.substate = SS_GRAPPLE;
+        b.grapple = Some(crate::gadget::GrappleState::latch([0.0, 30.0, -10.0]));
+        for _ in 0..40 { b.tick(&w, &held); }
+        assert_eq!(b.substate, SS_GRAPPLE, "the upward reel keeps going");
     }
 
     /// regression-read-player-move: the walk lanes must not ride into the hang. `Player_SSGrapple`
@@ -3689,7 +3743,7 @@ mod tests {
         for _ in 0..10 { b.tick(&w, &Input { strafe: 1.0, ..Default::default() }); }
         assert!(b.move_local[0] != 0.0, "pre: the walk set the x lane: {:?}", b.move_local);
         b.substate = SS_GRAPPLE;
-        b.grapple = Some(crate::gadget::GrappleState { point: [0.0, 2.0, 0.0], phase: 2, pull: 0.0 });
+        b.grapple = Some(crate::gadget::GrappleState { phase: 2, ..crate::gadget::GrappleState::latch([0.0, 2.0, 0.0]) });
         let hang = Input { fire: true, ..Default::default() };
         for _ in 0..30 { b.tick(&w, &hang); }
         assert_eq!(b.substate, SS_GRAPPLE, "the held fire keeps the hang");

@@ -84,6 +84,7 @@ fn the_claw_draws_and_the_held_fire_latches_reels_and_hangs_with_no_beam_and_no_
     }
     // HOLD the fire: latch (substate 2), reel, hang — never a beam, never a decal.
     let mut hung = false;
+    let mut latched = false;
     for _ in 0..1200 {
         let (turn, look) = aim_inputs(&scene, TARGET);
         scene.sim.as_mut().unwrap().step_bond(Input { turn, look, ..Default::default() }, true, false, false);
@@ -93,11 +94,13 @@ fn the_claw_draws_and_the_held_fire_latches_reels_and_hangs_with_no_beam_and_no_
             "the claw (0x50) is NOT a laser weapon — the old is_laser_weapon drew the 'bullet impact' beam");
         assert!(holes(sim).is_empty(),
             "the claw bolt spawns no bullet decals [M Effect_Create 0x1ce688's kind-0 dispatch]");
-        if sim.bond.grapple.as_ref().map(|g| g.phase) == Some(2) {
-            let d = dist(sim.bond.pos, TARGET);
-            if d < 2.5 { hung = true; break; }
+        // qclaw-bolt: the latch waits for the bolt's flight; the hang is within 2.0 of the bolt's
+        // stop on the hook [M Bullet_Delete 0x12e660:55; 0x192860:92-93].
+        latched |= sim.bond.grapple.is_some();
+        if let Some(g) = sim.bond.grapple.as_ref() {
+            if g.phase == 2 && dist(sim.bond.pos, g.point) < 2.0 && dist(g.point, TARGET) < 1.4 { hung = true; break; }
         }
-        assert!(!(sim.bond.substate == nf_game::player::SS_WALK && sim.bond.grapple.is_none()),
+        assert!(!(latched && sim.bond.substate == nf_game::player::SS_WALK && sim.bond.grapple.is_none()),
             "the grapple must not detach while the fire is held [M 0x192860:57-62]");
     }
     {

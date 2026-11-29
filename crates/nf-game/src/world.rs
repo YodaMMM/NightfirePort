@@ -2229,6 +2229,59 @@ impl CollisionWorld {
         nodes.into_values().filter(|&(_, k)| !aim_drops(stat.pass[k], stat.mats[k], glass)).map(|(t, _)| t).min_by(f32::total_cmp)
     }
 
+    /// The Q-Claw bolt's world stop on one flight segment, in the fraction of `from → to`. The
+    /// claw's contact rule differs from every other round's in one arm: `Bullet_CollisionHandler`
+    /// 0x12ce80:145-160 skips the surface-byte pass (`hit+0x50 & 0x40` → pass, the `& 0x80` roll)
+    /// for the weapon bases 0x50/0x51, so the bolt passes a contact only on its HITDATA+0x51 bit 1
+    /// (the node flags: a glist node / cel with 0x40 [M Collide_Intersect 0x1ebaa8:93-97,
+    /// :142-145]; the surface byte's 0x40/0x80 only feed the intersect's local drop test and never
+    /// reach +0x51 [M 0x1ebaa8:304-310]) or on the glass pass (surface 0x10 with the record's
+    /// `+0x6c & 0x800` clear [M 0x12ce80:136-139]). So a pass-surface triangle that every bullet
+    /// flies through — a vent grating's 0x40 mesh — stops the claw. The cel scope, the missile
+    /// cage and the dynamic set are the flight's own (`segment_flight_scoped`).
+    pub fn segment_claw_scoped(&self, cell: Option<usize>, from: V3, to: V3, glass: bool) -> Option<f32> {
+        let d = sub(to, from);
+        let mut best = None::<f32>;
+        let claw_pass = |pass: bool, mat: u8| pass || (glass && mat & 0x3f == 0x10);
+        let scoped_runs = cell.filter(|&c| self.scope.as_ref().is_some_and(|sc| c < sc.graph.cells.len()))
+            .and_then(|c| self.scoped_runs(c, &mut Self::ray_portal_hit(from, to)));
+        match scoped_runs {
+            Some(runs) => {
+                for r in &runs {
+                    let o = &self.stat.objects[*r as usize];
+                    for k in o.tris.clone() {
+                        if claw_pass(self.stat.pass[k], self.stat.mats[k]) { continue; }
+                        if let Some(tt) = ray_tri_t(from, d, &self.stat.tris[k]) { if best.is_none_or(|b| tt < b) { best = Some(tt); } }
+                    }
+                }
+            }
+            None => {
+                for o in along(&self.stat, from, to) {
+                    for k in o.tris.clone() {
+                        if claw_pass(self.stat.pass[k], self.stat.mats[k]) { continue; }
+                        if let Some(tt) = ray_tri_t(from, d, &self.stat.tris[k]) { if best.is_none_or(|b| tt < b) { best = Some(tt); } }
+                    }
+                }
+            }
+        }
+        let dynamic = self.dynamic.read().unwrap();
+        for o in along(&self.missile, from, to) {
+            for k in o.tris.clone() {
+                if claw_pass(self.missile.pass[k], self.missile.mats[k]) { continue; }
+                if let Some(tt) = ray_tri_t(from, d, &self.missile.tris[k]) { if best.is_none_or(|b| tt < b) { best = Some(tt); } }
+            }
+        }
+        for (i, o) in dynamic.geo.objects.iter().enumerate() {
+            if dynamic.movers.get(i).is_some_and(|&(id, _, _)| id & PANE_PART != 0) { continue; }
+            if !seg_box(from, d, o.lo, o.hi) { continue; }
+            for k in o.tris.clone() {
+                if claw_pass(dynamic.geo.pass[k], dynamic.geo.mats[k]) { continue; }
+                if let Some(tt) = ray_tri_t(from, d, &dynamic.geo.tris[k]) { if best.is_none_or(|b| tt < b) { best = Some(tt); } }
+            }
+        }
+        best
+    }
+
     /// The flat twin of [`CollisionWorld::segment_flight_scoped`] (no cel scope).
     pub fn segment_flight(&self, from: V3, to: V3, glass: bool) -> Option<f32> {
         self.segment_in_sets_drop_pass_glass(from, to, true, true, glass)
