@@ -41,4 +41,7 @@ draws no stand-idle Rand, Idle did). Fixes 2-3 only change blast hits on the lis
 
 - `nf-game --lib guard_idle_tests`: 3/3 pass; all 3 fail on the old code (checked with the old
   drone.rs and the same tests).
-- walkreal / live binaries: see the branch's final message.
+- walkreal_0700001b_live: 16 pass, 3 red (the three `walk_arrival_to_drakes_defeat_on_real_health*`
+  walks: Bond dies at the console phase, every recorded hit from the skin-0x78 astronauts, none from
+  #140, so it is the moved stream; not re-tuned).
+- fix_finale_live 5/5, walkreal_07000005_live 17/17, walkreal_07000002_live 5/5.
