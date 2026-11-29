@@ -17598,15 +17598,15 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             // = the damage (EXPLODEINFO+0x28; zeroed when r < 0.5), the 200s are u8 args, not damage
             // [M-dis 0x17cc1c-0x17cd60]. The damage is the game's 0.5 (Explode_Create stores its
             // third float, f14, at EXPLODEINFO+0x28 [M 0x17cbd0:79 `+0x28 = param_3`] — the same
-            // slot the mine's param 0 and the grenade's weapon_data+0x0C fill). The port used
-            // 200.0 here, 400 times the game's: a console blast took up to 80 of Bond's health on
-            // Agent. The blast sits at the destroyed monitor's own position (obj+0x80), not the
-            // first state-3 monitor in the list. The radius and scale keep the 3.0 stand-in —
-            // `Monitors` stores no per-monitor r (obj+0x8C) yet [D monitor.rs], so the exact
-            // (r, 0.5, r·6) triple still awaits the radius plumbing at creation.
+            // slot the mine's param 0 and the grenade's weapon_data+0x0C fill). The blast sits at
+            // the destroyed monitor's own world sphere centre (obj+0x80) with its own r: the
+            // consoles' glist radii are 0.25-0.58 [D every level's 0x30 placements], so most
+            // console blasts fall under Explode_Create's 0.5 gate (no damage, no shake
+            // [M 0x17cbd0:60-65]). The old 3.0 stand-in radius shook the view and hurt anyone
+            // within 3 u of a shot-out screen.
             if !net_world {
-                if let Some(p) = self.monitors.bullet_hit(b.pos, end, b.damage) {
-                    self.pending_blasts.push((p, 3.0, 0.5, usize::MAX, 0, 0x0600_0027, 3.0, 0));
+                if let Some(mb) = self.monitors.bullet_hit(b.pos, end, b.damage) {
+                    self.pending_blasts.push((mb.pos, mb.radius, mb.damage, usize::MAX, 0, crate::monitor::BLAST_SCRIPT, mb.scale, 0));
                 }
             }
             // The 0x54 camera-subject detector rides the same pass (a shot marker, not a solid

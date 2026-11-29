@@ -256,7 +256,7 @@ fn monitor_console_shows_the_camera_view_and_e_walks_forward_then_exits() {
 #[test]
 fn cooldown_counts_one_state_per_tick() {
     use nf_game::monitor::{Monitor, Monitors};
-    let mut m = Monitors { list: vec![Monitor { placement: 0, pos: [0.0; 3], group: 1, health: 0.0, state: 9, watched: None }] };
+    let mut m = Monitors { list: vec![Monitor { placement: 0, pos: [0.0; 3], group: 1, health: 0.0, state: 9, watched: None, sph_c: [0.0; 3], radius: 0.0 }] };
     let mut sensors = nf_game::sensor::Sensors { list: Vec::new(), heard: Default::default() };
     let mut ch = nf_game::triggers::Channels::default();
     let mut seen = Vec::new();
