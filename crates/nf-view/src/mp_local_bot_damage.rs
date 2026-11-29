@@ -281,6 +281,12 @@ fn launcher_hits(h: &mut HeadlessApp, w: u8, n: usize) -> Vec<f32> {
             let l = sim.mp_local_slot;
             if sim.mp_hp[l] > 0.0 { sim.mp_hp[l] = sim.mp_hp[l].max(100.0); }
             if let Some(m) = sim.mp.as_mut() { m.bots[0].brain.vars.arsenal.armour = 0; }
+            // Keep the launcher fed: an empty launcher auto-switches, and a round still in flight
+            // would then land while another weapon is held.
+            if sim.gun.weapon == w && sim.gun.clip <= 1 {
+                let wd = sim.weapons.clone();
+                sim.drones.inventory.equip_ammo(&wd, w as usize, (wd.clip_size(w as usize).max(1) * 2) as i16);
+            }
         }
         let (hp, dead) = { let b = &h.app.scene.sim.as_ref().unwrap().mp.as_ref().unwrap().bots[0]; (b.health, b.dead) };
         if t % 600 == 0 {
@@ -362,7 +368,15 @@ fn local_match_listed_launcher_rounds_hurt_bots_by_their_blast_only() {
     let ctl = launcher_hits(&mut h, 0x2d, 3);
     eprintln!("[bot-gate] 0x2d losses {ctl:?} (blast cap {cap})");
     assert!(ctl.iter().any(|&l| l > cap + 1.0), "no AT-420 twin hit hurt beyond its blast: {ctl:?}");
-    // The listed launcher: no hit beyond the blast.
+    // The listed launcher: no hit beyond the blast. The bot starts this phase at full health: the
+    // twin's direct contact is the round's HITTEST+0x90 = 1.0 [M Bullet_update 0x12e7b0:399 — the
+    // impact rockets 0x2A/0x2C-0x2F carry 1.0 while +0x08 > 0], not the record's 100, so the three
+    // twin hits no longer kill the 300-health bot (the old harness relied on that death's respawn);
+    // a bot left at ~95 dies inside the 0x2f phase's ammo and the last in-flight round lands after
+    // the empty launcher's auto-switch.
+    if let Some(m) = h.app.scene.sim.as_mut().unwrap().mp.as_mut() {
+        if !m.bots[0].dead { m.bots[0].health = 300.0; }
+    }
     let gated = launcher_hits(&mut h, 0x2f, 3);
     eprintln!("[bot-gate] 0x2f losses {gated:?} (blast cap {cap})");
     assert!(gated.iter().all(|&l| l <= cap + 0.01), "a 0x2f rocket hurt a bot beyond its blast: {gated:?}");
