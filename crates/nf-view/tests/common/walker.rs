@@ -1228,7 +1228,7 @@ impl Walker {
             surfaces: sim.surfaces.as_ref(), voices: sim.voices.as_deref(), difficulty: sim.drones.difficulty,
             ai_points: &sim.ai_points,
         };
-        let torso = [d.pos[0], d.pos[1] + 0.3, d.pos[2]];
+        let torso = aim_anchor(sim, di);
         let mut best: Option<(f32, V3)> = None;
         for b in d.hit_boxes(&data) {
             let c = [b.m[3][0], b.m[3][1], b.m[3][2]];
@@ -1359,7 +1359,7 @@ impl Walker {
                 // Re-pick the exposed part periodically: the guard animates, a part clears or buries.
                 if t % 30 == 0 { aim = self.exposed_aim(di); }
                 let (bp, dp) = (sim.bond.pos, sim.drones.list[di].pos);
-                let at = aim.unwrap_or([dp[0], dp[1] + 0.3, dp[2]]);
+                let at = aim.unwrap_or_else(|| aim_anchor(sim, di));
                 // The friendly-fire line gate (the 01 escort's shield): the game's bullets hit
                 // ANY drone — Drone_CollisionHandler 0x140968:85-95 hands every +0xD0 contact to
                 // NDrone2_DealWithObjHit with no team gate (Collide_PickObj 0x1eae80:26-30 drops
