@@ -1,7 +1,9 @@
 # Pack cut-scene start: the 20-frame fade hold (s/pack-nis-1129)
 
 Moves the shared random stream on levels with pack cut-scenes (02, 07, 08, 0b, 14, 16, 4a): each
-pack scene now starts one simulated tick later, after a 19-frame freeze. Walks were not re-tuned.
+pack scene now starts one simulated tick later, after a 19-frame freeze. Walks were not re-tuned:
+walkreal_07000008 (4 real-damage walks) and walkreal_07000014 (2 walks + the sabotage leg) go red
+here and are green on master.
 
 ## The game's path [M]
 
@@ -88,6 +90,17 @@ second press.
   lobby scene SP #276: no start on the trigger tick, alpha one step, 19 frozen frames (scripts
   hold, frame counter runs), start on the 20th. Fails on the old code (latch disabled: panics at
   "the first trigger latches SP+0x38").
+
+- The two walkers' `wait_enabled` now also wait out `Drones::pack_hold`: the freeze comes before
+  the scene disables Bond, so the old check returned on the first frozen frame.
+- `walkreal_0700004a_live` 4/4, `walkreal_07000007_live` 6/6, `interactables_07000014_live` 10/10,
+  `capture_placement_07000014_live` 1/1: green.
+- `walkreal_07000008_live`: 3/7. Red: the four real-damage walks (deaths at tick 5018 and 22631, a
+  6000-tick wedge at the stair head). The plain walk passes.
+- `walkreal_07000014_live`: 7/10. Red: `walk_the_infiltration_to_the_delta_exit` and the sabotage
+  leg (6000-tick wedge at node 63, 1.7 from the target beside the open door at (-29.9, 1.2, 23.7)),
+  and the 00 Agent real-damage walk (death at tick 16659). Master passes both binaries (run
+  11-29 on 600662140). The cause is the shifted timeline after the pack scenes; not traced further.
 
 ## Not proven
 
