@@ -573,9 +573,19 @@ fn ray_closest_t(a: V3, dir: V3, p: V3, max_dist: f32) -> Option<f32> {
 /// detaches the tick it is RELEASED [M 0x192860:56-66 — `Input_Action(9,1)` non-zero commits the
 /// wish velocity +0x10..0x1F → +0x20..0x2F and stays; zero → phase 4]. Returns whether the grapple
 /// detached this tick.
-pub fn grapple_tick(pos: &mut V3, state: &mut GrappleState, fire: bool) -> bool {
+///
+/// The multiplayer reel's early exit [M 0x192860:85-90 → :65 phase 4, then :68-72 the next tick's
+/// `Player_ChangeSubState(0)`]: in a match, `Collide_LineOfSight(obj+0x30, point, …, 8)` failing
+/// (`los_clear(pos, point)` false, the caller's ray) ends the reel. Single-player never casts it
+/// (the `&&` on `MPSettings+0x180` short-circuits).
+pub fn grapple_tick(pos: &mut V3, state: &mut GrappleState, fire: bool, los_clear: impl FnOnce(V3, V3) -> bool) -> bool {
     match state.phase {
         1 => {
+            // The line-of-sight exit comes before the arrival test [M 0x192860:85-90].
+            if state.mp && !los_clear(*pos, state.point) {
+                state.phase = 4; // [M :65]
+                return false;
+            }
             // The reel: no fire test [M 0x192860:79-121]; the pull cap is 1.5 single-player and
             // 0.5 in a match [M 0x192860:96-101].
             state.pull = (state.pull + 0.05).min(grapple_pull_cap(state.mp));
@@ -594,6 +604,8 @@ pub fn grapple_tick(pos: &mut V3, state: &mut GrappleState, fire: bool) -> bool 
             // detaches [M 0x192860:64-66 — phase 4]. The return is the detach.
             !fire
         }
+        // Phase 4: back to the walk substate [M 0x192860:68-72].
+        4 => true,
         _ => false,
     }
 }
@@ -613,16 +625,16 @@ mod grapple_tests {
         let mut ticks = 0;
         // The reel runs with the fire HELD (phase 1 reads no fire input [M 0x192860:79-121]).
         while state.phase == 1 && ticks < 600 {
-            grapple_tick(&mut pos, &mut state, true);
+            grapple_tick(&mut pos, &mut state, true, |_, _| true);
             ticks += 1;
         }
         assert_eq!(state.phase, 2, "the reel arrives (the distance < 2.0 [M 0x192860:91-94])");
         let d = ((pos[0] - point[0]).powi(2) + (pos[1] - point[1]).powi(2) + (pos[2] - point[2]).powi(2)).sqrt();
         assert!(d < 2.5, "Bond hangs within reach of the point (got {d:.2})");
         // The hang holds while the fire stays held [M 0x192860:57-62].
-        for _ in 0..30 { assert!(!grapple_tick(&mut pos, &mut state, true), "held fire must NOT detach"); }
+        for _ in 0..30 { assert!(!grapple_tick(&mut pos, &mut state, true, |_, _| true), "held fire must NOT detach"); }
         // The RELEASE detaches [M 0x192860:64-66].
-        assert!(grapple_tick(&mut pos, &mut state, false), "the fire release detaches");
+        assert!(grapple_tick(&mut pos, &mut state, false, |_, _| true), "the fire release detaches");
     }
 
     /// audit-mp-arenas: `Player_SSGrapple` 0x192860:96-101 caps the reel at 0.5 per tick in a
@@ -637,7 +649,7 @@ mod grapple_tests {
             let (mut ticks, mut max_step) = (0, 0.0f32);
             while state.phase == 1 && ticks < 2000 {
                 let z = pos[2];
-                grapple_tick(&mut pos, &mut state, true);
+                grapple_tick(&mut pos, &mut state, true, |_, _| true);
                 max_step = max_step.max(pos[2] - z);
                 ticks += 1;
             }
@@ -648,6 +660,26 @@ mod grapple_tests {
         assert!((sp_step - 1.5).abs() < 1e-4 && (sp_pull - 1.5).abs() < 1e-4, "SP reel: 1.5 a tick (got {sp_step})");
         assert!((mp_step - 0.5).abs() < 1e-4 && (mp_pull - 0.5).abs() < 1e-4, "match reel: 0.5 a tick (got {mp_step})");
         assert!(mp_ticks > 2 * sp_ticks, "the match reel is the slow one ({mp_ticks} vs {sp_ticks} ticks)");
+    }
+
+    /// `Player_SSGrapple` 0x192860:85-90: in a match a blocked line from Bond to the point ends
+    /// the reel (phase 4, the walk the next tick [M :65, :68-72]); single-player never casts the
+    /// line. Red on the old code: the port's reel had no line test, so a blocked match reel kept
+    /// pulling.
+    #[test]
+    fn a_match_reel_drops_on_a_blocked_line_and_single_player_casts_none() {
+        let mut pos = [0.0f32; 3];
+        let mut state = GrappleState { point: [100.0, 0.0, 0.0], phase: 1, pull: 0.0, mp: false };
+        grapple_tick(&mut pos, &mut state, true, |_, _| panic!("single-player casts no line"));
+        assert_eq!(state.phase, 1);
+        let mut state = GrappleState { point: [100.0, 0.0, 0.0], phase: 1, pull: 0.0, mp: true };
+        assert!(!grapple_tick(&mut pos, &mut state, true, |_, _| true));
+        assert_eq!(state.phase, 1, "MP: a clear line keeps reeling");
+        let x = pos[0];
+        assert!(!grapple_tick(&mut pos, &mut state, true, |_, _| false));
+        assert_eq!(state.phase, 4, "MP: a blocked line -> phase 4");
+        assert_eq!(pos[0], x, "the dropped tick does not pull");
+        assert!(grapple_tick(&mut pos, &mut state, true, |_, _| true), "phase 4 detaches the next tick");
     }
 
     #[test]

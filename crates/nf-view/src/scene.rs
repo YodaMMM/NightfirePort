@@ -434,6 +434,7 @@ pub struct MissileCam {
 static ENV_MPBODY_DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 static ENV_BOTLOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 static ENV_MP_OBJLOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static ENV_MP_HPLOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 fn env_flag(cell: &'static std::sync::OnceLock<bool>, name: &str) -> bool {
     *cell.get_or_init(|| std::env::var_os(name).is_some())
 }
@@ -523,6 +524,8 @@ pub struct Sim {
     /// arena on every machine → the same table.
     pub mp_bot_weapons: Option<nf_game::mp::botweap::BotWeaponTable>,
     pub mp_dead_ticks: [u32; nf_net::MAX_AGENTS],
+    /// NF_MP_HPLOG's last line per slot (test aid only; never read by the sim).
+    pub mp_hp_log_last: [Option<(u32, u32, Option<(u8, i32, bool)>)>; nf_net::MAX_AGENTS],
     /// mp-bot-drops: per slot, a dead bot's pending `DroneWeap_DropWeapon` 0x17a2a0. A shot / punch
     /// death enters `BotDeathAnim` 0xF2, whose UPDATE (msg 3) drops the gun [M 0x175508 case 3]: 1 on
     /// the death tick, 2 from the next tick's start, dropped at that tick's bot pass. A blast death
@@ -2627,6 +2630,9 @@ impl Sim {
         // mp-bot-drops: `BotDeathAnim`'s UPDATE drops the gun [M 0x175508 case 3] — the tick
         // after the death, at the bots' pass, before the brains step.
         self.mp_bot_drops_due(2);
+        // Test aid (NF_MP_HPLOG=1, the two-instance player-rules check): one line whenever a
+        // human slot's health, armour or grapple state changed over the last tick. Read only.
+        if self.mp.is_some() && env_flag(&ENV_MP_HPLOG, "NF_MP_HPLOG") { self.mp_hp_log(); }
         // The local health block's arm: `Player_HandlePain` takes the match arm (the Player Mods
         // block, no difficulty factor) whenever a match runs [M 0x1902c8:28-53].
         self.drones.health.mp_rules = self.mp.as_ref().map(|m| nf_game::mp::combat::PainRules::new(&self.tuning, m.settings.location_damage != 0, m.settings.capture_reward != 0));
@@ -11656,6 +11662,7 @@ pub fn build(level: &Level, cels_only: bool, skeletons: &HashMap<u8, Skeleton>, 
             mp_bot_weapons: None,
             mp_armour: [0.0; nf_net::MAX_AGENTS],
             mp_dead_ticks: [0; nf_net::MAX_AGENTS],
+            mp_hp_log_last: [None; nf_net::MAX_AGENTS],
             mp_bot_drop: [0; nf_net::MAX_AGENTS],
             mp_bond_hurt_explosive: false,
             net_row: None,
@@ -17119,3 +17126,27 @@ fn gt_barrel_spin(scene: &Scene, p: &mut [Mat4], attach_base: usize) {
         }
     }
 }
+
+impl Sim {
+    /// NF_MP_HPLOG's line per human slot (see the call in the match prologue): health, armour and
+    /// the grapple (phase, pull) when any of them changed. The local slot reads the local health
+    /// block; online the other slots read the per-slot combat rows. Reads only, no sim state.
+    fn mp_hp_log(&mut self) {
+        let local = self.mp_local_slot;
+        let online = self.net_rng.is_some() || self.net_rng_shared.is_some();
+        for slot in 0..nf_net::MAX_AGENTS {
+            let b = if slot == local { Some(&self.bond) } else { self.mp_bonds[slot].as_ref() };
+            let Some(b) = b else { continue };
+            let (hp, armour) = if slot == local { (self.drones.health.health, self.drones.health.armour) }
+                else if online { (self.mp_hp[slot], self.mp_armour[slot]) } else { continue };
+            let g = b.grapple.as_ref().map(|g| (g.phase, (g.pull * 1000.0).round() as i32, g.mp));
+            let row = (hp.to_bits(), armour.to_bits(), g);
+            if self.mp_hp_log_last[slot] == Some(row) { continue; }
+            self.mp_hp_log_last[slot] = Some(row);
+            let gs = g.map_or("-".to_string(), |(ph, pull, mp)| format!("phase {ph} pull {:.3} mp {mp}", pull as f32 / 1000.0));
+            eprintln!("[hplog] f{} slot {slot} hp {hp:.2} armour {armour:.2} grapple {gs} pos ({:.2}, {:.2}, {:.2})",
+                self.drones.frame, b.pos[0], b.pos[1], b.pos[2]);
+        }
+    }
+}
+

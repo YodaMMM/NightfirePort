@@ -626,6 +626,22 @@ fn face_other_aid(sim: &mut scene::Sim) -> bool {
     true
 }
 
+/// Test aid (NF_MP_ARMOUR="<slot>:<amount>[,…]", the two-instance armour check): those humans
+/// start the match with that much armour, on every machine (the env rides every window). Online
+/// from `place_aid`; a windowed `--mp-match` local match after its load.
+pub fn armour_aid(sim: &mut scene::Sim) {
+    let local = sim.mp_local_slot;
+    let Ok(v) = std::env::var("NF_MP_ARMOUR") else { return };
+    for part in v.split(',') {
+        let Some((sl, a)) = part.split_once(':') else { continue };
+        let (Ok(sl), Ok(a)) = (sl.trim().parse::<usize>(), a.trim().parse::<f32>()) else { continue };
+        if sl >= sim.mp_armour.len() { continue; }
+        sim.mp_armour[sl] = a;
+        if sl == local { sim.drones.health.armour = a; }
+        eprintln!("[net] armour aid: slot {sl} armour {a}");
+    }
+}
+
 /// Test aid (NF_MP_PLACE="<slot>:x,y,z[;…]", mp-drops two-window check): at the online match start
 /// those slots' bodies stand at those points — identically on every machine (the env rides every
 /// window; the positions are in the lockstep hash), so a pickup across the arena is a short walk.
@@ -644,6 +660,7 @@ fn place_aid(sim: &mut scene::Sim) {
         if let Some(m) = sim.mp.as_mut() { m.set_slot(sl, bp); }
         eprintln!("[net] place aid: slot {sl} at {bp:?}");
     }
+    armour_aid(sim);
     // NF_MP_PLACE_OBJ="<slot>:<obj>:dx,dz[;…]" (mp-scenarios-full): the same, at a scenario
     // object's position plus (dx, dz), obj = site | hill | bp | ge0 | ge1 | flag0 | flag1 |
     // base0 | base1 | esp0 | esp1 | up<n>. The objects' places come from the shared seed, so a
@@ -7951,7 +7968,9 @@ pub fn run() -> Result<()> {
             // in 10 s, straight to the debriefing); NF_NET_TIME=seconds as on the flag host.
             st.time_limit = std::env::var("NF_NET_TIME").ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(10 * 60);
             for (slot, &c) in v.iter().skip(2).enumerate() { if slot < nf_game::mp::MP_MAX_SLOTS { st.players[slot].skin = c; } }
-            load_mp_carry(&iso, &level, all, None, st)?
+            let mut sc = load_mp_carry(&iso, &level, all, None, st)?;
+            if let Some(sim) = sc.sim.as_mut() { armour_aid(sim); }
+            sc
         }
         else if args.iter().any(|a| a == "--mp") { load_mp(&iso, &level, all)? }
         // Render aid: `--difficulty N` loads at that difficulty (3 = Agent, whose keypads are not
@@ -8702,6 +8721,9 @@ pub fn run() -> Result<()> {
         // [M GunImp_Create 0x131f20:52-63]) on the flag path.
         if let Some(g) = std::env::var("NF_NET_GUNS").ok().and_then(|v| v.parse::<u32>().ok()) { st.gun_emplacements = g; }
         if let Some(w) = std::env::var("NF_NET_WSET").ok().and_then(|v| v.parse::<u32>().ok()) { st.weapon_set = w; }
+        // Test aid (NF_NET_GRAPPLE=0|1): the Enviro-Mods Grapple row (+0x1D0, the spawn kit's
+        // Q-Claw [M MP_EquipPlayer 0x1855f8:27-34]) on the flag path.
+        if let Some(g) = std::env::var("NF_NET_GRAPPLE").ok().and_then(|v| v.parse::<u32>().ok()) { st.grapple = g; }
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(1);
         st.seed = nanos | 1;
         app.net_armed = Some(st);

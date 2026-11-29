@@ -100,21 +100,24 @@ fn the_match_claw_reels_at_half_a_unit_per_tick() {
             let g = w.scene.sim.as_ref().unwrap().bond.grapple.clone().unwrap();
             assert!(g.mp, "{level:08x} point {pi}: the match latch carries the MP flag");
             let mut prev = w.scene.sim.as_ref().unwrap().bond.pos;
-            let (mut max_step, mut max_pull, mut ticks) = (0.0f32, 0.0f32, 0);
+            let (mut max_step, mut max_pull, mut ticks, mut end_phase) = (0.0f32, 0.0f32, 0, None);
             while ticks < 600 {
                 w.tick_fire(Input::default());
                 ticks += 1;
                 let sim = w.scene.sim.as_ref().unwrap();
                 let Some(g) = sim.bond.grapple.as_ref() else { break };
-                if g.phase != 1 { break; }
+                if g.phase != 1 { end_phase = Some(g.phase); break; }
                 max_step = max_step.max(dist(sim.bond.pos, prev));
                 max_pull = max_pull.max(g.pull);
                 prev = sim.bond.pos;
             }
-            eprintln!("{level:08x} point {pi} {point:?}: stand {stand:?}, reel {ticks} ticks, max step {max_step:.3}, max pull {max_pull:.3}");
+            eprintln!("{level:08x} point {pi} {point:?}: stand {stand:?}, reel {ticks} ticks, max step {max_step:.3}, max pull {max_pull:.3}, end phase {end_phase:?}");
             if max_pull < 0.45 { continue; } // too short a reel to reach the cap: try the next point
             assert!(max_step <= 0.5 + 1e-3, "{level:08x}: a match reel step past the 0.5 cap: {max_step:.3} [M 0x192860:96-101]");
             assert!((max_pull - 0.5).abs() < 1e-3, "{level:08x}: the match pull caps at 0.5, got {max_pull:.3}");
+            // The match reel's line-of-sight exit [M 0x192860:85-90] must not cut a clear reel:
+            // this one arrives and hangs (phase 2), it is not dropped (phase 4).
+            assert_eq!(end_phase, Some(2), "{level:08x}: the clear match reel arrives and hangs");
             return;
         }
     }
