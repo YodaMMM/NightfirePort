@@ -14,12 +14,28 @@ fn stand_at_ss(sim: &mut nf_view::scene::Sim, ss_i: usize) {
     assert!(usepick::stand_in_front(sim, &tris, sph), "a stand in front of SS #{ss_i}'s faces");
 }
 
+/// 07000002 opens on its intro scene with Bond disabled, and the use key runs nothing then:
+/// `Player_Update` 0x193600:80-87 returns before any input arm while `BLData+0x94A != 1`
+/// (a script's `Player_Disable(player, 0)` writes it [M 0x195f70:16]). A player presses E after
+/// the scene hands Bond back, so the pins skip the scene with the game's own skip action first.
+fn past_intro(sim: &mut nf_view::scene::Sim) {
+    sim.step_bond(Default::default(), false, false, false);
+    for _ in 0..2000 {
+        if !sim.disabled { break; }
+        sim.drones.scripts.skip_request = true;
+        sim.step_bond(Default::default(), false, false, false);
+    }
+    assert!(!sim.disabled, "the 07000002 intro never handed Bond back");
+    for _ in 0..10 { sim.step_bond(Default::default(), false, false, false); }
+}
+
 #[test]
 fn the_use_key_activates_an_ss_grate() {
     let iso = std::env::var("NF_ISO").expect("NF_ISO");
     let mut scene = nf_view::load(&iso, "07000002.bin", false).expect("load");
     {
         let sim = scene.sim.as_mut().unwrap();
+        past_intro(sim);
         let s = &sim.drones.sss.list[9];
         assert_eq!(s.placement, 308);
         assert!(s.mask & 4 != 0 && s.state != 0, "ss #9 is the E-armed hatch");
@@ -53,6 +69,7 @@ fn open_by_use(sim_has: &mut nf_view::scene::Scene, ss_i: usize) {
         let p = sim.drones.sss.list[ss_i].pos();
         (p, sim.drones.sss.list[ss_i].placement)
     };
+    past_intro(sim_has.sim.as_mut().unwrap());
     {
         let sim = sim_has.sim.as_mut().unwrap();
         let s = &mut sim.drones.sss.list[ss_i];
@@ -129,6 +146,7 @@ fn the_locked_twin_hatch_stays_shut() {
     };
     {
         let sim = scene.sim.as_mut().unwrap();
+        past_intro(sim);
         sim.bond.pos = [p[0] - 1.2, p[1], p[2]];
         sim.bond.yaw = (1.0f32).atan2(0.0);
     }

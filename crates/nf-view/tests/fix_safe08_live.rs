@@ -425,6 +425,15 @@ fn open_safe(scene: &mut nf_view::scene::Scene) {
         let bp = sim.drones.locks[bolt].pos;
         sim.bond.pos = [bp[0], bp[1] - 0.55, bp[2] + 1.5];
         for _ in 0..10 { sim.step_bond(Input::default(), false, false, false); }
+        // The game refuses a press during the beam's +0xB4 release script (view state 8 is outside
+        // {0, 9, 0xB} [M 0x1a2e38 case 9's 0x400 arm; 0x1a5460:631-648]) and a held trigger never
+        // re-arms without a fresh press [M 0x1a5460:601-629]. A player lets the release play out,
+        // then presses again: wait for the idle script before the next bolt's press.
+        for _ in 0..300 {
+            if !sim.gun.fire_state && sim.gun.switch_state == 0 && sim.view_script == sim.weapons.idle_script(0x4e) { break; }
+            sim.step_bond(Input::default(), false, false, false);
+        }
+        assert!(sim.view_script == sim.weapons.idle_script(0x4e), "the watch's release script ends");
         for _ in 0..200 {
             let head = sim.bond.head();
             let dir = [bp[0] - head[0], bp[1] - head[1], bp[2] - head[2]];
