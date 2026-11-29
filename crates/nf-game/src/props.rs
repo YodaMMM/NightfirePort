@@ -157,9 +157,21 @@ pub struct Destroy {
     /// (`Props::retain_script_destroys`); its `placement` is `usize::MAX`, so no placed-leaf
     /// lookup (the wreck draw, the colour probe) matches it.
     pub script_obj: Option<usize>,
+    /// A script leaf's collision triangles in world space (its glist's collision shape under the
+    /// entity's live matrix). The game's round contact is `Collide_PickObj` 0x1eae80's mesh
+    /// refine on the object's glist, not its bounds: the cable car's door leaves frame the open
+    /// doorway, so their box spans the gap a rocket leaves through. Empty for placed leaves,
+    /// which keep the box contact.
+    pub tris: Vec<[V3; 3]>,
 }
 
 impl Destroy {
+    /// The round's contact with this leaf: the mesh when the leaf carries one, else the box.
+    pub fn round_hits(&self, a: V3, b: V3) -> bool {
+        if self.tris.is_empty() { Props::seg_box(a, b, self.lo, self.hi) }
+        else { crate::triggers::capsule_hits_tris(a, b, 0.0, &self.tris) }
+    }
+
     /// The blast target volume (obj+0x80, obj+0x8C — see `sph_c`). A leaf without a glist
     /// sphere (radius 0) keeps the port's bounds stand-in: the box centre and half-diagonal.
     pub fn world_sphere(&self) -> (V3, f32) {
@@ -300,6 +312,7 @@ impl Props {
                         countdown: -(param(6) as i32 * 30),
                         latched: false,
                         script_obj: None,
+                        tris: Vec::new(),
                     });
                 }
                 // `GunImp_Create` 0x131f20 (placement 0x34, class 0x47): the SP arm mounts the
@@ -462,7 +475,7 @@ impl Props {
             if weapon_word & self.destroy[i].mask != 0 { continue; }
             let (hit, health) = {
                 let d = &self.destroy[i];
-                (Self::seg_box(a, b, d.lo, d.hi), d.health - damage)
+                (d.round_hits(a, b), d.health - damage)
             };
             if hit {
                 // The colour arm's weapon read [M 0x12bd48:32 — the contact's weapon id word ==
@@ -550,6 +563,7 @@ impl Props {
     /// the blast sweep still reach it through the sphere).
     pub fn script_destroy(&mut self, obj: usize, params: &[u32], shape: Option<&[[V3; 3]]>, sphere: Option<(V3, f32)>, m: &[[f32; 4]; 4]) {
         let pos = [m[3][0], m[3][1], m[3][2]];
+        let tris: Vec<[V3; 3]> = shape.map(|s| s.iter().map(|t| t.map(|v| transform(m, v))).collect()).unwrap_or_default();
         let (lo, hi) = match shape {
             Some(s) if !s.is_empty() => {
                 let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
@@ -560,7 +574,7 @@ impl Props {
         };
         let (sph_c, radius) = match sphere { Some((c, r)) => (transform(m, c), r), None => (pos, 0.0) };
         if let Some(d) = self.destroy.iter_mut().find(|d| d.script_obj == Some(obj)) {
-            d.pos = pos; d.lo = lo; d.hi = hi; d.sph_c = sph_c; d.sphere = radius;
+            d.pos = pos; d.lo = lo; d.hi = hi; d.sph_c = sph_c; d.sphere = radius; d.tris = tris;
             return;
         }
         let p = |k: usize| params.get(k).copied().unwrap_or(0);
@@ -570,7 +584,7 @@ impl Props {
             blast_radius: p(5) as f32 * 0.01, kill_channel: p(1) as u16,
             mask: if p(4) == 0 { 0 } else { !(p(4) as u16) },
             colour: [0xff, 0xff], hit67: false, smashed_hash: 0,
-            countdown: -(p(6) as i32 * 60), latched: false, script_obj: Some(obj),
+            countdown: -(p(6) as i32 * 60), latched: false, script_obj: Some(obj), tris,
         });
     }
 
@@ -585,11 +599,30 @@ impl Props {
 mod tests {
     use super::*;
 
+    /// A script leaf takes a round on its MESH, not its box [M Collide_PickObj 0x1eae80's glist
+    /// refine]: two door leaves framing a doorway (x 0..1 and x 2..3 at z 0) — a round through
+    /// the gap (x 1.5) crosses the leaf's box but no triangle, so it passes; a round through a
+    /// leaf (x 0.5) hits. The placed leaf (no mesh) keeps the box contact.
+    #[test]
+    fn a_script_leaf_takes_the_round_on_its_mesh_not_its_box() {
+        let quad = |x0: f32, x1: f32| [[[x0, 0.0, 0.0], [x1, 0.0, 0.0], [x1, 2.0, 0.0]], [[x0, 0.0, 0.0], [x1, 2.0, 0.0], [x0, 2.0, 0.0]]];
+        let shape: Vec<[V3; 3]> = quad(0.0, 1.0).into_iter().chain(quad(2.0, 3.0)).collect();
+        let ident = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let mut p = Props::default();
+        p.script_destroy(7, &[0xa7, 0, 3, 10, 0x20, 0x32], Some(&shape), None, &ident);
+        let d = &p.destroy[0];
+        assert!(!d.round_hits([1.5, 1.0, -1.0], [1.5, 1.0, 1.0]), "the doorway gap passes");
+        assert!(d.round_hits([0.5, 1.0, -1.0], [0.5, 1.0, 1.0]), "a leaf takes the round");
+        let mut placed = d.clone();
+        placed.tris.clear();
+        assert!(placed.round_hits([1.5, 1.0, -1.0], [1.5, 1.0, 1.0]), "a placed leaf keeps the box");
+    }
+
     fn box_props() -> Props {
         Props {
             subjects: vec![CamSubject { placement: 0, lo: [4.0, 7.0, -111.0], hi: [6.0, 9.0, -109.0], channel: 0x1c, hit: false }],
             destroy: vec![Destroy { placement: 1, pos: [0.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [133.0, 4.0, -270.0], hi: [137.0, 7.0, -268.0], channel: 0x1f, health: 100.0, dead: false,
-            kind: 1, blast_radius: 100.0, kill_channel: 0, mask: 0xffef, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown: 0, latched: false, script_obj: None }],
+            kind: 1, blast_radius: 100.0, kill_channel: 0, mask: 0xffef, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown: 0, latched: false, script_obj: None, tris: Vec::new() }],
             gunimps: Vec::new(),
             stat_hit: false,
         }
@@ -746,8 +779,8 @@ mod tests {
         let mut p = Props::default();
         // Two tags: placement 0 kills on ch 5 and dies writing ch 6; placement 1 (newer) kills on
         // ch 6 and dies writing ch 7. A single pass after ch 5 rises smashes only the OLDER tag.
-        p.destroy.push(Destroy { placement: 0, pos: [0.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [0.0; 3], hi: [1.0; 3], channel: 6, health: 1.0, dead: false, kind: 0, blast_radius: 0.0, kill_channel: 5, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown: 0, latched: false, script_obj: None });
-        p.destroy.push(Destroy { placement: 1, pos: [0.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [2.0; 3], hi: [3.0; 3], channel: 7, health: 1.0, dead: false, kind: 0, blast_radius: 0.0, kill_channel: 6, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown: 0, latched: false, script_obj: None });
+        p.destroy.push(Destroy { placement: 0, pos: [0.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [0.0; 3], hi: [1.0; 3], channel: 6, health: 1.0, dead: false, kind: 0, blast_radius: 0.0, kill_channel: 5, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown: 0, latched: false, script_obj: None, tris: Vec::new() });
+        p.destroy.push(Destroy { placement: 1, pos: [0.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [2.0; 3], hi: [3.0; 3], channel: 7, health: 1.0, dead: false, kind: 0, blast_radius: 0.0, kill_channel: 6, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown: 0, latched: false, script_obj: None, tris: Vec::new() });
         let mut ch = Channels::default();
         ch.set(5, 1, 1);
         let s = p.channel_kills(&mut ch, 1);
@@ -764,7 +797,7 @@ mod tests {
     #[test]
     fn the_smash_hands_explode_create_radius_tag8_and_damage_type_times_ten() {
         let leaf = |kind, blast_radius| Destroy { placement: 0, pos: [0.0; 3], sphere: 2.0, sph_c: [0.0; 3], lo: [0.0; 3], hi: [1.0; 3], channel: 0, health: 1.0, dead: false,
-            kind, blast_radius, kill_channel: 0, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown: 0, latched: false, script_obj: None };
+            kind, blast_radius, kill_channel: 0, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown: 0, latched: false, script_obj: None, tris: Vec::new() };
         let mut p = Props::default();
         p.destroy.push(leaf(0x32, 10.0));
         p.destroy.push(leaf(1, 0.4));
@@ -782,7 +815,7 @@ mod tests {
     #[test]
     fn a_timed_leaf_writes_its_channel_when_the_countdown_ends() {
         let leaf = |placement, kill_channel, channel, countdown| Destroy { placement, pos: [0.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [0.0; 3], hi: [1.0; 3],
-            channel, health: 1.0, dead: false, kind: 0, blast_radius: 0.0, kill_channel, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown, latched: false, script_obj: None };
+            channel, health: 1.0, dead: false, kind: 0, blast_radius: 0.0, kill_channel, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0, countdown, latched: false, script_obj: None, tris: Vec::new() };
         let mut p = Props::default();
         p.destroy.push(leaf(0, 0x52, 0x4e, -120));
         p.destroy.push(leaf(1, 0x51, 0x52, -60));
@@ -823,8 +856,8 @@ mod tests {
         let mut p = Props::default();
         // The named leaf (Mayhew's computer's smashed model) and an unnamed sibling (the cable
         // light's 0xffffffff [D pl[394] → "cable light1b"]).
-        p.destroy.push(Destroy { placement: 0, pos: [0.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [0.0; 3], hi: [1.0; 3], channel: 0x48, health: 0.0, dead: false, kind: 1, blast_radius: 1.0, kill_channel: 0, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: SMASH_STAT_HASH, countdown: 0, latched: false, script_obj: None });
-        p.destroy.push(Destroy { placement: 1, pos: [2.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [2.0; 3], hi: [3.0; 3], channel: 0, health: 0.0, dead: false, kind: 1, blast_radius: 1.0, kill_channel: 0, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0xffff_ffff, countdown: 0, latched: false, script_obj: None });
+        p.destroy.push(Destroy { placement: 0, pos: [0.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [0.0; 3], hi: [1.0; 3], channel: 0x48, health: 0.0, dead: false, kind: 1, blast_radius: 1.0, kill_channel: 0, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: SMASH_STAT_HASH, countdown: 0, latched: false, script_obj: None, tris: Vec::new() });
+        p.destroy.push(Destroy { placement: 1, pos: [2.0; 3], sphere: 0.0, sph_c: [0.0; 3], lo: [2.0; 3], hi: [3.0; 3], channel: 0, health: 0.0, dead: false, kind: 1, blast_radius: 1.0, kill_channel: 0, mask: 0, colour: [0xff, 0xff], hit67: false, smashed_hash: 0xffff_ffff, countdown: 0, latched: false, script_obj: None, tris: Vec::new() });
         let mut ch = Channels::default();
         p.smash(1, &mut ch, 1);
         assert!(p.destroy[1].dead && !p.stat_hit, "the unnamed sibling's smash sets nothing [M 0x12bc3c-40's miss]");

@@ -17699,7 +17699,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             if !net_world {
                 for de in self.props.destroy.iter().filter(|x| !x.dead) {
                     if weapon_word & de.mask != 0 { continue; }
-                    if crate::breakable::Breaks::seg_box_t(b.pos, end, de.lo, de.hi).is_some() {
+                    if if de.tris.is_empty() { crate::breakable::Breaks::seg_box_t(b.pos, end, de.lo, de.hi).is_some() } else { de.round_hits(b.pos, end) } {
                         destroy_stop = true;
                         break;
                     }
