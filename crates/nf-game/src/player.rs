@@ -219,10 +219,14 @@ pub struct LadderCtx<'a> {
     /// and the SP Jointy push moves the player the full overlap [M Collide_Jointy 0x1ec180:229-233].
     /// The airborne-only gate below stays for every other bot.
     pub ground_bots: usize,
+    /// The game's global frame counter `GameState+0x34` this tick (the Sim's `Drones::frame`).
+    /// `Player_MonitorAir` 0x191a70 lands the drown hit on `GameState+0x34 % (FRAME_RATE·0.5) == 0`
+    /// [M 0x191a70:135-143], a phase of this counter, not a count of Bond's own low-air ticks.
+    pub frame: u32,
 }
 
 impl Default for LadderCtx<'_> {
-    fn default() -> Self { LadderCtx { ladders: &[], wires: &[], wire_anims: None, water: None, sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0 } }
+    fn default() -> Self { LadderCtx { ladders: &[], wires: &[], wire_anims: None, water: None, sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0, frame: 0 } }
 }
 
 /// The current substate's pick arm — the HITTEST the game builds for `Player_Collision` 0x194df0's
@@ -462,8 +466,6 @@ pub struct Bond {
     /// The runtime cel the queries start from (obj+0x20, the movement pass's relink — fix-safe08b):
     /// the `pCelList` cell index in the world's `ScopeGraph`. `None` = the flat (unscoped) world.
     pub cel: Option<usize>,
-    /// The drown-damage tick accumulator (the game uses `GameState % 30` [M 0x191a70:136-140]).
-    air_tick: u32,
     /// `BL+0x18` → the climb's one-tick local-forward push (`+0.6` top / `−0.05` action [M Player_Climb]),
     /// consumed by the next tick's movement (the game writes the wish `+0x18` after `Player_Move` and the
     /// next tick's move integrates it).
@@ -644,7 +646,7 @@ impl Bond {
         Bond { pos, yaw, pitch: 0.0, local: [0.0; 2], vel: [0.0; 3], grounded: true, floor_ny: 1.0, grounded_history: 8, jump: 0, land_delay: 0,
             crouched: false, lockout: 0, stance_clock: 0.0, stance_stopped: false, cc: ROOT_HEIGHT, crouch_drop: 0.0, eye: EYE, fall_timer: 0, head_bump: false, fall_damage: None,
             substate: SS_WALK, ladder: None, climb_top: 0.0, climb_bottom: 0.0, regrab: 0, mode: 0, saved_sub: 0, air: 100.0, drown_damage: None, underwater: false,
-            water_fade: 0.0, air_tick: 0, push_fwd: 0.0, wire: None, auto_drop: 0.0, wire_anim: 0, wire_anim_time: 0.0, wire_anim_rate: 1.0, cam_mode: 0, grapple: None,
+            water_fade: 0.0, push_fwd: 0.0, wire: None, auto_drop: 0.0, wire_anim: 0, wire_anim_time: 0.0, wire_anim_rate: 1.0, cam_mode: 0, grapple: None,
             icon_ctx: 0xff,
             bot_contacts: Vec::new(),
             cel: None,
@@ -1705,7 +1707,7 @@ impl Bond {
     /// (AnimScriptAdd 0x600046d/0x6000471/0x600046f by the mode and the stopped state, the
     /// AppendBlend pair 0x600046c/e [M Player_Creep 0x1969d0:172-219]) — the port parses no Bond
     /// body-anim data (the wire tracks are the only player anim archive it reads [M wire.rs]), so
-    /// the port moves him along the axis at a constant 0.02/tick (1.2 u/s) with the input. The feel
+    /// the port moves him along the axis at a constant 0.02/tick (1.2 u/s) with the strafe input (action 1). The feel
     /// difference (the game's anim-curve speed vs the constant) is an open feel check;
     /// the extension path is the drones' `root_motion` machinery.
     /// Every tick: the xz snaps to the closest axis point + fwd(yaw)·0.275 [M 0x1969d0:99-125], the
@@ -1732,8 +1734,12 @@ impl Bond {
         let (a, b) = w.endpoints();
         let d2 = |p: V3, q: V3| (p[0] - q[0]) * (p[0] - q[0]) + (p[2] - q[2]) * (p[2] - q[2]);
         let (d_a, d_b) = (d2(self.pos, a).sqrt(), d2(self.pos, b).sqrt());
-        let fwd = input.forward.clamp(-1.0, 1.0);
-        let pushing = if fwd.abs() < 0.5 { 0u8 } else if fwd > 0.0 { 2 } else { 1 };
+        // The shimmy axis is the STRAFE action: `Input_Actionf(slot, 1, 1)` [M 0x1969d0:126-133] —
+        // action 1 is the side axis (`Player_Move` 0x191dd0:65-66 reads action 2 as forward and
+        // action 1 as strafe; `Input::strafe` is action 1, input.rs). |a| < 0.5 reads as 0; a
+        // positive strafe is mode 2 (the A end), a negative one mode 1 (the B end).
+        let side = input.strafe.clamp(-1.0, 1.0);
+        let pushing = if side.abs() < 0.5 { 0u8 } else if side > 0.0 { 2 } else { 1 };
         let at_a = d_a < 1.0;
         let at_b = d_b < 1.0;
         let (exit, nearer_a) = if at_a && pushing == 2 {
@@ -1865,18 +1871,19 @@ impl Bond {
             else { (self.water_fade - self.water_fade / 120.0).max(0.0) };
         if self.underwater && !(SS_ZEROG_8..=SS_ZEROG_9).contains(&self.substate) {
             self.air -= 5.0 / 60.0;
-            if self.air < 1.0 {
-                self.air_tick += 1;
-                if self.air_tick >= 30 { self.air_tick = 0; self.drown_damage = Some(2.0); }
-            }
         } else {
             // The zero-g substates never drain: `Player_MonitorAir`'s drain enable is false for
             // 7 < substate < 10, so the suit's air refills even under the surface [M 0x191a70:57,
             // :98 the refill].
             self.air = (self.air + 20.0 / 60.0).min(100.0);
-            self.air_tick = 0;
         }
         self.air = self.air.clamp(0.0, 100.0);
+        // The drown hit [M 0x191a70:133-143]: after the clamp, `air < 1.0` and
+        // `GameState+0x34 % (u32)(FRAME_RATE·0.5) == 0` (30 in play) → `Sound_Play(0x60b)` +
+        // `Player_HandlePain(2.0, type 7)`. The test reads the GLOBAL counter, so the first hit
+        // lands 0-29 ticks after the air runs out (not a fixed 30), and it sits outside the
+        // drain/refill branches: the refill ticks that still read under 1.0 can hit too.
+        if self.air < 1.0 && ctx.frame % 30 == 0 { self.drown_damage = Some(2.0); }
         // audit-player-camera-modes [M `Player_PositionCamera` 0x18f5d8:113-128]: BL+0x908 — the
         // camera eye's surface offset — lerps 0.1/tick toward 0.7 while `surfaced` and toward 0.0
         // under it. The port's `eye` IS that slot (the head reads it, [M `Player_GetHeadPos`
@@ -3216,7 +3223,7 @@ mod tests {
     fn the_ladder_grab_gate_excludes_only_climb_and_grapple() {
         let world = CollisionWorld::from_triangles(Vec::new());
         let lad = Ladder::simple([10.0, 3.0, 20.0], 2.0, 0.0);
-        let ctx = LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: Some(2.0), sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0 };
+        let ctx = LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: Some(2.0), sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0, frame: 0 };
         // SWIM grabs: one tick in the water context attaches (pre-fix it stayed SS_SWIM).
         let mut b = Bond::new([10.0, 3.0, 20.5], lad.yaw + std::f32::consts::PI);
         b.substate = SS_SWIM;
@@ -3285,7 +3292,7 @@ mod tests {
         let grab = |straddle: &[usize]| {
             let mut b = Bond::new([10.0, 3.0, 20.5], lad.yaw + std::f32::consts::PI);
             b.substate = SS_SWIM;
-            b.tick_ctx(&world, &LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: Some(2.0), sink: false, creepwalls: &[], straddle, bot_capsules: &[], ground_bots: 0 }, &Input { forward: 1.0, ..Default::default() });
+            b.tick_ctx(&world, &LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: Some(2.0), sink: false, creepwalls: &[], straddle, bot_capsules: &[], ground_bots: 0, frame: 0 }, &Input { forward: 1.0, ..Default::default() });
             b.substate
         };
         // The ladder's cel NOT in the straddle set: no grab (the pick never admitted it).
@@ -3298,7 +3305,7 @@ mod tests {
         unlinked.cell = None;
         let mut b2 = Bond::new([10.0, 3.0, 20.5], unlinked.yaw + std::f32::consts::PI);
         b2.substate = SS_SWIM;
-        b2.tick_ctx(&world, &LadderCtx { ladders: &[unlinked], wires: &[], wire_anims: None, water: Some(2.0), sink: false, creepwalls: &[], straddle: &[3], bot_capsules: &[], ground_bots: 0 }, &Input { forward: 1.0, ..Default::default() });
+        b2.tick_ctx(&world, &LadderCtx { ladders: &[unlinked], wires: &[], wire_anims: None, water: Some(2.0), sink: false, creepwalls: &[], straddle: &[3], bot_capsules: &[], ground_bots: 0, frame: 0 }, &Input { forward: 1.0, ..Default::default() });
         assert_eq!(b2.substate, SS_SWIM, "an unlinked ladder (cell None) must not grab while scoping is active");
         // The empty set scopes nothing (no cel graph): the grab goes through.
         assert_eq!(grab(&[]), SS_CLIMB, "the no-graph path must keep the unscoped pick");
@@ -3312,7 +3319,7 @@ mod tests {
     #[test]
     fn swim_moves_along_the_look_direction_and_the_surface_clamps() {
         let world = CollisionWorld::from_triangles(Vec::new());
-        let ctx = LadderCtx { ladders: &[], wires: &[], wire_anims: None, water: Some(3.0), sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0 };
+        let ctx = LadderCtx { ladders: &[], wires: &[], wire_anims: None, water: Some(3.0), sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0, frame: 0 };
         let mut b = Bond::new([0.0, 2.7, 0.0], 0.0); // below surface − 0.3? 2.7 < 2.7 is false — at the ceiling
         b.substate = SS_SWIM;
         // Look down-ish (pitch −0.5: dir = (0, −sin π/4, cos π/4)), swim forward: the position must
@@ -3372,7 +3379,7 @@ mod tests {
     fn climb_look_turns_within_the_ladder_window_and_pitch_is_free() {
         let world = CollisionWorld::from_triangles(Vec::new());
         let lad = Ladder::simple([10.0, 3.0, 20.0], 2.0, 0.0);
-        let ctx = LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: None, sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0 };
+        let ctx = LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: None, sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0, frame: 0 };
         let mut b = Bond::new([10.0, 3.0, 20.0 + 0.5], lad.yaw + std::f32::consts::PI);
         b.substate = SS_CLIMB;
         b.ladder = Some(0);
@@ -3523,7 +3530,7 @@ mod tests {
         // The ladder: crouched grab, then the climb's exit to the walk.
         let world = CollisionWorld::from_triangles(Vec::new());
         let lad = Ladder::simple([10.0, 3.0, 20.0], 2.0, 0.0);
-        let ctx = LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: None, sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0 };
+        let ctx = LadderCtx { ladders: &[lad.clone()], wires: &[], wire_anims: None, water: None, sink: false, creepwalls: &[], straddle: &[], bot_capsules: &[], ground_bots: 0, frame: 0 };
         let mut c = Bond::new([10.0, 3.0, 20.5], lad.yaw + std::f32::consts::PI);
         c.crouched = true;
         c.cc = CROUCH_ROOT_HEIGHT;
@@ -3814,6 +3821,69 @@ mod tests {
         b.air = 50.0;
         b.tick_ctx(&w, &ctx, &Input::default());
         assert!((b.air - (50.0 - 5.0 / 60.0)).abs() < 1e-4, "walk drains: {}", b.air);
+    }
+
+    /// audit-wires: the drown hit rides the game's GLOBAL frame counter [M Player_MonitorAir
+    /// 0x191a70:133-143: after the clamp, `air < 1.0 && GameState+0x34 % (FRAME_RATE·0.5) == 0`
+    /// → `Player_HandlePain(2.0, type 7)`]. Pre-fix the port counted 30 of Bond's own low-air
+    /// ticks, so the first hit always came 30 ticks late; here the counter reaches a multiple
+    /// of 30 on the 15th low-air tick and the hit lands there.
+    #[test]
+    fn the_drown_hit_lands_on_the_frame_counter_phase() {
+        let w = room();
+        let mut b = Bond::stand_at(&w, [0.0, 0.0, -14.0], 0.0);
+        b.air = 0.0;
+        let mut hits = Vec::new();
+        for frame in 16..=75u32 {
+            let ctx = LadderCtx { water: Some(2.0), frame, ..Default::default() }; // head under 2.0
+            b.tick_ctx(&w, &ctx, &Input::default());
+            if b.drown_damage.is_some() { hits.push(frame); }
+        }
+        assert_eq!(hits, vec![30, 60], "the hits sit on GameState+0x34 % 30 == 0");
+        assert_eq!(b.drown_damage, None);
+        // Sister: the test sits outside the drain/refill branches — a surfaced Bond whose air
+        // still reads under 1.0 (0 + 20/60) is hit on the counter's phase too [M :98-143].
+        let mut b = Bond::stand_at(&w, [0.0, 0.0, -14.0], 0.0);
+        b.air = 0.0;
+        b.tick_ctx(&w, &LadderCtx { frame: 90, ..Default::default() }, &Input::default());
+        assert!(b.air < 1.0 && !b.underwater);
+        assert_eq!(b.drown_damage, Some(2.0), "a low-air tick on the phase hits above the surface too");
+        // Sister: off the phase, nothing.
+        let mut b = Bond::stand_at(&w, [0.0, 0.0, -14.0], 0.0);
+        b.air = 0.0;
+        b.tick_ctx(&w, &LadderCtx { frame: 91, ..Default::default() }, &Input::default());
+        assert_eq!(b.drown_damage, None);
+    }
+
+    /// audit-wires: the wall shimmy moves on the STRAFE action [M Player_Creep 0x1969d0:126-133
+    /// `Input_Actionf(slot, 1, 1)`, |a| < 0.5 → 0; action 1 is the side axis — Player_Move
+    /// 0x191dd0:65-66 reads action 2 forward, action 1 strafe]. Pre-fix the port read the
+    /// forward axis: a held strafe left Bond still and forward moved him along the wall.
+    #[test]
+    fn the_wall_shimmy_moves_on_strafe_not_forward() {
+        let w = room();
+        let walls = [crate::creepwall::CreepWall { placement: 0, pos: [0.0, 1.0, 0.0], yaw: 0.0, half_len: 4.0, ch: 0 }];
+        let ctx = LadderCtx { creepwalls: &walls, ..Default::default() };
+        let start = |b: &mut Bond| { b.start_creep(0, &w, &ctx); assert_eq!(b.substate, SS_CREEP); };
+        let (a, _) = walls[0].endpoints();
+        let mut b = Bond::stand_at(&w, [0.0, 0.0, -1.0], 0.0);
+        start(&mut b);
+        let p0 = b.pos;
+        for _ in 0..30 { b.tick_ctx(&w, &ctx, &Input { forward: 1.0, ..Default::default() }); }
+        let moved = ((b.pos[0] - p0[0]).powi(2) + (b.pos[2] - p0[2]).powi(2)).sqrt();
+        assert!(moved < 0.3, "forward must not shimmy (the 0.275 face offset aside): moved {moved}");
+        let d_before = ((b.pos[0] - a[0]).powi(2) + (b.pos[2] - a[2]).powi(2)).sqrt();
+        for _ in 0..30 { b.tick_ctx(&w, &ctx, &Input { strafe: 1.0, ..Default::default() }); }
+        let d_after = ((b.pos[0] - a[0]).powi(2) + (b.pos[2] - a[2]).powi(2)).sqrt();
+        assert!(d_before - d_after > 0.5, "a positive strafe (mode 2) shimmies toward the A end: {d_before} -> {d_after}");
+        // Sister: under the 0.5 dead zone nothing moves.
+        let p1 = b.pos;
+        for _ in 0..30 { b.tick_ctx(&w, &ctx, &Input { strafe: 0.4, ..Default::default() }); }
+        assert!(((b.pos[0] - p1[0]).powi(2) + (b.pos[2] - p1[2]).powi(2)).sqrt() < 1e-4);
+        // Sister: strafing to the A end exits the shimmy there [M 0x1969d0:134-156].
+        for _ in 0..600 { b.tick_ctx(&w, &ctx, &Input { strafe: 1.0, ..Default::default() }); if b.substate != SS_CREEP { break; } }
+        assert_eq!(b.substate, SS_WALK, "the strafe carries Bond off the A end");
+        assert!(b.regrab > 0x70, "the exit lockout [M 0x1969d0:149]: {}", b.regrab);
     }
 
     #[test]

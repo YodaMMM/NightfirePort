@@ -77,8 +77,9 @@ fn the_use_key_crawls_the_vent_and_exits_at_the_end() {
     // The music event 0xD pulses [M 0x1969d0:85]: the port routes it through the sim's music — verify
     // via one more tick and the music's own trace (the event board clears per frame; presence is the
     // channel + substate here, the music's stealth jump is the 07000005 updater's business).
-    // Crawl forward to the far (A) end: the exit fires within the wall's length + slack.
-    let fwd = nf_game::player::Input { forward: 1.0, ..Default::default() };
+    // Shimmy to the far (A) end on the strafe action [M Player_Creep 0x1969d0:126]: the exit
+    // fires within the wall's length + slack.
+    let fwd = nf_game::player::Input { strafe: 1.0, ..Default::default() };
     let mut exited = false;
     for _ in 0..((w.half_len * 2.0 / 0.02) as usize + 240) {
         sim.step_bond(fwd, false, false, false);
