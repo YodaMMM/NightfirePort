@@ -378,6 +378,8 @@ impl PadDriver {
         // 9 fire, 19 (0x13) aim mode]. Jump/crouch press on the newly-pressed edge, like the
         // keyboard path and the game's +0x120 "newly pressed" word [M ps2_handle_pad 0x10c738:89].
         input.jump = a[7] != 0.0 && newly & self.mask_of(pad, 7) != 0;
+        // The held read (mask 1) for the ladder's action dismount [M Player_Climb 0x196310:45-48].
+        input.jump_held = a[7] != 0.0;
         input.crouch = a[8] != 0.0 && newly & self.mask_of(pad, 8) != 0;
         // Zero-g reads the SAME pair as a HELD analog thruster, not edges [M Player_ZeroG
         // 0x192ab0:136-138 `Input_Action(7,1) − Input_Action(8,1)`], and the action-0xe digital

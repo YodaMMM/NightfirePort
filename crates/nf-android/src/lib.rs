@@ -695,6 +695,7 @@ mod android_impl {
                         turn: std::mem::take(&mut app.input.turn_accum),
                         look: std::mem::take(&mut app.input.look_accum),
                         jump: just & BTN_JUMP != 0,
+                        jump_held: b & BTN_JUMP != 0,
                         crouch: just & BTN_CROUCH != 0,
                         crouch_hold: false,
                         crouch_held: false,

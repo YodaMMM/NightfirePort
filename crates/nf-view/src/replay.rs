@@ -56,6 +56,10 @@ pub struct TickInput {
     /// `skip_cutscenes`/`settle_start_draw` steps carry the same request — the recording must
     /// carry it or the replayed run sits through scenes the recorded run skipped.
     pub skip: bool,
+    /// The jump key held (the ladder's action dismount reads it [M Player_Climb 0x196310:45-48]).
+    /// Rides bit 6 of the keypad byte; older writers never set it, so old files replay the
+    /// press-only reading they were recorded under.
+    pub jump_held: bool,
 }
 
 impl TickInput {
@@ -78,13 +82,14 @@ impl TickInput {
             // the feed — the app's skip key, settle_start_draw_rec, or a walk's skip_cutscenes);
             // a recorder that carries it sets the field on the TickInput afterwards.
             skip: false,
+            jump_held: input.jump_held,
         }
     }
 
     pub fn to_parts(&self) -> (nf_game::player::Input, bool, bool, bool) {
         let input = nf_game::player::Input {
             forward: self.forward, strafe: self.strafe, turn: self.turn, look: self.look,
-            jump: self.jump, crouch: self.crouch, aiming: self.aiming,
+            jump: self.jump, jump_held: self.jump_held, crouch: self.crouch, aiming: self.aiming,
             weapon_cycle: self.weapon_cycle, gadget_cycle: self.gadget_cycle,
             switch_to: if self.switch_to < 0 { None } else { Some(self.switch_to as u8) },
             zoom: self.zoom,
@@ -229,6 +234,7 @@ impl Replay {
                 // The skip press rides bit 7; v1/v2 writers never set it (their sessions had no
                 // recorded skip lane), so reading it unconditionally is safe for old files.
                 skip: bits & 128 != 0,
+                jump_held: kp & 0x40 != 0,
             });
         }
         Ok(Replay { header: Header { flags, level, scenario, git_hash, rng_x, rng_y, bond_pos, bond_yaw, bond_pitch, start_weapon, start_clip, start_spare, options }, ticks })
@@ -259,7 +265,8 @@ impl Replay {
                 | (t.trigger as u8) << 4 | (t.reload as u8) << 5 | (t.use_key as u8) << 6
                 | (t.skip as u8) << 7;
             w.u8(bits);
-            w.u8(t.keypad_nav & 0xf | (t.keypad_confirm as u8) << 4 | (t.keypad_back as u8) << 5);
+            w.u8(t.keypad_nav & 0xf | (t.keypad_confirm as u8) << 4 | (t.keypad_back as u8) << 5
+                | (t.jump_held as u8) << 6);
         }
         w.buf
     }

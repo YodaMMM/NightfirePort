@@ -174,7 +174,10 @@ fn the_07000001_exit_works_end_to_end() {
     // s/timers-2 (the escort's hide exit waits the game's 2 s, with its one-arm latch): 3000/60 no
     // longer reaches the plate (restart exit 0x07000001). Lever: 1000/60 [L the sweep: 1000/60 and
     // 8000/60 complete; 500/30 does not].
-    walker::with_pause(1000, 60, || {
+    // weapon-leftovers (a pickup's auto-switch waits for the held gun's fire script): 1000/60 no
+    // longer reaches the plate. Lever: 1000/90 [L the sweep: 1000/30, 1000/90, 1200/60 complete;
+    // 1000/60, 1500/60 do not].
+    walker::with_pause(1000, 90, || {
         let Some(iso) = iso() else { eprintln!("NF_ISO not set — skipping"); return };
         let mut scene = load(&iso, "07000001.bin");
         // Play the intro (no skip): Bond is disabled until the script hands control back.

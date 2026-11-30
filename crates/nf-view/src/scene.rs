@@ -2291,6 +2291,22 @@ impl Sim {
         (state_8, state_c)
     }
 
+    /// weapon-leftovers: the held weapon's fire script (+0xB0) or its follow-through / release
+    /// script (+0xB4) is playing under the port's fire state, i.e. the game's view state is 9, 8,
+    /// 0xb or 0xc, never 0 [M 0x1a2e38 cases 9 / 8 / 0xb / 0xc].
+    fn fire_script_playing(&self) -> bool {
+        let Some(w) = self.weapons.records.get(self.gun.weapon as usize) else { return false };
+        if !self.gun.fire_state { return false; }
+        let rd = |o: usize| u32::from_le_bytes(w[o..o + 4].try_into().unwrap());
+        let (a0, b0, b4, v) = (rd(0xa0), rd(0xb0), rd(0xb4), self.view_script);
+        // A record whose fire script IS its idle script (the detonator 0x38 and the Shaver/mine
+        // family 0x5a: +0xA0 == +0xB0 == 0x060004ea, 2 frames) is skipped: the idle loop's reset
+        // rewinds that script every tick, so the port's stop check never ends its fire state,
+        // while the game's 2-frame script stops at once and returns to state 0 [M 0x1a2e38 case 9
+        // :449-456]. Gating on it held the detonator's switch back to the mine forever.
+        (b0 != 0 && b0 != a0 && v == b0) || (b4 != 0 && v == b4)
+    }
+
     /// `Player_HandleHasNoAmmo` 0x1a2ba8's request for the held weapon.
     fn no_ammo_request(&self) -> Option<u8> {
         let weapons = &self.weapons;
@@ -2954,7 +2970,13 @@ impl Sim {
             let rd = |o: usize| u32::from_le_bytes(w[o..o + 4].try_into().unwrap());
             let len = |h: u32| self.scripts.get(&h).map_or(0.0, |s| s.length as f32);
             let (fs, fl) = (rd(0xb0), rd(0xb4));
-            (self.view_script == fs || (fl != 0 && self.view_script == fl)) && self.view_time < len(self.view_script) - 1.0
+            // The +0x68 & 0x400 family (stunner, laser, Q-Claw) parks its fire script at the last
+            // frame while the trigger is held, still in view state 9: case 9's 0x400 arm `break`s
+            // with the trigger held and ammo left, and only the stop with the trigger up moves it
+            // to state 8 [M 0x1a2e38:457-483]. State 9 is in the refused set [M 0x1a6f80:33-47], so
+            // the parked hold is busy too (a cycle while holding the laser is refused).
+            let hold = rd(0x68) & 0x400 != 0 && fl != 0 && self.view_script == fs;
+            hold || (self.view_script == fs || (fl != 0 && self.view_script == fl)) && self.view_time < len(self.view_script) - 1.0
         });
         // weapon-matrix4: the gate now ANDs the machine's own state-9 flag (`gun.fire_state`,
         // set by the fired path exactly when `Player_SetFiringAnim` 0x1a3c70:50-54 enters view
@@ -4471,8 +4493,14 @@ impl Sim {
         // weapon-timing: not from the 0x6C & 0x400 follow-through (state 0xc): a request taken there
         // waits for the script's end, whose draw then reverses into the switch [M 0x1a2e38 case 0xc
         // :536 → case 4:309-315].
+        // weapon-leftovers: and not while any fire script of the held weapon plays (the game's view
+        // states 9 / 8 / 0xb / 0xc): `Player_WeaponSelect` runs only from the default case, view
+        // state 0 [M 0x1a2e38:197-200]. A request written without `Player_WeaponChange`'s gate (a
+        // pickup's auto-switch, `Player_EquipWeapon` 0x1a8a58:72-75) waits for the script's end
+        // instead of cutting the throw or the shot. The test reads the held record's own fire and
+        // follow-through scripts, which the stop check below always ends, so it cannot wedge.
         if self.gun.switch_state == 0 && self.gun.reload_state == 0 && self.gun.switch_request != self.gun.weapon
-            && !self.fire_view_phase().1 {
+            && !self.fire_view_phase().1 && !self.fire_script_playing() {
             // goggles: every switch start saves the outgoing weapon to `anim+0x64` (the port's
             // `saved_weapon`) [M Player_SetWeaponAnimObj 0x1a2e38:197-198 disasm 0x1a31e8-0x1a31fc;
             // Player_WeaponChange 0x1a6f80:142 writes the same at the request]. The goggles arm

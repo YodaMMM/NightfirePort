@@ -1904,7 +1904,9 @@ fn the_door_band_exit_chains_to_07000006_walked_real_damage_00agent() {
     // restore — without this the leaked lever would run the pre-emptive stands here too.
     REAL_DAMAGE_BACKOFF.with(|c| c.set(false));
     // Stream batch 1126: lever 1000/30 [L the lever sweep on the joined tree; no stop dies].
-    walker::with_pause(1000, 30, || walker::with_real_damage_head_hunting(|| the_door_band_exit_chains_to_07000006_walked_at(3)))
+    // weapon-leftovers: re-pinned to 1200/30 once the pickup auto-switch waited for the P2K's fire
+    // script (the new gun comes up some 23 ticks later); 1100/30, 1300/30 and 1200/20 also pass.
+    walker::with_pause(1200, 30, || walker::with_real_damage_head_hunting(|| the_door_band_exit_chains_to_07000006_walked_at(3)))
 }
 
 /// The hurt-volume census (level-05-hurt-skip): every placement-0xE4 volume the level loads,

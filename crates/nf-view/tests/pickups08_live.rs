@@ -54,6 +54,9 @@ fn open_safe(scene: &mut nf_view::scene::Scene) {
         let bp = sim.drones.locks[bolt].pos;
         sim.bond.pos = [bp[0], bp[1] - 0.55, bp[2] + 1.5];
         for _ in 0..10 { sim.step_bond(Input::default(), false, false, false); }
+        // The laser's release script (view state 8) refuses and spends a press [M 0x1a5460:631-648]:
+        // let it end before pressing for the next bolt.
+        for _ in 0..120 { if !sim.gun.fire_state { break } sim.step_bond(Input::default(), false, false, false); }
         for _ in 0..200 {
             let head = sim.bond.head();
             let dir = [bp[0] - head[0], bp[1] - head[1], bp[2] - head[2]];

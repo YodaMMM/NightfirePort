@@ -162,6 +162,9 @@ pub fn to_player_input(i: &nf_net::Input) -> player::Input {
         // real value for the local player each tick, the game default (Toggle) for the remote arm.
         crouch_hold: false,
         crouch_held: false,
+        // The held jump is local view state too (the ladder dismount's held read); the press
+        // edge still rides the wire, and a press tick counts as held.
+        jump_held: false,
         mode_switch: i.mode_switch,
         weapon_cycle: i.weapon_cycle,
         gadget_cycle: i.gadget_cycle,

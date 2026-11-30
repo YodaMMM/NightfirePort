@@ -5873,6 +5873,9 @@ impl App {
                                     // delta (mouse + pad merge) flips sign here.
                                     look: std::mem::take(&mut self.look) * if self.look_inverted { -1.0 } else { 1.0 },
                                     jump: self.just.remove(&KeyCode::Space),
+                                    // The jump key HELD: the ladder's action dismount reads it
+                                    // [M Player_Climb 0x196310:45-48 `Input_Action(7, 1)`].
+                                    jump_held: self.keys.contains(&KeyCode::Space),
                                     // The crouch press EDGE in both Crouch modes: the walk crouches
                                     // on `Input_Action(8, 4)` whatever the option [M Player_HandleJump
                                     // 0x1916b0:89-95] and Toggle stands on it; Hold's stand test reads

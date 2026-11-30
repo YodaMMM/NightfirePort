@@ -162,3 +162,69 @@ fn a_cycle_during_the_grenade_follow_through_is_taken() {
     assert!(pressed, "the follow-through played");
     assert_ne!(sim.gun.weapon, 0x35, "the cycle pressed during the follow-through switched the weapon");
 }
+
+/// A switch request written straight into `anim+0x63` (a pickup's auto-switch, `Player_EquipWeapon`
+/// 0x1a8a58:72-75, no `Player_WeaponChange` gate) starts `Player_WeaponSelect` only from view state 0
+/// [M 0x1a2e38:197-200, the default case]. Thrown mid-script (state 9), the grenade keeps its throw and the
+/// switch lands after it. The port started the holster at once and cut the throw.
+#[test]
+fn a_pickup_auto_switch_waits_for_the_throw() {
+    let Some(mut scene) = load("07000005.bin") else { eprintln!("NF_ISO not set, skipping"); return };
+    let sim = scene.sim.as_mut().unwrap();
+    idle(sim, 2);
+    let start = sim.gun.weapon;
+    assert!(start != 0 && start != 0x35 && start != 0x47, "a start weapon to switch back to ({start:#x})");
+    give_and_draw(sim, 0x35);
+    let throw_h = u32::from_le_bytes(sim.weapons.records[0x35][0xb0..0xb4].try_into().unwrap());
+    assert_ne!(throw_h, 0);
+    let live = |sim: &nf_view::scene::Sim| sim.drones.grenades.iter().filter(|g| g.owner == usize::MAX).count();
+    let before = live(sim);
+    fire(sim);
+    let mut peak = live(sim);
+    let mut asked = false;
+    for _ in 0..40 {
+        if !asked && sim.view_script == throw_h && sim.view_time > 2.0 {
+            sim.drones.weapon_switch_request = Some(start as u16);
+            idle(sim, 1);
+            peak = peak.max(live(sim));
+            asked = true;
+            assert_eq!(sim.gun.weapon, 0x35, "the auto-switch does not swap the weapon mid-throw");
+            assert_eq!(sim.view_script, throw_h, "the auto-switch does not cut the throw script (view state 9) [M 0x1a2e38:197-200]");
+            assert_eq!(sim.gun.switch_state, 0, "no holster during the throw");
+            continue;
+        }
+        idle(sim, 1);
+        peak = peak.max(live(sim));
+    }
+    assert!(asked, "the throw script played");
+    for _ in 0..400 { idle(sim, 1); peak = peak.max(live(sim)); if sim.gun.weapon == start && sim.gun.switch_state == 0 { break; } }
+    assert!(peak > before, "the grenade left the hand before the switch (the round is not lost)");
+    assert_eq!(sim.gun.weapon, start, "the pending auto-switch lands once the throw is done");
+}
+
+/// The laser 0x4e held parks its fire script at the last frame and stays in view state 9
+/// [M 0x1a2e38 case 9's 0x400 arm: `break` while the trigger is held and ammo is left], which
+/// `Player_WeaponChange` refuses [M 0x1a6f80:33-47]. A weapon cycle pressed during the hold is dropped.
+/// The port read "fire script still advancing" and took the press.
+#[test]
+fn a_cycle_while_holding_the_laser_is_refused() {
+    let Some(mut scene) = load("07000005.bin") else { eprintln!("NF_ISO not set, skipping"); return };
+    let sim = scene.sim.as_mut().unwrap();
+    idle(sim, 2);
+    let start = sim.gun.weapon;
+    sim.gun.switch_request = 0x4e;
+    for _ in 0..400 { idle(sim, 1); if sim.gun.weapon == 0x4e && sim.gun.switch_state == 0 { break; } }
+    assert_eq!(sim.gun.weapon, 0x4e, "the laser is drawn");
+    idle(sim, 5);
+    let fire_h = u32::from_le_bytes(sim.weapons.records[0x4e][0xb0..0xb4].try_into().unwrap());
+    let len = sim.scripts.get(&fire_h).map_or(0.0, |s| s.length as f32);
+    for _ in 0..40 { fire(sim); }
+    assert_eq!(sim.view_script, fire_h, "the held laser is on its fire script");
+    assert!(sim.view_time >= len - 1.0, "the held fire script is parked at its last frame ({} of {len})", sim.view_time);
+    sim.step_bond(Input { fire: true, weapon_cycle: 1, ..Input::default() }, true, false, false);
+    assert_eq!(sim.gun.switch_request, 0x4e, "a cycle during the laser hold is refused (view state 9)");
+    for _ in 0..5 { fire(sim); }
+    idle(sim, 200);
+    assert_eq!(sim.gun.weapon, 0x4e, "the laser stays after the hold (start weapon {start:#x})");
+}
+

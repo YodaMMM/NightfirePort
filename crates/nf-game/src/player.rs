@@ -264,6 +264,11 @@ pub struct Input {
     pub turn: f32,
     pub look: f32,
     pub jump: bool,
+    /// The jump action HELD (`Input_Action(p, 7, 1)`; mask 1 is the held byte `Input_Update`
+    /// 0x17ee88 writes into 0x2a39cc). Read by the ladder's action dismount [M Player_Climb
+    /// 0x196310:45-48]. A press tick counts as held too (`jump || jump_held`). Local view state,
+    /// not net-encoded (the `crouch_held` precedent; replays carry it from format bit kp 0x40).
+    pub jump_held: bool,
     /// The crouch action's newly-pressed edge (`Input_Action(p, 8, 4)`) — what crouches Bond from
     /// the walk in BOTH Crouch modes [M Player_HandleJump 0x1916b0:89-95] and what stands him in
     /// Toggle mode [M Player_SSCrouch 0x1924c0:89-91].
@@ -1200,7 +1205,7 @@ impl Bond {
     /// `Player_Move(0, …)` (no input movement — the local axes decay); `Vec_Zero(BLData+0x50)` (the world
     /// velocity zeroes every climb tick); the ladder carry `pos += ladder(+0xC0) − ladder(+0x40)` (zero for
     /// the port's static ladders); the input/height logic:
-    /// - action (7) pressed with `forward < 0.05` → dismount, `+0x18 −= 0.05` (a slight backward push);
+    /// - action (7) held with `forward < 0.05` → dismount, `+0x18 −= 0.05` (a slight backward push);
     /// - `pos.y > top` → `+0x18 += 0.6` (a forward lunge onto the platform), dismount;
     /// - `pos.y >= bottom` → climb: `fwd = forward`; a hit above (`AnimObj 0x20`) zeroes an up-push;
     ///   `!(hit below && fwd < 0)` → `+0x14 += fwd·0.02` (0.02 units/tick = 1.2 u/s at full push), stay;
@@ -1238,9 +1243,11 @@ impl Bond {
         self.local[1] *= 0.8;
         self.vel = [0.0; 3]; // Vec_Zero(BLData+0x50) [M]
         // The ladder carry [M the +0xC0/−0x40 pair]: static ladders → 0 (no moving-ladder code found).
-        // Input: action pressed (jump) with no forward → the action dismount [M 0x196310:45-48, 88-96].
+        // Input: action HELD (jump) with no forward → the action dismount [M 0x196310:45-48, 88-96:
+        // `Input_Action(slot, 7, 1)`, mask 1 = the held byte], so a jump held into the grab drops
+        // Bond at once, not only a fresh press.
         let fwd_raw = if input.aiming { 0.0 } else { input.forward.clamp(-1.0, 1.0) };
-        let action = input.jump;
+        let action = input.jump || input.jump_held;
         let mut dismount_push = 0.0f32; // the +0x18 (local forward) one-tick push
         if action && fwd_raw < 0.05 {
             self.push_fwd = -0.05;
@@ -3394,6 +3401,38 @@ mod tests {
         let low = b4.cc - c4[1] - 0.55;
         let def = b.cc - c[1] - 0.55;
         assert!((low - def - 0.1).abs() < 1e-4, "the arm depth gap moved: {low} vs {def}");
+    }
+
+    /// The ladder's action dismount reads the jump HELD, not only its press [M Player_Climb
+    /// 0x196310:45-48 `Input_Action(slot, 7, 1)`; mask 1 is the held byte Input_Update 0x17ee88
+    /// stores at 0x2a39cc]: a held jump with forward under 0.05 drops Bond off the ladder with the
+    /// 60-tick regrab lockout, and a held jump with forward at 0.05 or more keeps him climbing.
+    #[test]
+    fn a_held_jump_dismounts_the_ladder() {
+        let world = CollisionWorld::from_triangles(Vec::new());
+        let lad = Ladder::simple([10.0, 3.0, 20.0], 2.0, 0.0);
+        let ctx = LadderCtx { ladders: &[lad.clone()], ..Default::default() };
+        let on_ladder = || {
+            let mut b = Bond::new([10.0, 3.0, 20.0 + 0.5], lad.yaw + std::f32::consts::PI);
+            b.substate = SS_CLIMB;
+            b.ladder = Some(0);
+            b.climb_top = lad.top();
+            b.climb_bottom = lad.bottom();
+            b
+        };
+        // Held, no press this tick, no forward: dismount on the first tick.
+        let mut b = on_ladder();
+        b.tick_ctx(&world, &ctx, &Input { jump_held: true, ..Default::default() });
+        assert_ne!(b.substate, SS_CLIMB, "a held jump left Bond on the ladder");
+        assert_eq!(b.regrab, 60, "the action dismount sets the (u8)FRAME_RATE regrab lockout");
+        // Held with forward 0.05: the `0.05 <= forward` arm climbs on.
+        let mut b = on_ladder();
+        for _ in 0..10 { b.tick_ctx(&world, &ctx, &Input { jump_held: true, forward: 0.05, ..Default::default() }); }
+        assert_eq!(b.substate, SS_CLIMB, "a held jump with forward 0.05 dismounted");
+        // Neither held nor pressed: Bond stays.
+        let mut b = on_ladder();
+        for _ in 0..10 { b.tick_ctx(&world, &ctx, &Input::default()); }
+        assert_eq!(b.substate, SS_CLIMB);
     }
 
     /// fix-ladder2: the climb look [M Player_Climb 0x196310 + Player_Update 0x193600 + ViewClamping
