@@ -217,8 +217,13 @@ fn the_laser_cuts_the_guardroom_fusebox_wire_to_ch137() {
     eprintln!("[laser] ch137 {ch137} health {:.1}", sim.drones.health.health);
     assert!(ch137, "the laser burn cuts the wire and FuseBox_Update writes ch 137 [M 0x1adfe8:110-115]");
     assert!(sim.drones.fuseboxes[fb].alive_wires().next().is_none(), "the wire is gone from its group [M 0x1adfe8 slot = 0]");
-    assert!(sim.drones.scripts.objects.list.get(wire_obj).map_or(true, |o| o.is_none()),
-        "the wire's entity is removed (Effect_RemoveSObjs 0x1cf360 [M 0x1adfe8:93-96])");
+    // The cut swaps the wire to its block-0x27 LOD-next, never deletes it [M Control_NextLOD
+    // 0x1349b0 from 0x1adfe8:93]: GuardRoomDoor_PCB (map 51 #164) → GuardRoomDoor_PCB_Dest
+    // (map 51 #168, hashcode −1, so the synthesized key) [D block 0x27].
+    assert!(sim.drones.scripts.objects.list.get(wire_obj).is_some_and(|o| o.is_some()),
+        "the cut wire's object stays [M 0x1349b0]");
+    assert_eq!(sim.drones.scripts.objects.next_lod.get(&wire_obj).copied(), Some(0x8000_0000 | (51 << 16) | 168),
+        "the wire shows GuardRoomDoor_PCB_Dest [D block 0x27]");
     // The doorway bolt SS opens on ch 137 [D #217 param 3] and the box never hurts here
     // (no group-1 wires were registered — the hurt needs a group-1 DEATH [M 0x1adfe8:98-101]).
     assert_eq!(sim.drones.health.health, 100.0, "no live-wire hurt: this box registered no group-1 wires");

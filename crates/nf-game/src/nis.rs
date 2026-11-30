@@ -283,6 +283,13 @@ pub struct Script {
 #[derive(Clone, Debug, Default)]
 pub struct Objects {
     pub list: Vec<Option<Obj>>,
+    /// The entities whose glist moved to its LOD-next (`Control_NextLOD` 0x1349b0: `obj+0xD8 =
+    /// glist+0x40`), keyed by object index, valued by the next glist's draw key
+    /// (`Level::lod_next_of_hash`). Only `obj+0xD8` changes: the hash, flags, matrix and stream
+    /// stay. `FuseBox_Update` 0x1adfe8:93 is the writer (a cut wire's burned model); a stream
+    /// re-pointing the object (`Script_CreateEntity`'s `hashtable_set_object_to_entity_gfx`
+    /// 0x1ca6d8 → `Control_SetGList`) puts the stream's own glist back.
+    pub next_lod: std::collections::HashMap<usize, u32>,
     /// `Script_CreateEntity` 0x1d8968's obj_type 0xF0 arm: `Pickup_Create` (0x18dda0) with the
     /// entity params (kind/id/rounds/switch from the first four, sound the fifth [M disasm
     /// 0x1d8bcc-0x1d8c20: t0=lhu 0x349974 kind, t1=lhu 0x349978 id, t2=lw 0x34997c rounds,
@@ -860,7 +867,7 @@ impl Script {
         let fresh = s.obj.is_none();
         let e = Obj::Entity { hash, kind: obj_type, params: params.clone(), matrix: IDENT, alpha: 1.0, src: (self.nis.hashcode, i as u8) };
         match s.obj {
-            Some(o) => objs.list[o] = Some(e),
+            Some(o) => { objs.list[o] = Some(e); objs.next_lod.remove(&o); }
             None => { objs.list.push(Some(e)); s.obj = Some(objs.list.len() - 1); }
         }
         s.parent = if has_parent { parent } else { -1 };

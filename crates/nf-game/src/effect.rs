@@ -173,6 +173,16 @@ impl Effects {
         self.returned.push_back(d.node);
     }
 
+    /// `Effect_RemoveSObjs` 0x1cf360 on one host: frees every hole hosted by the object `id`.
+    pub fn remove_host(&mut self, id: u64) {
+        let before = self.decals.len();
+        let mut i = 0;
+        while i < self.decals.len() {
+            if matches!(self.decals[i].host, DecalHost::Object { id: h, .. } if h == id) { self.free_decal(i); } else { i += 1; }
+        }
+        if self.decals.len() != before { self.reindex(); }
+    }
+
     /// Takes a node for a new hole — evicting the oldest in-use hole when none is free
     /// [M Effect_Bullet 0x1cea20..0x1cea58] — and links the hole to its host. `pos` is the
     /// world node position (`hit + normal·0.01`), `host` the hit's owner as the collision world

@@ -175,6 +175,10 @@ fn the_laser_cut_through_the_searchlight_bundle_kills_the_lights() {
     let fb = sim.drones.fuseboxes.first().unwrap();
     assert_eq!(fb.ch[0], 0, "group 0's words are zeroed after the write (one-shot) [M 0x1adfe8:113-122]");
     assert!(fb.alive_wires().filter(|(g, _, _)| *g == 0).next().is_none(), "the group-0 wires are gone [M Effect_RemoveSObjs]");
+    // burned-wires: the cut GreenWire stays and swaps to GreenWireBurned 0x02000434 [M Control_NextLOD
+    // 0x1349b0 from 0x1adfe8:93; D block 0x27].
+    assert!(sim.drones.scripts.objects.list.get(obj).is_some_and(|o| o.is_some()), "the cut wire's object stays");
+    assert_eq!(sim.drones.scripts.objects.next_lod.get(&obj).copied(), Some(0x0200_0434), "GreenWire -> GreenWireBurned [D]");
     assert!(!sim.drones.player_hits.iter().any(|(_, who, _)| *who == usize::MAX),
         "no live-wire hurt from a group-0 death [M 0x1adfe8:98 — the hurt is the group-1 arm]");
     // The game's own consumers see the channel: the lights-off clunk trigger #703 (ch 57 → sound 241).
@@ -196,6 +200,7 @@ fn the_alarm_bundle_raises_ch55_and_never_hurts() {
     let hit = burn_wire(&mut scene, obj, 900, |sim| sim.drones.channels.on(55));
     let sim = scene.sim.as_ref().unwrap();
     assert!(hit && sim.drones.channels.on(55), "the alarm bundle empties: ch 55 rises");
+    assert_eq!(sim.drones.scripts.objects.next_lod.get(&obj).copied(), Some(0x0200_0435), "RedWire -> RedWireBurned [D block 0x27]");
     assert_eq!(sim.drones.health.health, health0, "no live-wire hurt: +0x56 = 55 is configured [M 0x1adfe8:99-101]");
     assert!(!sim.drones.player_hits.iter().any(|(_, who, _)| *who == usize::MAX), "no fusebox hurt marker");
 }

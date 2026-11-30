@@ -14418,6 +14418,10 @@ pub struct Drones {
     /// wire OBJECT's geometry (`Collide_PickObj` 0x1eae80 → `obj+0xD0` → `FuseBox_Update`
     /// 0x1adfe8:88-123), not a sphere at the entity translation.
     pub wire_geo: std::collections::HashMap<u32, ([f32; 3], [f32; 3])>,
+    /// burned-wires: each fusebox wire hash's block-0x27 LOD-next draw key (`Level::lod_next_of_hash`),
+    /// the glist `Control_NextLOD` 0x1349b0 swaps a cut wire to [M FuseBox_Update 0x1adfe8:93].
+    /// A wire hash missing here has no LOD-next: the cut leaves it drawn as it was.
+    pub wire_lod: std::collections::HashMap<u32, u32>,
     /// The helicopter (`Copter_Create` 0x17d340, placement 0x2F; fix-objects2): 07000008's
     /// extraction copter — gated on ch 5, its arrival writes ch 0x4B (the last mission objective).
     pub copters: Vec<crate::copter::Copter>,
@@ -15062,7 +15066,7 @@ impl Drones {
             pickups: Vec::new(), inventory: crate::pickup::Inventory::level_start(0x73, 34), taken: Vec::new(), scripts: Default::default(), player_events: Vec::new(), npc_enabled: true, hold_npcs: false, hold_active: false,
             npc_system_disabled: false,
             bond_door_skip: false, // the boot value latches at the Mission_Init site (Player_Init 0x1910f8's write)
-            spawn_counter: 0, audio: Default::default(), script_sounds: Vec::new(), map_sounds: Default::default(), music: Default::default(), attack_gate: Default::default(), alarm_music: [0; 3], voice_last: Vec::new(), patrol_cooldown: 0, saw_opp_this_frame: false, saw_opp_last_frame: false, searchlights: Default::default(), doors: Default::default(), fuseboxes: Vec::new(), wire_geo: Default::default(), sss: Default::default(), trigger_walls: Vec::new(), bullet_paths: Vec::new(), script_round_damage: Vec::new(), script_round_hits: Vec::new(), sl_shots: Vec::new(), sl_round_shots: Vec::new(), props: Default::default(), break_kills: Vec::new(), guard_break_kills: Vec::new(), breaks: Default::default(), monitors: Default::default(), mission: crate::mission::Mission::new(), mission_carry: None, mission_inited: false, mission_events: Vec::new(), useobjs: Default::default(), use_picks: Default::default(), ai_points: Vec::new(), bullet_path_weapons: Vec::new(), copters: Vec::new(), copter_paths: Vec::new(), locks: Vec::new(), grapple_points: Vec::new(), prev_event2: 0,
+            spawn_counter: 0, audio: Default::default(), script_sounds: Vec::new(), map_sounds: Default::default(), music: Default::default(), attack_gate: Default::default(), alarm_music: [0; 3], voice_last: Vec::new(), patrol_cooldown: 0, saw_opp_this_frame: false, saw_opp_last_frame: false, searchlights: Default::default(), doors: Default::default(), fuseboxes: Vec::new(), wire_geo: Default::default(), wire_lod: Default::default(), sss: Default::default(), trigger_walls: Vec::new(), bullet_paths: Vec::new(), script_round_damage: Vec::new(), script_round_hits: Vec::new(), sl_shots: Vec::new(), sl_round_shots: Vec::new(), props: Default::default(), break_kills: Vec::new(), guard_break_kills: Vec::new(), breaks: Default::default(), monitors: Default::default(), mission: crate::mission::Mission::new(), mission_carry: None, mission_inited: false, mission_events: Vec::new(), useobjs: Default::default(), use_picks: Default::default(), ai_points: Vec::new(), bullet_path_weapons: Vec::new(), copters: Vec::new(), copter_paths: Vec::new(), locks: Vec::new(), grapple_points: Vec::new(), prev_event2: 0,
             bullet_contacts_now: Vec::new(),
             bullet_contacts_prev: Vec::new(),
             prev_player_touchers: None,
@@ -15619,11 +15623,13 @@ impl Drones {
         {
             use nf_formats::nis::Cmd;
             let mut geo: std::collections::HashMap<u32, ([f32; 3], [f32; 3])> = Default::default();
+            let mut lod: std::collections::HashMap<u32, u32> = Default::default();
             for fb in &self.fuseboxes {
                 let Some(nis) = level.nis.get(&fb.script) else { continue };
                 for st in nis.streams.iter() {
                     for cmd in st.decode() {
                         let Cmd::Entity { hash, .. } = cmd else { continue };
+                        if let Some((key, _, _)) = level.lod_next_of_hash(hash) { lod.insert(hash, key); }
                         if geo.contains_key(&hash) { continue; }
                         let Some(&(m, o)) = level.by_hash.get(&hash) else { continue };
                         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
@@ -15639,6 +15645,7 @@ impl Drones {
                 }
             }
             self.wire_geo = geo;
+            self.wire_lod = lod;
         }
         // The LoadLevel door meshes that stand solid (see `trigger_walls`).
         self.trigger_walls = level.maps[m].placements.iter().filter(|p| p.flags & 0xff == 0xe8).filter_map(|p| {
@@ -22509,7 +22516,11 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                         // dynamic set) and the Hind-fight launch corridors never opened.
                         let pane_dead = *kind == 0x20
                             && drones.breaks.list.iter().any(|b| b.script_obj == Some(oi) && b.dead && b.dead_frame != drones.frame);
-                        if !pane_dead { parts.push((id(0), *hash, *matrix)); }
+                        // The shape is the object's CURRENT glist: a cut wire collides as its burned
+                        // LOD-next (`Control_NextLOD` 0x1349b0 moves obj+0xD8, the glist
+                        // `Collide_PickObj` reads).
+                        let shape = drones.scripts.objects.next_lod.get(&oi).copied().unwrap_or(*hash);
+                        if !pane_dead { parts.push((id(0), shape, *matrix)); }
                     }
                     _ => {}
                 }
@@ -22687,8 +22698,20 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             let cuts = self.fuseboxes[fi].update(&mut self.channels, frame);
             for c in cuts {
                 match c {
-                    crate::fusebox::Cut::RemoveWire { obj } => {
-                        if let Some(slot) = self.scripts.objects.list.get_mut(obj) { *slot = None; }
+                    crate::fusebox::Cut::WireDies { obj } => {
+                        // `Control_NextLOD(wire)` [M 0x1adfe8:93, 0x1349b0]: the glist moves to its
+                        // block-0x27 LOD-next (the burned wire) when there is one; only then does
+                        // `Effect_RemoveSObjs` 0x1cf360 free the wire's holes [M :94-96]. No LOD-next:
+                        // nothing changes and the wire stays drawn. The object is never deleted.
+                        let next = match self.scripts.objects.list.get(obj) {
+                            Some(Some(crate::nis::Obj::Entity { hash, .. })) => self.wire_lod.get(hash).copied(),
+                            _ => None,
+                        };
+                        if let Some(key) = next {
+                            self.scripts.objects.next_lod.insert(obj, key);
+                            // The wire's dynamic-part id (`script_parts`: object index << 6, part 0).
+                            self.effects.remove_host((obj as u64) << 6);
+                        }
                     }
                     crate::fusebox::Cut::LiveWireHurt { obj } => {
                         // `Player_Hurt(0x40a00000, glb_players, wire+0x80)` [M 0x1adfe8:99-101] —

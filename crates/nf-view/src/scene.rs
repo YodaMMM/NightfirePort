@@ -7271,11 +7271,16 @@ impl Sim {
     /// the entity's alpha byte, `script_entity_alpha_k`'s value for the same k (pc-screen).
     pub fn script_entity_index(&self) -> EntIndex {
         let hidden = self.drones.scripts.hidden_stream_objects();
+        let next_lod = &self.drones.scripts.objects.next_lod;
         let mut out: EntIndex = Default::default();
         for (i, o) in self.drones.scripts.objects.list.iter().enumerate().rev() {
             if hidden.contains(&i) { continue; }
             if let Some(nf_game::nis::Obj::Entity { hash, matrix, src, alpha, .. }) = o {
-                out.entry((*src, *hash)).or_default().push((*matrix, ((alpha * 255.0 + 0.5).max(0.0) as u32 & 0xff) as u8));
+                // burned-wires: an entity whose glist moved to its LOD-next (`Control_NextLOD`
+                // 0x1349b0, a cut fusebox wire) draws through the next glist's slots, keyed by
+                // that glist's draw key (`Level::lod_next_of_hash`).
+                let key = next_lod.get(&i).copied().unwrap_or(*hash);
+                out.entry((*src, key)).or_default().push((*matrix, ((alpha * 255.0 + 0.5).max(0.0) as u32 & 0xff) as u8));
             }
         }
         out
@@ -10124,6 +10129,24 @@ pub fn build(level: &Level, cels_only: bool, skeletons: &HashMap<u8, Skeleton>, 
                                     add_instance(level, &inst, Layer::Character, Some((0, Some(attachments.len() as u32))), &mut groups, None, None, None, None, [1.0; 3], &room_cels, u32::MAX, u32::MAX);
                                     attachments.push(Attachment { character: 0, bone: 0, local: ident, flash: None, tracer: None, dropped: false, aims_light: None, projectile: None, script: Some((h, si as u8, hash, k as u8)), gas: None, effect: None, silencer: false, quiver_bolt: None, swap_piece: false, watch_hand: None, pda_digit: None });
                                     script_objects += 1;
+                                }
+                                // burned-wires: a fusebox wire's burned model. `FuseBox_Update` 0x1adfe8:93
+                                // swaps a cut wire's glist to its block-0x27 LOD-next (`Control_NextLOD`
+                                // 0x1349b0); the sim records the swap in `Objects::next_lod` and the entity
+                                // index files the object under the next glist's key, so these slots (the
+                                // next glist at the same stream matrix) draw it. [D 06 GreenWire/RedWire →
+                                // *Burned, 08 GuardRoomDoor_PCB → _Dest, 14 GreenWire1/BlueWire1 → *Burned1.]
+                                if boxes > 0 {
+                                    if let Some((key, nm, no)) = level.lod_next_of_hash(hash) {
+                                        if seen.insert((h, si, key)) {
+                                            let ninst = Instance { map: nm, object: no, matrix: ident, placement: placement.clone() };
+                                            for k in 0..copies {
+                                                add_instance(level, &ninst, Layer::Character, Some((0, Some(attachments.len() as u32))), &mut groups, None, None, None, None, [1.0; 3], &room_cels, u32::MAX, u32::MAX);
+                                                attachments.push(Attachment { character: 0, bone: 0, local: ident, flash: None, tracer: None, dropped: false, aims_light: None, projectile: None, script: Some((h, si as u8, key, k as u8)), gas: None, effect: None, silencer: false, quiver_bolt: None, swap_piece: false, watch_hand: None, pda_digit: None });
+                                                script_objects += 1;
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             _ => {}

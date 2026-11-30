@@ -18,8 +18,11 @@
 //!   class-5 (bullet) hitters whose `weapon_definition+0x10` category word ANDs with 0xfffd
 //!   non-zero are DROPPED (`Collide_FilterBullets` 0x1ece30:24-31; the same drop-polarity the
 //!   breakables use, `Break_Update` 0x12bfd8:15 mask `ext+4|0x106`, and MP demolition, mask 1).
-//!   A wire whose hit list still holds an entry after the filter DIES (`Control_NextLOD` +
-//!   `Effect_RemoveSObjs` — the wire's sub-objects are unlinked, the visual goes away).
+//!   A wire whose hit list still holds an entry after the filter DIES: `Control_NextLOD` 0x1349b0
+//!   swaps its glist to the block-0x27 LOD-next (`obj+0xD8 = glist+0x40`) and, only when it
+//!   swapped, `Effect_RemoveSObjs` frees its sub-objects [M 0x1adfe8:92-96]. The object stays:
+//!   06's GreenWire/RedWire, 08's GuardRoomDoor_PCB and 14's GreenWire1/BlueWire1 all carry a
+//!   burned next model [D block 0x27], so a cut wire shows its burned model.
 //!   So wires die to hits that SURVIVE the filter: any non-class-5 hitter, and class-5 bullets
 //!   whose category word is 0x0000 or 0x0002. On the disc [L weapon_data dump + USATxt.dat]:
 //!   every gun is 0x0008 (filtered — gunfire never cuts a wire), while the **Laser** (0x4E/0x4F,
@@ -55,8 +58,11 @@ pub const WIRE_HIT_MASK: u16 = 0xfffd;
 /// A cut event the tick's update produced (drained by `Drones::tick`).
 #[derive(Debug, PartialEq)]
 pub enum Cut {
-    /// The wire entity at `obj` died: its sub-objects are removed [M 0x1adfe8:93-96].
-    RemoveWire { obj: usize },
+    /// The wire entity at `obj` died: `Control_NextLOD(wire)` swaps its glist to the block-0x27
+    /// LOD-next (the burned wire) and, only when that swap happened, `Effect_RemoveSObjs` frees its
+    /// sub-objects [M 0x1adfe8:92-96]. A wire with no LOD-next keeps its glist and stays drawn as it
+    /// was. The entity itself is never deleted.
+    WireDies { obj: usize },
     /// A group-1 wire (the entity at `obj`) died while +0x56 == 0: hurt Bond `LIVE_WIRE_HURT`
     /// at the wire's sphere [M 0x1adfe8:99-101] — the caller resolves the position (the wire is
     /// a script entity or anim object).
@@ -156,8 +162,8 @@ impl FuseBox {
         for g in &mut self.groups { g.hit = [false; WIRE_SLOTS]; }
     }
 
-    /// `FuseBox_Update` (0x1adfe8) for one frame: a marked wire dies (its entity is removed,
-    /// `Effect_RemoveSObjs` [M :93-96]); a group-1 death hurts iff +0x56 == 0 and cancels +0x5C
+    /// `FuseBox_Update` (0x1adfe8) for one frame: a marked wire dies (its glist swaps to the
+    /// LOD-next, `Control_NextLOD` [M :92-96]); a group-1 death hurts iff +0x56 == 0 and cancels +0x5C
     /// [M :99-102]; a group whose alive count hit 0 with a non-zero registered count writes both
     /// of its channel words and zeroes them (one-shot) [M :110-123]. Returns the cut events; the
     /// caller resolves the hurt position (the game hurts at the dying wire's `obj+0x80` sphere
@@ -169,8 +175,8 @@ impl FuseBox {
             for k in 0..WIRE_SLOTS {
                 let Some(obj) = self.groups[g].slots[k] else { continue };
                 if !self.groups[g].hit[k] { alive += 1; continue; }
-                // The wire died: remove its sub-objects (the port drops the entity), clear the slot.
-                out.push(Cut::RemoveWire { obj });
+                // The wire died: the caller swaps it to its next LOD; the slot clears either way [M :97].
+                out.push(Cut::WireDies { obj });
                 self.groups[g].slots[k] = None;
                 if g == 1 {
                     if self.ch[1] == 0 {
@@ -236,7 +242,7 @@ mod tests {
         b.mark_hit(0, 0);
         let mut ch = Channels::default();
         let cuts = b.update(&mut ch, 10);
-        assert!(matches!(cuts.as_slice(), [Cut::RemoveWire { obj: 0 }]), "the wire's entity is removed: {cuts:?}");
+        assert!(matches!(cuts.as_slice(), [Cut::WireDies { obj: 0 }]), "the wire dies: {cuts:?}");
         assert!(ch.on(137), "group 0 emptied with count 1: ch 137 (param 1) fires [M 0x1adfe8:110-115]");
         // One-shot: no hits, no wires left — nothing refires.
         let mut ch2 = Channels::default();

@@ -483,6 +483,20 @@ impl Level {
         out
     }
 
+    /// `Control_NextLOD` 0x1349b0's target for an entity glist hash: the glist the hash resolves to
+    /// (`hashtable_hashcode_to_celglist`, the port's `by_hash`), then its block-0x27 LOD-next word
+    /// (`celglist+0x40`, written only by `parsemap_block_LOD` 0x1d1f10 [M]; the swap reads nothing
+    /// else, so no fallback slot applies). Returns `(key, map, object)`: the key is the next
+    /// object's hashcode, or for an object without one (hashcode −1) the port's synthesized
+    /// `0x8000_0000 | map << 16 | index` shape key.
+    pub fn lod_next_of_hash(&self, hash: u32) -> Option<(u32, usize, usize)> {
+        let &(m, o) = self.by_hash.get(&hash)?;
+        let n = self.maps[m].lod_target(o)?;
+        let h = self.maps[m].objects[n].hashcode;
+        let key = if h == u32::MAX { 0x8000_0000 | ((m as u32) << 16) | n as u32 } else { h };
+        Some((key, m, n))
+    }
+
     /// The main map (loader type 1), if the archive has one.
     pub fn main_map(&self) -> Option<usize> { self.maps.iter().position(|m| m.kind == 1) }
 
