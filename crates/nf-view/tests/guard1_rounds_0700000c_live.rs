@@ -259,7 +259,10 @@ fn guard1_rounds_at_the_ring_real_health_fight() {
     // Lever 2500/90, the same stop the 0c real-damage walk takes on this tree [L the 10-value
     // sweep: 1500/45, 2000/60, 2500/90, 3000/30, 3500/60, 5000/30, 6000/60 complete; 3000/60,
     // 4000/90, 8000/60 die].
-    walker::walker::with_pause(2500, 90, || walker::with_yard_aimed_stands(|| {
+    // 0.1.46's weapon timing moved the fight again: lever 500/30 [L the 18-value sweep 11-30:
+    // 250/30, 500/30, 500/60, 1000/30, 2500/30, 3000/30, 3500/45, 4000/30, 5000/30, 5000/60, 6000/45,
+    // 8000/30 complete; 1000/60, 1500/45, 2000/30, 2000/60, 3000/60, 4000/60 die].
+    walker::walker::with_pause(500, 30, || walker::with_yard_aimed_stands(|| {
         walker::with_far_sniper_stands(|| walker::walker::with_real_damage(real_health_body))
     }));
 }

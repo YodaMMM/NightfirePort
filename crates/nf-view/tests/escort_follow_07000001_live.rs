@@ -38,7 +38,10 @@ const ESCORT_STATES: [u8; 10] = [
 fn escort_at_walking_speed_keeps_the_games_distance_and_the_exit_opens() {
     // Stream batch 1121b (every stream-moving branch joined, one re-pin): lever 4000/90 [L the
     // 10-value sweep on the joined tree: 100/30, 500/30, 1000/60, 1500/45, 2500/90, 4000/90, 6000/60, 8000/60 complete].
-    walker::with_pause(4000, 90, || {
+    // The pickup switch wait (a picked-up gun comes up after the shot in progress) moved the
+    // fights: lever 500/30 [L the 18-value sweep 11-30: 250/30, 500/30, 500/60, 1000/30, 1000/60 and
+    // twelve more complete; 1500/45 and the old 4000/90 leave the contact off the plate].
+    walker::with_pause(500, 30, || {
         let iso = iso();
         let mut w = Walker::new(nf_view::load(&iso, "07000001.bin", false).expect("load 07000001"));
         // The intro cut-scene writes ch 0xB (the contact's enable) ~tick 2119; its tail re-places

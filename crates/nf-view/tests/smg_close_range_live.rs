@@ -277,6 +277,12 @@ fn fire_at(w: &mut Walker, gi: usize, max_rounds: u32, my_weapon: u16, label: &s
 
 #[test]
 fn smg_rounds_damage_a_close_guard_and_the_pistol_sister() {
+    // The pickup switch wait moved the fights (every 6 u candidate ended walled): lever 500/30 [L the
+    // 18-value sweep 11-30: 250/30, 500/30, 500/60, 1000/30, 1000/60, 2000/60, 3000/30, 6000/45 complete].
+    walker::with_pause(500, 30, smg_rounds_body)
+}
+
+fn smg_rounds_body() {
     let iso = iso();
     let mut w = Walker::new(nf_view::load(&iso, "07000001.bin", false).expect("load 07000001"));
     // A wedged leg gives up (lenient) instead of panicking: the fire legs run from wherever the
