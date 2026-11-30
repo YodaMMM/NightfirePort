@@ -1448,7 +1448,7 @@ fn load_car_into_scene(
         quiver_bolt: None,
         swap_piece: false,
         watch_hand: None,
-        pda_digit: None,
+        pda_digit: None, datum_entity: None,
     };
     attachments.push(Attachment {
         character: 0,
@@ -1466,7 +1466,7 @@ fn load_car_into_scene(
         quiver_bolt: None,
         swap_piece: false,
         watch_hand: None,
-        pda_digit: None,
+        pda_digit: None, datum_entity: None,
     });
 
     for (si, strip) in strips.into_iter().enumerate() {

@@ -1627,10 +1627,22 @@ pub struct Drone {
     /// the next control update.
     pub snap: f32,
     /// `DroneAnim_EventFunc` flags `+0x20` / `+0x21` (events 0xF / 0x12 set, 0x10 clears; `PlayFiringAnim` reads
-    /// `+0x21`), and the holster swap (events 3 / 4: `AnimDatumSetEntity` datum 0x28 / 100 with 0x02000312).
+    /// `+0x21`).
     pub event_20: bool,
     pub event_21: bool,
+    /// Event 3 / 4's sword swap (`DroneAnim_EventFunc` 0x13b750 cases 3 / 4 [M]): event 3 puts entity
+    /// 0x02000312 (weapon 0x63's third-person mesh, the sword) on datum 0x28 and clears datum 100;
+    /// event 4 clears datum 0x28 and puts the sword on datum 100. On the assassin's skin 0x0500001E
+    /// datum 0x28 hangs on bone 21 (the left hand) and datum 100 on bone 3 (the upper back) [D skin
+    /// datums], so event 3 DRAWS the sword into the hand and event 4 sheathes it on the back. The
+    /// only carrier is the sword slash 060003bd (frames 22 / 151) [D event census]. `holstered`
+    /// keeps its old name for the AI gates that read it (`aims_torso`, AimStand's armed test — port
+    /// approximations: `NDrone2_ObjectIsArmed` 0x178768 reads only `anim+0x62`) and means "event 3
+    /// last": the sword on datum 0x28. The draw reads it (scene.rs `datum_entity`).
     pub holstered: bool,
+    /// Datum 100 holds the sword: `NDrone2_DSTATE_NinjaStand` 0x16b990 ENTER sets it
+    /// (`AnimDatumSetEntity(obj, 100, 0x2000312, 0xff)` [M :21-22]), event 4 sets it, event 3 clears it.
+    pub sword_back: bool,
     /// `+0x45`: the weapon-swap id from the placement's setup word 0x17 (`DefaultInit` 0x14b300:266);
     /// `DroneAnim_EventFunc` datum 2 passes it to `DroneWeap_ChangeWeapon` (0x17a6e0's per-weapon jump
     /// table, disasm 0x13b7dc: `a1 = lb 0x45(a2)` — the drone's byte, not the event's arg). The setup
@@ -2433,7 +2445,7 @@ impl Drone {
             special_death: param(13), special_spot: pos, special_yaw: yaw,
             stationary: param(13) != 0 && param(13) != 0x0600_021f, alpha: 255.0, raise: None, hostage_saved: false,
             head_yaw: 0.0, head_pitch: 0.0, tracking: false, track_recheck: 0, aim_pitch: 0.0,
-            captain: false, snap: 0.0, event_20: false, event_21: false, holstered: false, anim_sounds: Vec::new(), voice_type: voice_type(skin), female: matches!(skin & 0xffff, 0x0e | 0x0f | 0x10 | 0x11 | 0x52 | 0x15 | 0x20 | 0x22..=0x24 | 0x17 | 0x18 | 0x2b | 0x2d | 0x34 | 0x3b | 0x3c | 0x5e), voice: None, voice_finished: true, talks: Vec::new(), patrol_cooldown: 0,
+            captain: false, snap: 0.0, event_20: false, event_21: false, holstered: false, sword_back: false, anim_sounds: Vec::new(), voice_type: voice_type(skin), female: matches!(skin & 0xffff, 0x0e | 0x0f | 0x10 | 0x11 | 0x52 | 0x15 | 0x20 | 0x22..=0x24 | 0x17 | 0x18 | 0x2b | 0x2d | 0x34 | 0x3b | 0x3c | 0x5e), voice: None, voice_finished: true, talks: Vec::new(), patrol_cooldown: 0,
             facial_talk: None, facial_talk_start: 0, facial_talk_fired: 0, facial_talk_pending: None, facial_played: Vec::new(), talk_line: None, talk_track: false, talk_track_until: 0, facial_last_stamp: None,
             talk_step: 0, hostage_voice: 0, hostage_voice_clear: false, hostage_alive: false,
             // obj+0xFE bit 0 (delete-me; docs/fields/obj-tag.md:44) — see the field.
@@ -3581,7 +3593,7 @@ impl Drone {
         for e in events { self.event_func(e); }
     }
 
-    /// `DroneAnim_EventFunc` (0x13b750): 3 / 4 holster swap, 7 `+0x579` = 0, 0xF `+0x20`, 0x12 `+0x20` and `+0x21`, 0x10
+    /// `DroneAnim_EventFunc` (0x13b750): 3 / 4 the sword swap (hand / back), 7 `+0x579` = 0, 0xF `+0x20`, 0x12 `+0x20` and `+0x21`, 0x10
     /// clears both, 1 the grenade-throw release (sets `pending_grenade` → `Drones::tick` calls `throw_grenade`), 7 the
     /// early end of a one-shot (`+0x579`), 5 / 10 / 0xB the close-combat impacts (`DroneWeap_CloseCombatImpact` 0x1789c0
     /// with the type argument), 9 the tertiary placement — `DroneWeap_PlaceTertiary` 0x17a848 is a tail call to
@@ -3591,13 +3603,14 @@ impl Drone {
     /// `script_commands` only ever runs the current script, so the script gate holds structurally and the health gate is
     /// explicit here. Not ported: 0xE (`Drone_SM_SendMsg(0xB, 10, …)` to the `+0x2B0` partner's SMI +0x108 — carried by
     /// one script on the whole disc, 07000029's 060003e9 frame 1 [D census of every 07* archive], no single-player
-    /// level) and the datum-entity swap behind 3 / 4 (the port's `holstered` bool stands in).
+    /// level). The 3 / 4 datum-entity swap is `holstered` / `sword_back` (drawn by scene.rs).
     fn event_func(&mut self, e: u16) {
         let alive = self.health > 0.0;
         match e {
-            3 => self.holstered = true,
+            // The sword swap [M 0x13b750 cases 3 / 4]: 3 → datum 0x28 (hand), 4 → datum 100 (back).
+            3 => { self.holstered = true; self.sword_back = false; }
             7 => self.anim.early_end = true,
-            4 => self.holstered = false,
+            4 => { self.holstered = false; self.sword_back = true; }
             // `DroneAnim_EventFunc` datum 1: the grenade-throw anim's release frame → `DroneWeap_ThrowGrenade`
             // (the actual throw is deferred to `Drones::tick` so it can borrow `Data` and the RNG).
             1 if alive => self.pending_grenade = true,
@@ -11048,6 +11061,9 @@ impl Drone {
             // range `+0xF0 = 3.0` and the combat range `+0xFC = 5.0` [M 0x16b990 case 1:
             // 0x40400000 / 0x40a00000] before the SetState.
             (0xa6, msg::ENTER) => {
+                // `AnimDatumSetEntity(obj, 0, 0, 0xff)` then `(obj, 100, 0x2000312, 0xff)` [M 0x16b990:21-22]:
+                // the sword on the back (skin 0x0500001E has no datum 0, so the first call finds nothing).
+                self.sword_back = true;
                 self.bounded = true;
                 self.vision_on = true;
                 self.engage_range = 3.0;
@@ -26413,7 +26429,7 @@ mod tests {
             strafe_at: 0,
             // ninja-melee: the melee band +0xEC and the +0x2C8 attack-hold counter (defaults).
             melee_min_dist: 4.0, attack_hold: 0,
-            captain: false, snap: 0.0, event_20: false, event_21: false, holstered: false, anim_sounds: Vec::new(),
+            captain: false, snap: 0.0, event_20: false, event_21: false, holstered: false, sword_back: false, anim_sounds: Vec::new(),
             no_impact: false, voice_type: 0, female: false, voice: None, voice_finished: true, talks: Vec::new(), patrol_cooldown: 0,
             talk_step: 0, hostage_voice: 0, hostage_voice_clear: false, hostage_alive: false,
             // obj+0xFE bit 0 (delete-me; docs/fields/obj-tag.md:44) — see the field.
