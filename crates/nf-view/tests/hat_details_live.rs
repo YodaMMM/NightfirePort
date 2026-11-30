@@ -157,7 +157,8 @@ fn every_thrown_hat_still_draws_while_it_flies() {
     scene.sim.as_mut().unwrap().bond.pitch = 0.9;
     let mut thrown = 0usize;
     let mut pulse = 0u32;
-    for _ in 0..1200u32 {
+    // 2400 ticks: with the draw after each throw this 55-tick press pattern lands every second press.
+    for _ in 0..2400u32 {
         {
             let sim = scene.sim.as_mut().unwrap();
             let wi = 0x45usize;

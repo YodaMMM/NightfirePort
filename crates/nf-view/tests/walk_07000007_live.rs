@@ -77,6 +77,14 @@ fn the_party_starts_locked_reveals_unlocks_at_the_hall_and_exits_to_the_gondola(
     {
         let sim = scene.sim.as_mut().unwrap();
         let c = exit.centre();
+        // A scene that holds Bond hands him back at its own spot: end it with the game's skip
+        // action BEFORE the stand, so the hand-back does not undo the placement.
+        for _ in 0..600 {
+            if !sim.disabled { break; }
+            sim.drones.scripts.skip_request = true;
+            sim.step_bond(Input::default(), false, false, false);
+        }
+        assert!(!sim.disabled, "the scene hands Bond back");
         sim.bond.pos = [c[0], c[1], c[2] - 0.5];
         for k in 0..120 {
             // A scene holds Bond and the game reads no use key [M Player_Update 0x193600:80-87]:
@@ -104,6 +112,14 @@ fn skipping_the_hall_keeps_the_lock_and_the_objective() {
         let exit = sim.drones.triggers.iter().find(|t| t.kind == nf_game::triggers::kind::LOAD_LEVEL)
             .expect("the LOAD_LEVEL exists").clone();
         let c = exit.centre();
+        // A scene that holds Bond hands him back at its own spot: end it with the game's skip
+        // action BEFORE the stand, so the hand-back does not undo the placement.
+        for _ in 0..600 {
+            if !sim.disabled { break; }
+            sim.drones.scripts.skip_request = true;
+            sim.step_bond(Input::default(), false, false, false);
+        }
+        assert!(!sim.disabled, "the scene hands Bond back");
         sim.bond.pos = [c[0], c[1], c[2] - 0.5];
         for k in 0..120 {
             // A scene holds Bond and the game reads no use key [M Player_Update 0x193600:80-87]:

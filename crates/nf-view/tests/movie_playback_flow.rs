@@ -200,6 +200,10 @@ fn a_failed_mission_returns_to_the_map_without_a_movie() {
     assert!(fe.action(Action::Confirm));
     assert_eq!(fe.requested_level, Some(menu::FRONTEND_LEVEL), "QUIT loads the front end [M 0x216618:26]");
     assert!(!fe.flow.movie_pending, "a plain load, no wrap");
+    // The quit rides a fade hold that lets the sound fade out; the load starts when it pops.
+    assert_eq!(fe.flow.get_state(), ST_FADE_HOLD, "the quit fade is pushed");
+    let fade_ticks = fe.flow.fade_frames + 1;
+    for _ in 0..fade_ticks { fe.flow.main_tick(); }
     assert_eq!(fe.flow.get_state(), ST_MAPLOAD, "the load is on its way");
     assert!(fe.flow.load_tick(), "no movie phase — one tick loads");
 }

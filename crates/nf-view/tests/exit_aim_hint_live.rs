@@ -124,7 +124,7 @@ fn aiming_at_a_load_level_exit_raises_the_hint_once_and_arms_the_cooldown() {
 #[test]
 fn trigger_locked_arms_match_the_decompile() {
     use nf_game::triggers::{Channels, Trigger, kind};
-    let mk = |kind: u8, key_gate: u8, lock: u8| Trigger {
+    let mk = |kind: u8, key_gate: u8, lock: u8| Trigger { no_contacts: false,
         placement: 0, kind, out: 0, mask: 2, list: Vec::new(), lock, hide: false, glist_0x10: true,
         filter_gate: 0, tris: Vec::new(),
         // not a laser-beam glist (flags 0x645) — the hand-built volume keeps master's contact.

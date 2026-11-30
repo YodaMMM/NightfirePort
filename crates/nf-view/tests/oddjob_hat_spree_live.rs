@@ -96,7 +96,10 @@ fn ten_rapid_throws_keep_the_games_count_of_live_hats() {
     // — the assertion just rejects a starvation (a reload or a stuck gate would gap far longer).
     let gaps: Vec<u32> = throws.windows(2).map(|p| p[1] - p[0]).collect();
     eprintln!("[spree] spawn gaps = {gaps:?}");
-    assert!(gaps.iter().all(|&g| (26..=60).contains(&g)), "the spawn gaps {gaps:?} are not the rapid cadence (the record's 26-tick floor, the throw anim's two-cycle 52; a reload or a gate got in the way)");
+    // Since the thrown weapons come back up through their draw (view state 0xc's end -> the draw
+    // [M Player_SetWeaponAnimObj 0x1a2e38 case 0xc :521-551]) a press under the draw is spent too,
+    // so this 26-tick press pattern lands every third press: 78 ticks.
+    assert!(gaps.iter().all(|&g| (26..=80).contains(&g)), "the spawn gaps {gaps:?} are not the rapid cadence (the record's 26-tick floor, the throw anim's two-cycle 52; a reload or a gate got in the way)");
     // All ten still live: the sim keeps every hat until its own expiry (no 6-placed recycle —
     // that cap counts the satchel 0x3a / mine 0x37 same-weapdef set [M 0x12ce80:335-370], not the
     // hat 0x45).

@@ -106,7 +106,10 @@ fn the_woken_girl_never_draws_or_fires_and_the_guard_still_fires() {
         sim.step_bond(Input::default(), false, false, false);
         for g in &girls {
             let g = &sim.drones.list[*g];
-            assert_eq!(g.weapon, 1, "the girl {} stays with the fists the whole run", g.placement);
+            // A hostage her killer executes (he spots Bond at the repro spot: the 8 s + 1 s clock
+            // [M HostageKillerAttack 0x15c940]) drops to weapon 0 with her death; alive she keeps the fists.
+            if g.health > 0.0 && !g.corpse { assert_eq!(g.weapon, 1, "the girl {} stays with the fists the whole run", g.placement); }
+            assert!(g.weapon <= 1, "the girl {} never holds a gun (weapon {:#x})", g.placement, g.weapon);
             assert!(g.state != state::DRAW_WEAPON, "the girl {} never walks into DrawWeapon", g.placement);
         }
         for b in &sim.drones.bullets {

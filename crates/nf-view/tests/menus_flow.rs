@@ -1340,7 +1340,7 @@ fn the_option_pages_change_values() {
     for _ in 0..20 { fe.action(Action::Right); }
     assert_eq!(fe.opt_value(music), 100, "the slider stops at 100 (from {v0})");
     fe.action(Action::Left);
-    assert_eq!(fe.opt_value(music), 90);
+    assert_eq!(fe.opt_value(music), 95, "the volume sliders move in steps of 5");
     // Sister: off the option pages ◀ / ▶ keep their Back / Confirm meaning.
     let mut g = FrontEnd::new();
     g.page = Page::Main;

@@ -96,6 +96,9 @@ fn blast_debris_fade_steps_one_per_tick_from_ff_and_dies_by_life() {
         .expect("07000011 places an MGL").start;
     let yaw = 0.35f32;
     scene.sim.as_mut().unwrap().place_bond(at, yaw);
+    // The launcher round flies at the crosshair: a slight up-aim puts it on the metal shelf (level
+    // aim lands on the floor in front of it).
+    scene.sim.as_mut().unwrap().bond.pitch = 0.05;
     let (kind, trails) = fire_and_track(&mut scene, 0x2a, 260);
     assert!(kind == 5 || kind == 6, "a metal contact blast carries the metal debris kind, got {kind}");
     assert!(trails.len() >= 3, "the blast threw pieces (3 per passing tick [M 0x17c350:63-67]), got {}", trails.len());
@@ -139,6 +142,9 @@ fn a_late_piece_keeps_the_same_per_tick_fade_rule() {
     let at = scene.sim.as_ref().unwrap().drones.pickups.iter().find(|p| p.weapon == 0x2a)
         .expect("07000011 places an MGL").start;
     scene.sim.as_mut().unwrap().place_bond(at, 0.35);
+    // The launcher round flies at the crosshair: a slight up-aim puts it on the metal shelf (level
+    // aim lands on the floor in front of it).
+    scene.sim.as_mut().unwrap().bond.pitch = 0.05;
     let (_, trails) = fire_and_track(&mut scene, 0x2a, 260);
     let mut firsts: Vec<u32> = trails.iter().map(|t| t.first_tick).collect();
     firsts.sort_unstable();

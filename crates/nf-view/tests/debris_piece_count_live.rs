@@ -40,6 +40,9 @@ fn shoot(iso: &str, wait: usize) -> Shot {
     let at = scene.sim.as_ref().unwrap().drones.pickups.iter().find(|p| p.weapon == 0x2a)
         .expect("07000011 places an MGL").start;
     scene.sim.as_mut().unwrap().place_bond(at, 0.35);
+    // The launcher round flies at the crosshair: a slight up-aim puts it on the metal shelf (level
+    // aim lands on the floor in front of it).
+    scene.sim.as_mut().unwrap().bond.pitch = 0.05;
     let w = 0x2au16;
     {
         let sim = scene.sim.as_mut().unwrap();

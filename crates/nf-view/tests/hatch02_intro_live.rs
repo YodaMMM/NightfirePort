@@ -97,6 +97,20 @@ fn the_intro_animates_no_hatch_and_ends_on_the_objective_gate() {
 fn the_bunker_bed_hatch_opens_on_e_and_holds_the_open_pose() {
     let Some(iso) = iso() else { eprintln!("NF_ISO not set — skipping"); return };
     let mut scene = nf_view::load(&iso, "07000002.bin", false).expect("load 07000002");
+    // 07000002 opens on its intro scene with Bond held, and the use key runs nothing then [M
+    // Player_Update 0x193600:80-87]: end the scene with the game's own skip action first (as
+    // fix_ss_grate_live does).
+    {
+        let sim = scene.sim.as_mut().unwrap();
+        sim.step_bond(Input::default(), false, false, false);
+        for _ in 0..2000 {
+            if !sim.disabled { break; }
+            sim.drones.scripts.skip_request = true;
+            sim.step_bond(Input::default(), false, false, false);
+        }
+        assert!(!sim.disabled, "the 07000002 intro never handed Bond back");
+        for _ in 0..10 { sim.step_bond(Input::default(), false, false, false); }
+    }
     let ss440 = scene.sim.as_ref().unwrap().drones.sss.of_placement(440).expect("grill1 SS exists [D #440]");
     let (closed, open, centre) = {
         let sim = scene.sim.as_ref().unwrap();
