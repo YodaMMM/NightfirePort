@@ -2647,6 +2647,9 @@ impl Sim {
         // mp-bot-drops: `BotDeathAnim`'s UPDATE drops the gun [M 0x175508 case 3] — the tick
         // after the death, at the bots' pass, before the brains step.
         self.mp_bot_drops_due(2);
+        // The local health block's arm: `Player_HandlePain` takes the match arm (the Player Mods
+        // block, no difficulty factor) whenever a match runs [M 0x1902c8:28-53].
+        self.drones.health.mp_rules = self.mp.as_ref().map(|m| nf_game::mp::combat::PainRules::new(&self.tuning, m.settings.location_damage != 0, m.settings.capture_reward != 0));
         { let _p = nf_game::prof::scope("mp: step_mp_bots"); self.step_mp_bots(); }
         // local-match-bot-pickups: the shared take pass — `Pickup_Update` 0x18e148's
         // humans-then-bots taker loop — runs HERE, right after the bots and before any body
@@ -14707,6 +14710,11 @@ impl Sim {
         // 0x185368:65-73] and `obj+0xff = 3` ends the death sequence [M :93].
         self.bond = nf_game::player::Bond::stand_at(&self.world, [sp.pos[0], sp.pos[1], sp.pos[2]], sp.facing[1]);
         self.drones.health.health = hp;
+        // audit-mp-players: `MP_ReSpawn` zeroes the armour (`BL+0x8B0 = 0`, and `+0x8B4`) on
+        // every human respawn [M 0x185368:68-69]; the online path does it in `mp_armour`. A death
+        // to a fall, a kill floor or drowning (types 1..7 bypass the armour [M 0x1902c8:84-99])
+        // left the pool full, so the local match respawned with the old armour.
+        self.drones.health.armour = 0.0;
         self.drones.death = nf_game::death::Death::default();
         m.set_slot(0, self.bond.pos);
         // mp-respawn-ammo: `MP_ReSpawn`'s human arm re-runs `MP_EquipPlayer` 0x185368:74 — the
@@ -14814,6 +14822,7 @@ impl Sim {
                 if slot == local {
                     self.bond = nb;
                     self.drones.health.health = hp;
+                    self.drones.health.armour = 0.0; // [M MP_ReSpawn 0x185368:68-69]
                     if was_dead {
                         self.drones.death = nf_game::death::Death::default();
                     }
@@ -15255,10 +15264,22 @@ impl Sim {
                         // HITDATA+0x08 is scaled before HandlePain: flag bit 0x04 with the fists
                         // family (1, 100, 101, 102) → ×1.5, bit 0x02 with any other weapon → ×1.25].
                         let dmg = nf_game::mp::bots::bot_damage_trait_scale(m.bots[i].brain.vars.flags, shot.weapon, dmg);
-                        let dmg = nf_game::mp::equip::mp_pain(&m.settings, &pain, dmg, nf_game::mp::equip::PART_TORSO);
+                        // audit-mp-players: the rest of `Player_HandlePain`'s match arm through the
+                        // ported `player_pain_mp` — the Player Mods multipliers, then the type-0
+                        // armour fraction: the armour pays first, the health the remainder, below
+                        // 1.0 reads 0 [M 0x1902c8:51-134]. The old shape took the scaled damage
+                        // straight off the health, so a bot's rounds ignored the armour pickup
+                        // (and the armour bar never moved). No draw: the grunt roll is the
+                        // effects pass's (mpfx), as before.
+                        let rules = nf_game::mp::combat::PainRules { multi: pain.multi, head: pain.head, upper: pain.upper, lower: pain.lower,
+                            location: m.settings.location_damage != 0, professional: m.settings.capture_reward != 0 };
                         if online {
                             // The per-slot online combat owns the health and the death (every machine).
-                            self.mp_hp[h] = (self.mp_hp[h] - dmg).max(0.0);
+                            let (mut hp, mut armour) = (self.mp_hp[h], self.mp_armour[h]);
+                            nf_game::mp::botweap::player_pain_mp(&mut hp, &mut armour, dmg, &rules, nf_game::mp::equip::PART_TORSO, 0);
+                            self.mp_hp[h] = hp;
+                            self.mp_armour[h] = armour;
+                            if h == local { self.drones.health.armour = armour; }
                             if self.mp_hp[h] <= 0.0 && self.mp_dead_ticks[h] == 0 {
                                 self.mp_dead_ticks[h] = 1;
                                 m.player_killed(h, Some(shooter), false, false, &mut self.drones.rng);
@@ -15266,7 +15287,10 @@ impl Sim {
                             }
                             if h == local { self.drones.health.health = self.mp_hp[h]; }
                         } else {
-                            self.drones.health.health = (self.drones.health.health - dmg).max(0.0);
+                            let hl = &mut self.drones.health;
+                            if nf_game::mp::botweap::player_pain_mp(&mut hl.health, &mut hl.armour, dmg, &rules, nf_game::mp::equip::PART_TORSO, 0) > 0.0 {
+                                hl.pane_reset = true; // BL+0x8BC = 1.0 [M 0x1902c8:27]
+                            }
                         }
                     }
                 }
