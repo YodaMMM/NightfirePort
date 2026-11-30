@@ -1200,6 +1200,14 @@ impl Walker {
         }
         self.tick_inner(Input::default(), false, true, false);
         self.tick(Input::default(), false);
+        // The press arms the switch back to the mine (BL+0x63 = the base [M 0x1a4cb8]), which
+        // waits for the detonator's fire script to end; a player lets that hand-over play out
+        // before reaching for another gun (bounded 200 ticks).
+        for _ in 0..200 {
+            let g = &self.scene.sim.as_ref().unwrap().gun;
+            if g.weapon != 0x38 && g.switch_state == 0 { break; }
+            self.tick(Input::default(), false);
+        }
         eprintln!("[walk] {label}: detonated");
         true
     }
