@@ -13912,10 +13912,8 @@ pub struct Drones {
     pub llist: Vec<usize>,
     /// Each spawner template's record as it stood before its first spawn, by list index.
     pub spawn_pristine: HashMap<usize, Drone>,
-    /// Free draw bodies per skin for guards added beside a template that is still in use (None:
-    /// no renderer, no limit). Refreshed by the view before each tick.
-    pub spawn_bodies: Option<Vec<(u32, u32)>>,
-    /// Guards added this tick that need a draw body.
+    /// Guards added this tick beside a template still in use: the view binds each one a draw body
+    /// after the tick. The sim never waits on that (the game's spawn is always a new object).
     pub spawn_bound: Vec<usize>,
     pub rng: Rng,
     pub bullets: Vec<crate::bullet::Bullet>,
@@ -15055,7 +15053,7 @@ impl Drones {
             if let Some(g) = &mut dr.body_glow { g.owner = i; }
         }
         let llist = (0..list.len()).collect();
-        let mut drones = Drones { list, frame: 0, los_cursor: 0, llist, spawn_pristine: HashMap::new(), spawn_bodies: None, spawn_bound: Vec::new(), rng, lights: Default::default(), player_pos: [0.0; 3], player_sph: [0.0; 3], bullets: Vec::new(), grenades: Vec::new(), explosions: Vec::new(), shake: 0.0, bond_crouched: false, bond_view_bones: None, bond_pose: None, player_move_local: None, vision_enable_frame: 0, player_spread: None, health: Default::default(), player_hits: Vec::new(), player_contacts: Vec::new(), drone_round_hits: Vec::new(), impacts: Vec::new(), target: PlayerTarget::default(), used: Vec::new(), link_flags: Vec::new(), locked_door_nodes: Default::default(), channels: Default::default(), triggers: Vec::new(), spawners: Vec::new(), stats_table: Default::default(), cover_rt: Vec::new(), sounds: Vec::new(), cover_cursor: 0, cover_counter: 0, player_bullets: Vec::new(), net_no_self_hurt: false, player_impacts: Vec::new(), last_flinch: None, bond_aiming: false, level_exit: None, mission_end: None, bond_weapon: 2, env: None, sun_vector: [0.0; 3], env_pending: None, mp_master: 0, fill_rng: Rng::new(0x5eed), last_alarm: None, alarm_sent: false, party_loud: false, iop_section: 0, hud_frozen: false, aim_target: None, aim_offset: [0.0; 2],
+        let mut drones = Drones { list, frame: 0, los_cursor: 0, llist, spawn_pristine: HashMap::new(), spawn_bound: Vec::new(), rng, lights: Default::default(), player_pos: [0.0; 3], player_sph: [0.0; 3], bullets: Vec::new(), grenades: Vec::new(), explosions: Vec::new(), shake: 0.0, bond_crouched: false, bond_view_bones: None, bond_pose: None, player_move_local: None, vision_enable_frame: 0, player_spread: None, health: Default::default(), player_hits: Vec::new(), player_contacts: Vec::new(), drone_round_hits: Vec::new(), impacts: Vec::new(), target: PlayerTarget::default(), used: Vec::new(), link_flags: Vec::new(), locked_door_nodes: Default::default(), channels: Default::default(), triggers: Vec::new(), spawners: Vec::new(), stats_table: Default::default(), cover_rt: Vec::new(), sounds: Vec::new(), cover_cursor: 0, cover_counter: 0, player_bullets: Vec::new(), net_no_self_hurt: false, player_impacts: Vec::new(), last_flinch: None, bond_aiming: false, level_exit: None, mission_end: None, bond_weapon: 2, env: None, sun_vector: [0.0; 3], env_pending: None, mp_master: 0, fill_rng: Rng::new(0x5eed), last_alarm: None, alarm_sent: false, party_loud: false, iop_section: 0, hud_frozen: false, aim_target: None, aim_offset: [0.0; 2],
             // The game's `DAT_00299092` (the shared LOS-probe counter; see the field) — zeroed
             // here as `Drone_LevelReset`'s memset zeroes it at level reset [M 0x13a5bc-cc].
             los_probes: 0,
@@ -23118,7 +23116,6 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                 // earlier guard made from it ended up.
                 let pristine = &self.spawn_pristine;
                 let spot = |i: usize| pristine.get(&i).map_or(list[i].pos, |p| p.pos);
-                let bodies = &self.spawn_bodies;
                 let action = self.spawners[index].update(&mut self.channels, frame, d.level,
                     // The slot scan [M 0x137e68:95-124]: a drone holds its slot while it is not
                     // flagged dead (`+0x4F8 & 0x600`) and its health `+0xAC` is above zero — the
@@ -23140,7 +23137,6 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                     // FLAT segment, so guards-0c's bullet-segment drawn rays must not feed it
                     // (guards-0c-b: they aborted every Drake spawn on 0700001b, fix_finale_live).
                     |i| { let q = spot(i); drone_position_visible(player, d.world, q) },
-                    |i| !list[i].present || bodies.as_ref().map_or(true, |b| b.iter().any(|&(s, n)| s == list[i].skin && n > 0)),
                     &mut |n| rng.rand(n));
                 match action {
                     crate::spawners::Action::Spawn(t) => {
@@ -23164,11 +23160,9 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                                 dr.sm_id = idx as u32;
                                 if let Some(g) = &mut dr.body_glow { g.owner = idx; }
                                 self.list.push(dr);
+                                // The draw side gives him a body after the tick (scene.rs
+                                // `bind_spawn_bodies`); the spawn itself never waits for one.
                                 self.spawn_bound.push(idx);
-                                if let Some(b) = &mut self.spawn_bodies {
-                                    let skin = self.list[idx].skin;
-                                    if let Some(e) = b.iter_mut().find(|e| e.0 == skin) { e.1 = e.1.saturating_sub(1); }
-                                }
                                 // The template's earlier guard keeps his slot entry; the new guard takes one.
                                 self.spawners[index].spawned.push(idx);
                                 idx

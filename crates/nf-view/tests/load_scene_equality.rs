@@ -45,6 +45,11 @@ fn iso() -> Option<String> { std::env::var("NF_ISO").ok() }
     // cells, 0c's three yaw-only wires the same (one ulp, signed zeros) plus one tilted wire (rot.z −0.4887) whose slope now
     // flips like 08's zip line. 01 and 14 place no wire and are bit-identical.
 const BASELINE: &[(&str, &str)] = &[
+    // spawn-bodies re-pin (01, 02, 14): the hidden NPC pool is keyed by the drone's FINAL skin
+    // (the 07000014 rewrite and the captain swaps, the hash `Drone::skin` carries) and sized from
+    // the level's multi-wave spawners (`spawn_pool_size`): 01 and 02 gain one 3-body skin each (a
+    // captain skin, +3 characters), 14 gains its spawner demand (+16 characters). 05 and 0c are
+    // bit-identical. Hidden pool characters draw nothing until a spawned guard binds them.
     // cut1b re-pin (11-12): every hash moves — a character's batch groups now draw in the glist's
     // batch order (the order ordinal joins the group key; merging unchanged, counts identical);
     // 0700000c +7 / 07000001 +1 materials — a Destroy leaf's wreck no longer merges into its
@@ -88,7 +93,7 @@ const BASELINE: &[(&str, &str)] = &[
     // flags, 05 corona billboard slots, satchel/weather/pc-screen slots) — counts as each branch pinned.
     // goggles-all re-pin (11-01): the goggles chain on the merged master — the body-glow, x-ray,
     // breath (+64) and guard-ray (+8) slots, the same +201 attachments on every pinned level.
-    ("07000002.bin", "5aa64229ac9f5ecf 4528718 9471414 5296 4395409 88 11287 205 28 25 5"), // re-pinned 10-30: the rigid bodies (0xD8) on posed slots [M RB_EulerEvolve 0x1d7810]
+    ("07000002.bin", "8b1bfce133cd12aa 4542146 9498792 5338 4408837 91 11296 205 28 25 5"), // re-pinned 10-30: the rigid bodies (0xD8) on posed slots [M RB_EulerEvolve 0x1d7810]
     // level-05-basin-floor-4 re-pin (07000005 colliders 106 → 119): the solid hurt-plane fold's
     // 13 UNGATED 0xE4 instances join the collision set ONLY (the draw is bit-identical — the
     // vertices/indices/materials counts returned to the pre-fold pins once the no-draw gate
@@ -117,8 +122,8 @@ const BASELINE: &[(&str, &str)] = &[
     // samurai-glow re-pin: the Phoenix Samurai's vent glow — Dynamo_GLOW on datums 0x1e-0x25 and
     // Pulse_GLOW on 5-0x18 (28 glow meshes) on each of the two first-person models
     // [M Player_WeaponFiring 0x1a5460:203-217] — +56 attachments, +5600 vertices, +2 materials.
-    ("07000014.bin", "f4b46bc4f0a78d89 7207069 14976597 6843 7045282 99 15016 173 41 37 30"), // re-pinned 10-26: p0-gated 0x3b instanced from load (created hidden [M 0x18dbf8:27-29])
-    ("07000001.bin", "5325b646f4eb7504 4439467 9308115 3533 4366301 77 11265 101 11 20 4"), // re-pinned 11-20: the four 0x8 Corona_test1 hall glows ride corona billboard slots [M View_DrawCelGlist 0x1e6538:61-69]
+    ("07000014.bin", "d8d6cdf41730dafb 7302185 15167877 7137 7140398 115 15064 173 41 37 30"), // re-pinned 10-26: p0-gated 0x3b instanced from load (created hidden [M 0x18dbf8:27-29])
+    ("07000001.bin", "579c9216b7b0fc3e 4455451 9340389 3581 4382285 80 11274 101 11 20 4"), // re-pinned 11-20: the four 0x8 Corona_test1 hall glows ride corona billboard slots [M View_DrawCelGlist 0x1e6538:61-69]
 ];
 
 #[test]

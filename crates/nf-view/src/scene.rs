@@ -451,6 +451,10 @@ pub struct Sim {
     /// The hidden pool bodies by skin: what a guard from a later spawner wave draws with while his
     /// template's own character is still in use.
     pub spawn_pool: Vec<(u32, Vec<usize>)>,
+    /// Spawned guards still waiting for a free pool body (oldest first). The sim does not wait for
+    /// them; `bind_spawn_bodies` retries each tick. The pool is sized from the level's spawners
+    /// (`spawn_pool_size`), so this stays empty on every measured run.
+    pub spawn_unbound: Vec<usize>,
     /// Per character: its script stream when the character is a script object (`Scene::Character::script`).
     pub char_script: Vec<Option<(u32, u8)>>,
     /// Per character: its skin hashcode (for `characters_script_pos`'s entity lookup).
@@ -6226,7 +6230,6 @@ impl Sim {
         };
         self.drones.mp_bot_hurts.clear();
         let mp_death_was_active = self.drones.death.active;
-        self.drones.spawn_bodies = Some(self.free_spawn_bodies());
         // level-0a-civilian-slide-cels: the sim's drawn gate runs the game's own room rule — the
         // VisCelList portal walk from Bond's linked cel (the same walk `cel_visibility` runs for
         // the renderer) — instead of the bullet-ray stand-in.
@@ -7167,21 +7170,21 @@ impl Sim {
         chars.iter().all(|&c| self.char_drone.get(c).copied().flatten().map_or(true, |di| !self.drones.list[di].present))
     }
 
-    /// The free pool bodies per skin, for the spawners' `can_body` check.
-    fn free_spawn_bodies(&self) -> Vec<(u32, u32)> {
-        let mut out: Vec<(u32, u32)> = Vec::new();
-        for (skin, chars) in &self.spawn_pool {
-            let free = self.spawn_body_free(chars) as u32;
-            match out.iter_mut().find(|e| e.0 == *skin) { Some(e) => e.1 += free, None => out.push((*skin, free)) }
-        }
-        out
-    }
-
-    /// Gives each guard a spawner added this tick a free pool body.
+    /// Gives each guard a spawner added beside a template still in use a free pool body of his
+    /// skin: this tick's new guards after the ones still waiting from earlier ticks. A guard with
+    /// no free body waits in `spawn_unbound` (he is in the fight; only his draw waits); one that
+    /// is gone before a body frees is dropped.
     fn bind_spawn_bodies(&mut self) {
-        for idx in std::mem::take(&mut self.drones.spawn_bound) {
+        let mut todo = std::mem::take(&mut self.spawn_unbound);
+        todo.extend(std::mem::take(&mut self.drones.spawn_bound));
+        for idx in todo {
+            if !self.drones.list.get(idx).is_some_and(|d| d.present) { continue; }
+            if self.char_drone.iter().any(|&c| c == Some(idx)) { continue; }
             let skin = self.drones.list[idx].skin;
-            let Some(k) = (0..self.spawn_pool.len()).find(|&k| self.spawn_pool[k].0 == skin && self.spawn_body_free(&self.spawn_pool[k].1)) else { continue };
+            let Some(k) = (0..self.spawn_pool.len()).find(|&k| self.spawn_pool[k].0 == skin && self.spawn_body_free(&self.spawn_pool[k].1)) else {
+                self.spawn_unbound.push(idx);
+                continue;
+            };
             for c in self.spawn_pool[k].1.clone() {
                 if let Some(cd) = self.char_drone.get_mut(c) { *cd = Some(idx); }
                 if let Some(a) = self.char_ambient.get_mut(c) { *a = [0xff; 3]; }
@@ -7793,8 +7796,40 @@ pub struct FrameState {
     pub hidden: Vec<bool>,
 }
 
-/// Dev-panel NPC pool size per skin.
+/// The hidden NPC pool's base size per skin (the dev panel's spawns; `spawn_pool_size` adds the
+/// level's multi-wave spawner demand on top).
 pub const NPC_POOL: usize = 3;
+
+/// The hidden pool bodies per final drone skin: `NPC_POOL`, plus for every multi-wave spawner
+/// one body per template of that skin (up to its alive cap) for each later wave, four at most. The game's `DroneSpawner_SpawnDrone`
+/// 0x137cb0 builds a NEW object on every spawn [M 0x137cb0:58-81], so a later wave's guard comes in
+/// while the earlier guards from the same templates still lie there; the port's template entry
+/// draws the first of them and each later one needs a pool body until his corpse goes. A
+/// single-wave spawner uses each template once (the template's own body). Spawner params: p0 mode,
+/// p1 group, p2 max alive (0 = every template), p3 waves (0 = endless) [M 0x1378d0]; its templates
+/// are the kind-0x0F placements whose p4 is the group [M NDrone2_SetupGroups 0x149ca0]. `keep`
+/// filters the templates (the difficulty gate), `skin_of` gives a placement's final skin.
+pub fn spawn_pool_size(ps: &[nf_formats::placement::Placement], keep: &dyn Fn(&nf_formats::placement::Placement) -> bool,
+                       skin_of: &dyn Fn(&nf_formats::placement::Placement) -> u32) -> HashMap<u32, usize> {
+    let param = |p: &nf_formats::placement::Placement, k: u32| p.params.iter().find(|(j, _)| *j == k).map_or(0, |&(_, v)| v);
+    let mut out: HashMap<u32, usize> = HashMap::new();
+    for t in ps.iter().filter(|p| p.flags & 0xff == 0x0f) { out.entry(skin_of(t)).or_insert(NPC_POOL); }
+    for sp in ps.iter().filter(|p| p.flags & 0xff == 0xf1) {
+        let group = param(sp, 1);
+        if param(sp, 0) <= 1 || group == 0 || param(sp, 3) == 1 { continue; }
+        let temps: Vec<&nf_formats::placement::Placement> = ps.iter().filter(|p| p.flags & 0xff == 0x0f && param(p, 4) == group && keep(p)).collect();
+        let max = param(sp, 2) as usize;
+        let cap = if max == 0 || max > temps.len() { temps.len() } else { max };
+        let mut skins: Vec<u32> = temps.iter().map(|p| skin_of(p)).collect();
+        skins.sort_unstable();
+        skins.dedup();
+        for s in skins {
+            let n = temps.iter().filter(|p| skin_of(p) == s).count();
+            *out.entry(s).or_insert(NPC_POOL) += n.min(cap) * (param(sp, 3) as usize).wrapping_sub(1).min(4);
+        }
+    }
+    out
+}
 
 /// One hidden pool NPC (`Scene::npc_pool`): its skin, the placement parameters it was copied from, and the
 /// characters (meshes) that draw it.
@@ -9206,22 +9241,33 @@ pub fn build(level: &Level, cels_only: bool, skeletons: &HashMap<u8, Skeleton>, 
                 }
             }
         }
-        // Dev NPC pool (the external dev panel's "spawn NPC"): for the first drone placement of each skin, NPC_POOL
-        // hidden copies of all its meshes, far below the world. They are ordinary characters with their held weapon,
-        // so a spawned drone is drawn exactly like a placed one once `Sim::char_drone` points them at it.
+        // The hidden NPC pool: for the first drone placement of each skin, `spawn_pool_size` hidden
+        // copies of all its meshes, far below the world. They are ordinary characters with their held
+        // weapon, so a drone is drawn exactly like a placed one once `Sim::char_drone` points them at
+        // it: a spawner's guard added beside a template still in use (`bind_spawn_bodies`), or the
+        // external dev panel's "spawn NPC". The skin is the drone's FINAL one (`drone_skins`: the
+        // 07000014 rewrite and the captain swaps), the hash the sim's `Drone::skin` carries.
         let pool_sentinel = |t: [f32; 3]| t[1] <= -999_000.0;
         {
+            let final_skin = |p: &nf_formats::placement::Placement| {
+                let raw = p.params.iter().find(|(i, _)| *i == 0).map_or(0, |&(_, v)| v);
+                drone_skins.get(&p.translation.map(f32::to_bits)).copied().unwrap_or(raw)
+            };
             let mut first: Vec<(u32, [u32; 3])> = Vec::new();
             for (_, inst) in &char_instances {
                 if inst.placement.flags & 0xff != 0x0f { continue; }
-                let skin = inst.placement.params.iter().find(|(i, _)| *i == 0).map_or(0, |&(_, v)| v);
+                let skin = final_skin(&inst.placement);
                 if skin == 0 || !level.skins.contains_key(&skin) || first.iter().any(|(s, _)| *s == skin) { continue; }
                 first.push((skin, inst.placement.translation.map(f32::to_bits)));
             }
+            let sizes = level.main_map().map_or_else(HashMap::new, |m| spawn_pool_size(&level.maps[m].placements, &|p| !gated(p), &final_skin));
             let mut extra = Vec::new();
-            for (slot, (_, t)) in first.iter().enumerate() {
-                for k in 0..NPC_POOL {
-                    let tr = [-1.0e6 - (slot * NPC_POOL + k) as f32, -1.0e6, -1.0e6];
+            let mut n = 0usize;
+            for (skin, t) in &first {
+                for _ in 0..sizes.get(skin).copied().unwrap_or(NPC_POOL) {
+                    let tr = [-1.0e6 - n as f32, -1.0e6, -1.0e6];
+                    n += 1;
+                    drone_skins.insert(tr.map(f32::to_bits), *skin);
                     for inst in char_instances.iter().filter(|(_, i)| i.placement.translation.map(f32::to_bits) == *t).map(|(_, i)| i) {
                         let mut placement = inst.placement.clone();
                         placement.translation = tr;
@@ -9231,7 +9277,7 @@ pub fn build(level: &Level, cels_only: bool, skeletons: &HashMap<u8, Skeleton>, 
                     }
                 }
             }
-            // The pool copies never link at load (the dev panel binds them at runtime): no placement index.
+            // The pool copies never link at load (they bind at runtime): no placement index.
             char_instances.extend(extra.into_iter().map(|i| (None, i)));
         }
         let mut npc_pool: Vec<NpcSlot> = Vec::new();
@@ -11693,7 +11739,7 @@ pub fn build(level: &Level, cels_only: bool, skeletons: &HashMap<u8, Skeleton>, 
             // The difficulty was set before the creates above (the game's GameState+0x28 pick);
             // the old direct-load hardcode `= 1` moved into the build parameter so replay loads
             // pass 1 and the front-end path passes the menu's pick.
-            Some(Sim { drones, tables: d.tables.clone(), props, scripts: d.scripts.clone(), weapons, world, level: d.level_id, char_drone, spawn_pool: npc_pool.iter().map(|n| (n.skin, n.chars.clone())).collect(), char_script, char_script_skin, seq_index, seqs, skins: level.skins.clone(), skeletons: skeletons.clone(), nav, covers, ai_points, tuning: d.tuning.clone(), hitboxes, sfx: d.sfx.clone(), volumes, glist_bounds, models, gun: nf_game::gun::Gun::new(2, 7, 41), bond, cursor: [0.0; 2], cross: [0.0; 2], view_script: 0, first_person: false, last_shot: None, flash_frame: None, shot_tick: false, view_time: 0.0, view_speed: 1.0, bob: [0.0; 2], aiming: false, free_aim: false, auto_aim: false, rapid_fire: false, zoom: 1.0, zoom_target: 1.0, zoom_saved: Vec::new(), zoom_aim_prev: false, disabled: false, surfaces: d.surfaces.clone(), voices: d.voices.clone(), step_dist: 0.0, step_foot: false, wires, creepwalls, creeping: false, wire_anims, wire_channel: 0, ladders, icons, view_model_ids: std::collections::HashSet::new(), cross_state: 2, cels: sim_cels, char_ambient, view_model_chars: Vec::new(), mp_body_chars: Vec::new(), bond_body_char: None, mp_last_held: [2; nf_net::MAX_AGENTS], mp_weapon_loaded: Vec::new(), ambient_lookups: std::cell::Cell::new(0), mp_draw_cache: Default::default(), drone_draw_cache: (0..crate::pose_pool::MAX_SLOTS).map(|_| Default::default()).collect(), mp_anim: (0..nf_net::MAX_AGENTS).map(|_| nf_game::mp::body_anim::MpBodyAnim::new()).collect(), bond_anim: nf_game::mp::body_anim::MpBodyAnim::new(), mp_anim_sets: d.mp_anims.as_ref().map(|a| nf_formats::mpanim::MpAnimSets { sets: a.sets }), sun_seen: false, lang: None, hud: Default::default(), smoke: Vec::new(), room_cell: cel_graph.room_to_cell.clone(), prev_trigger: false,
+            Some(Sim { drones, tables: d.tables.clone(), props, scripts: d.scripts.clone(), weapons, world, level: d.level_id, char_drone, spawn_pool: npc_pool.iter().map(|n| (n.skin, n.chars.clone())).collect(), spawn_unbound: Vec::new(), char_script, char_script_skin, seq_index, seqs, skins: level.skins.clone(), skeletons: skeletons.clone(), nav, covers, ai_points, tuning: d.tuning.clone(), hitboxes, sfx: d.sfx.clone(), volumes, glist_bounds, models, gun: nf_game::gun::Gun::new(2, 7, 41), bond, cursor: [0.0; 2], cross: [0.0; 2], view_script: 0, first_person: false, last_shot: None, flash_frame: None, shot_tick: false, view_time: 0.0, view_speed: 1.0, bob: [0.0; 2], aiming: false, free_aim: false, auto_aim: false, rapid_fire: false, zoom: 1.0, zoom_target: 1.0, zoom_saved: Vec::new(), zoom_aim_prev: false, disabled: false, surfaces: d.surfaces.clone(), voices: d.voices.clone(), step_dist: 0.0, step_foot: false, wires, creepwalls, creeping: false, wire_anims, wire_channel: 0, ladders, icons, view_model_ids: std::collections::HashSet::new(), cross_state: 2, cels: sim_cels, char_ambient, view_model_chars: Vec::new(), mp_body_chars: Vec::new(), bond_body_char: None, mp_last_held: [2; nf_net::MAX_AGENTS], mp_weapon_loaded: Vec::new(), ambient_lookups: std::cell::Cell::new(0), mp_draw_cache: Default::default(), drone_draw_cache: (0..crate::pose_pool::MAX_SLOTS).map(|_| Default::default()).collect(), mp_anim: (0..nf_net::MAX_AGENTS).map(|_| nf_game::mp::body_anim::MpBodyAnim::new()).collect(), bond_anim: nf_game::mp::body_anim::MpBodyAnim::new(), mp_anim_sets: d.mp_anims.as_ref().map(|a| nf_formats::mpanim::MpAnimSets { sets: a.sets }), sun_seen: false, lang: None, hud: Default::default(), smoke: Vec::new(), room_cell: cel_graph.room_to_cell.clone(), prev_trigger: false,
             mp_bonds: [const { None }; nf_net::MAX_AGENTS],
             mp_local_slot: 0,
             mp_body_speed: [0.0; nf_net::MAX_AGENTS],

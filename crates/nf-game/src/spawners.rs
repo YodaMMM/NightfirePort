@@ -95,11 +95,12 @@ impl Spawner {
     /// template i's spot is at least `min_dist` from the player (a PRE-selection usability test —
     /// the candidate loop only decrements the draw for templates that pass it, 0x137cb0:30);
     /// `visible(i)`: the spot is visible to Bond (a POST-selection abort, 0x137cb0:43 — the attempt
-    /// fails and the next empty slot tries); `free(i)`: the port can give template i's new guard a
-    /// body (the game's record outlives its guards; the port's draw pool is finite); `rand(n)`: `Rand_Rand`.
+    /// fails and the next empty slot tries); `rand(n)`: `Rand_Rand`. Nothing here waits on a draw
+    /// body: the game's spawn always gets a new object [M 0x137cb0:58-81], so the draw side finds
+    /// one for each guard (scene.rs `bind_spawn_bodies`).
     pub fn update(&mut self, ch: &mut Channels, frame: u32, level: u32, alive: impl Fn(usize) -> bool,
                   drawn: impl Fn(usize) -> bool, dist_ok: impl Fn(usize, f32) -> bool,
-                  visible: impl Fn(usize) -> bool, free: impl Fn(usize) -> bool,
+                  visible: impl Fn(usize) -> bool,
                   rand: &mut impl FnMut(u32) -> u32) -> Action {
         if self.gone { return Action::None; }
         // The p7 kill latch [M 0x137e68:50-52; L-verified 07000005: +0x20 → 1 once the ch-0x43 script
@@ -225,8 +226,7 @@ impl Spawner {
             // fails the attempt (returns 0) — the same spot can win a later draw.
             if !self.immediate && visible(i) { continue; }
             // The game's spawn is a new object, so a corpse of the same template lies on untouched;
-            // the port adds a guard for a template still in use, while it has a body to draw.
-            if !free(i) { continue; }
+            // the port adds a guard for a template still in use (drone.rs spawner arm).
             self.used[k] = true;
             if !self.spawned.contains(&i) { self.spawned.push(i); } // one record per template
             self.this_wave += 1;
@@ -260,7 +260,7 @@ mod tests {
         s.used[0] = true;
         s.used[1] = true; // 2 of 4 templates usable
         let mut moduli: Vec<u32> = Vec::new();
-        let a = s.update(&mut Channels::default(), 0, 0, |_| false, |_| false, |_, _| true, |_| false, |_| true,
+        let a = s.update(&mut Channels::default(), 0, 0, |_| false, |_| false, |_, _| true, |_| false,
             &mut |n| { moduli.push(n); 3 });
         assert_eq!(moduli, vec![4; 4], "each empty slot makes its own attempt, every draw over the whole template list, not the usable count [M 0x137cb0:21, 0x137e68:212-232]");
         assert_eq!(a, Action::None, "rank 3 of 2 usable → nothing spawns this call [M 0x137cb0:88-96]");
@@ -274,7 +274,7 @@ mod tests {
         s.used[0] = true;
         s.used[1] = true; // usable = templates 2, 3
         let mut moduli: Vec<u32> = Vec::new();
-        let a = s.update(&mut Channels::default(), 0, 0, |_| false, |_| false, |_, _| true, |_| false, |_| true,
+        let a = s.update(&mut Channels::default(), 0, 0, |_| false, |_| false, |_, _| true, |_| false,
             &mut |n| { moduli.push(n); 1 });
         assert_eq!(moduli, vec![4], "the draw modulus is the whole template list [M 0x137cb0:21]");
         assert_eq!(a, Action::Spawn(3), "rank 1 of usable [2, 3] → the second usable template [M 0x137cb0:41-56]");
@@ -287,7 +287,7 @@ mod tests {
     fn a_rank_zero_spawns_the_first_usable() {
         let mut s = spawner(4);
         s.used[0] = true;
-        let a = s.update(&mut Channels::default(), 0, 0, |_| false, |_| false, |_, _| true, |_| false, |_| true,
+        let a = s.update(&mut Channels::default(), 0, 0, |_| false, |_| false, |_, _| true, |_| false,
             &mut |_| 0);
         assert_eq!(a, Action::Spawn(1), "rank 0 → the first usable template [M 0x137cb0:41-56]");
     }

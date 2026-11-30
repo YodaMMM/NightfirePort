@@ -1274,6 +1274,7 @@ pub fn scenario(name: &str) -> Option<(&'static str, fn(&mut Scene))> {
         "shotgun-reload" => ("Shotgun reload (R, shell-by-shell)", scenarios::shotgun_reload),
         "fusebox-07000014" => ("Fusebox sabotage (07000014, crouched in the vent)", scenarios::fusebox_07000014),
         "searchlight-tracks-bond" => ("Searchlight tracks Bond (07000006)", scenarios::searchlight_tracks_bond),
+        "spawner-waves" => ("A spawner's second wave beside the first wave's bodies", scenarios::spawner_waves),
         _ => return None,
     };
     Some((n, f))
@@ -1288,7 +1289,7 @@ pub const SCENARIOS: &[&str] = &[
     "door-anti-crush", "cutscene-ai-pause",
     "ghostly-white", "door-textures", "invisible-walls", "level-exit",
     "weapon-switch", "sg5-pickup", "wire-music", "autoaim", "sniper-scope", "shotgun-reload",
-    "fusebox-07000014", "searchlight-tracks-bond",
+    "fusebox-07000014", "searchlight-tracks-bond", "spawner-waves",
 ];
 
 mod scenarios {
@@ -1556,6 +1557,60 @@ mod scenarios {
         if gi.is_some() {
             if let Some(sim) = scene.sim.as_mut() { sim.drones.list[gi.unwrap()].pos[1] += 3.0; sim.drones.list[gi.unwrap()].velocity[1] = 0.0; }
             eprintln!("[scenario] guard-falls-off-ledge: the guard is lifted 3 m. It should fall under gravity (the Drone_CollisionHandler down-ray) and land on the floor. F1 shows in_air / on_surface.");
+        }
+    }
+    /// After the intro, the level's multi-wave spawner with the highest alive cap: its first wave
+    /// comes in (Bond held looking at the floor, so no spot is in view), is dropped where it stands
+    /// with the bodies kept in sight, and the next wave comes in beside them; Bond is then placed
+    /// facing the tightest group. A guard whose template's own body is still in use draws with a
+    /// hidden pool body (`Sim::bind_spawn_bodies`).
+    pub fn spawner_waves(scene: &mut Scene) {
+        let Some(sim) = scene.sim.as_mut() else { return };
+        // The spawners attach on the first tick; the level's intro hands Bond over by ~900.
+        for _ in 0..900 { sim.step_bond(Default::default(), false, false, false); }
+        let Some(k) = (0..sim.drones.spawners.len()).filter(|&k| { let s = &sim.drones.spawners[k]; s.waves > 1 && !s.gone && s.max_alive > 1 })
+            .max_by_key(|&k| sim.drones.spawners[k].max_alive) else { eprintln!("[scenario] spawner-waves: no multi-wave spawner here"); return };
+        let (pos, yaw) = (sim.bond.pos, sim.bond.yaw);
+        // The start channel (the templates' own WaitSwitch reads it too); a calc-driven one is
+        // rewritten every tick, so the spawner also takes its consume step directly.
+        let ch = sim.drones.spawners[k].start;
+        { let s = &mut sim.drones.spawners[k]; s.active = true; s.start = 0; }
+        let max = sim.drones.spawners[k].max_alive;
+        let up = |sim: &crate::scene::Sim| -> Vec<usize> { sim.drones.spawners[k].spawned.iter().copied()
+            .filter(|&i| { let d = &sim.drones.list[i]; d.present && !d.corpse && d.health > 0.0 }).collect() };
+        let mut dropped: Vec<usize> = Vec::new();
+        for _ in 0..1200 {
+            // The dropped guards stay in sight (obj+0xFC refreshed), so their bodies lie on.
+            for &i in &dropped { if sim.drones.list[i].present { sim.drones.list[i].drawn_grace = 2; } }
+            sim.bond.pos = pos; sim.bond.vel = [0.0; 3]; sim.bond.yaw = yaw; sim.bond.pitch = -1.0;
+            if (1..=255).contains(&ch) { sim.drones.set_channel(ch as u8); }
+            sim.step_bond(Default::default(), false, false, false);
+            if sim.drones.spawners[k].wave > 0 && up(sim).len() >= max { break; }
+            if sim.drones.spawners[k].wave == 0 {
+                for i in up(sim) { if sim.drones.list[i].started { sim.drones.list[i].health = 0.0; sim.drones.list[i].set_state(nf_game::drone::state::DEATH_ANIM); dropped.push(i); } }
+            }
+        }
+        let live = up(sim);
+        if live.is_empty() { eprintln!("[scenario] spawner-waves: the second wave did not come"); return; }
+        // Face the tightest cluster: the guard with the most others within 8 units, and those others.
+        let near = |a: usize, b: usize| { let (p, q) = (sim.drones.list[a].pos, sim.drones.list[b].pos); (p[0] - q[0]).hypot(p[2] - q[2]) < 8.0 };
+        let hub = live.iter().copied().max_by_key(|&a| live.iter().filter(|&&b| near(a, b)).count()).unwrap_or(live[0]);
+        let group: Vec<usize> = live.iter().copied().filter(|&b| near(hub, b)).collect();
+        let n = group.len() as f32;
+        let c = group.iter().fold([0.0f32; 3], |a, &i| { let p = sim.drones.list[i].pos; [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n] });
+        for &i in &live { let p = sim.drones.list[i].pos; eprintln!("[scenario] spawner-waves: guard {i} at ({:.1}, {:.1}, {:.1})", p[0], p[1], p[2]); }
+        let bodies: Vec<usize> = live.iter().copied().filter(|&i| sim.char_drone.iter().any(|&d| d == Some(i))).collect();
+        eprintln!("[scenario] spawner-waves: spawner #{} dropped {}, second wave {} up ({} drawing): {:?}", sim.drones.spawners[k].placement, dropped.len(), live.len(), bodies.len(), live);
+        if let Some((p, y)) = spiral_search_for_spot(&sim.world, c, 10.0) {
+            sim.bond.pos = p; sim.bond.yaw = y; sim.bond.pitch = 0.0; sim.bond.vel = [0.0; 3];
+            eprintln!("[scenario] spawner-waves: Bond at ({:.1}, {:.1}, {:.1}) yaw {y:.2} facing {} of them", p[0], p[1], p[2], group.len());
+        }
+        let sim = scene.sim.as_ref().unwrap();
+        for &i in &live {
+            let chars: Vec<usize> = (0..sim.char_drone.len()).filter(|&c| sim.char_drone[c] == Some(i)).collect();
+            let pooled = chars.iter().any(|c| scene.npc_pool.iter().any(|s| s.chars.contains(c)));
+            eprintln!("[scenario] spawner-waves: guard {i} draws with {} {chars:?}, hidden {}", if pooled { "pool body" } else { "his own body" },
+                chars.iter().any(|&c| scene.char_hidden(c, Default::default())));
         }
     }
     pub fn searchlight_tracks_bond(scene: &mut Scene) {
