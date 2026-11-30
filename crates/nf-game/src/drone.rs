@@ -18121,6 +18121,38 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             // game's bots are drone objects [M NDrone2_DealWithObjHit 0x13fff0 case 5]): the
             // nearest body contact ahead of every other node takes the round, which dies on it
             // [M Bullet_CollisionHandler 0x12ce80 — state 2 on the first sorted contact].
+            // mp-site-damage-offline: a contact-blast round (a rocket, a launcher grenade) dies on the
+            // scenario site like on any object contact and bursts there [M Bullet_CollisionHandler
+            // 0x12ce80: state 2 on the first sorted contact, the blast arms 0x12d068-0x12d188]. The
+            // site is the port's one-sphere stand-in for the site script's stream objects (see the
+            // bullet feed above). Without the stop the round flew through the site, burst on the wall
+            // behind it and the site took only the blast's far edge.
+            let mut site_stop = false;
+            if !copter_stop && !b.dead && b.bounces == 0 {
+                if let Some((c, r)) = self.site_sphere {
+                    let flags70s = d.weapons.records.get(b.weapon as usize)
+                        .map_or(0u32, |rec| u32::from_le_bytes(rec[0x70..0x74].try_into().unwrap()));
+                    let oc = [b.pos[0] - c[0], b.pos[1] - c[1], b.pos[2] - c[2]];
+                    let (qa, qb, qc) = (ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2],
+                        2.0 * (oc[0] * ray[0] + oc[1] * ray[1] + oc[2] * ray[2]),
+                        oc[0] * oc[0] + oc[1] * oc[1] + oc[2] * oc[2] - r * r);
+                    let disc = qb * qb - 4.0 * qa * qc;
+                    if flags70s & (0x4 | 0x100000 | 0x200000) != 0 && qa > 0.0 && disc >= 0.0 {
+                        let t = ((-qb - disc.sqrt()) / (2.0 * qa)).max(0.0);
+                        if t <= 1.0 && best.is_none_or(|(_, _, bt)| t < bt) && tw.is_none_or(|w| t <= w) && contact.is_none_or(|(ct, _)| t < ct)
+                            && mine_t.is_none_or(|mt| t < mt) && gadget_t.is_none_or(|gt| t < gt) {
+                            let rec = d.weapons.records.get(b.weapon as usize);
+                            let radius = rec.map_or(0.0, |x| f32::from_le_bytes(x[0x08..0x0c].try_into().unwrap()));
+                            let damage = rec.map_or(0.0, |x| f32::from_le_bytes(x[0x0c..0x10].try_into().unwrap()));
+                            let script = if flags70s & 4 != 0 { 0x0600_0052 } else { 0x0600_07c4 };
+                            let scale = if flags70s & 4 != 0 { radius } else { 1.0 };
+                            self.pending_blasts.push((at(t), radius, damage, usize::MAX, b.weapon, script, scale, 0));
+                            b.dead = true;
+                            site_stop = true;
+                        }
+                    }
+                }
+            }
             let mut bot_stop = false;
             if !copter_stop && !b.dead && !self.mp_bot_bodies.is_empty() {
                 let near = self.mp_bot_bodies.iter().filter(|x| x.alive)
@@ -18149,7 +18181,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                     }
                 }
             }
-            let (best, tw) = if copter_stop || bot_stop { (None, None) } else { (best, tw) };
+            let (best, tw) = if copter_stop || bot_stop || site_stop { (None, None) } else { (best, tw) };
             match (best, tw) {
                 // mine-shield-by-guard: the guard is the SAME sorted list's node — a nearer mine
                 // or stuck gadget takes the round first (the mine/gadget arms above win the tie).

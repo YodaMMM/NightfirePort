@@ -224,7 +224,9 @@ fn an_explosive_damages_and_destroys_the_site_offline() {
     let (centre, _r) = scene.sim.as_ref().unwrap().mp.as_ref().unwrap().site_sphere().expect("the live site");
     let spot = {
         let sim = scene.sim.as_mut().unwrap();
-        firing_spot(sim, centre, 10.0)
+        // 14 u out: the rocket bursts on the site's near side (radius 8 [D]), and from 10 u Bond
+        // stood inside his own blast and died before the site fell.
+        firing_spot(sim, centre, 14.0)
     };
     stand_aim(&mut scene, spot, centre);
     {
