@@ -268,13 +268,18 @@ fn tasing_the_01_ally_fails_the_mission_without_a_label() {
         if scene.sim.as_ref().unwrap().gun.weapon == 0x4a { break; }
     }
     assert_eq!(scene.sim.as_ref().unwrap().gun.weapon, 0x4a, "the Stunner is in hand");
-    for _ in 0..130 { steer(&mut scene, i, false); }
+    // The room's guards (#158, #168, #169) fight Bond here and can kill him before the fall,
+    // and a dead Bond fires nothing (hands, `Player_WeaponNone`). This test is about the ally's
+    // tase, so Bond's health is held: whether he survives the fight is a stream question.
+    let hold = |scene: &mut Scene| scene.sim.as_mut().unwrap().drones.health.health = 100.0;
+    for _ in 0..130 { steer(&mut scene, i, false); hold(&mut scene); }
     let label0 = scene.sim.as_ref().unwrap().drones.mission.fail_label;
     // The fall needs more tases than 2 x health [M 0x1469b8:76-88]; a wounded ally falls sooner.
     scene.sim.as_mut().unwrap().drones.list[i].health = 2.0;
     let mut fell = false;
     for t in 0..4000 {
         steer(&mut scene, i, t % 12 == 0);
+        hold(&mut scene);
         if scene.sim.as_ref().unwrap().drones.list[i].state == nf_game::drone::state::TASER { fell = true; break; }
     }
     assert!(fell, "the held tase drops her [M 0x1469b8 case 7]");

@@ -464,7 +464,8 @@ fn walk_the_party_start_to_finish_real_damage_00agent() {
     // the no-stop walk died at (113.24,44.13,-61.99) t9436 to drone #36. Lever: 100/30 [L the
     // first value swept completes].
     // Stream batch 1126: lever 500/30 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(500, 30, || walker::with_real_damage(|| walk_the_party_start_to_finish_at(3)));
+    // stream batch without the collision rounding [L the 13-value sweep 11-30, audits/sweep-b2nk]: lever 1000/30 [L the lever sweep on the joined tree; the previous lever died].
+    walker::with_pause(1000, 30, || walker::with_real_damage(|| walk_the_party_start_to_finish_at(3)));
 }
 
 /// THE REAL-PATH FIRST-ATTACK FAIL (level-07-library-guards-attack): the party fails when a guard

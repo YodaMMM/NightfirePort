@@ -983,7 +983,10 @@ fn walk_qworm_and_back_at(difficulty: u32) -> Walker {
     w.walk_to(Wp::new(-13.5, 0.4, -30.6).r(0.5), "the column north of beam #621");
     jump_over_low_beam(&mut w, BEAM_621, [-13.5, 0.4, -34.4], 1.0, "jump beam #621 southbound");
     w.walk_to(Wp::new(-16.5, 0.4, -34.6).r(0.7), "the band west, south of #621");
-    w.walk_to(Wp::new(-16.8, 0.4, -34.0).r(0.3), "the south stand");
+    // The stand sits 0.6 north of the low seat block at x -17.2..-16.8, z -34.6..-34.2 (top 0.58
+    // [D floor rays]): the old (-16.8, -34.0) lay 0.2 from it, inside the 0.55 capsule, so the
+    // walk only arrived by riding up onto the block. Still inside the probe-clear band above.
+    w.walk_to(Wp::new(-16.8, 0.4, -33.6).r(0.3), "the south stand");
     // The REAL install: equip the Q-Worm through the real gadget cycle (mode-1 bounds 0x4A..0x5E,
     // owned entries only [M player.rs Input::gadget_cycle / Gun_Update's cycle]) — the prior
     // round proved the old legs' 112 blocked shots were the spawn loadout, never the gadget —
@@ -1805,7 +1808,9 @@ fn the_corner_crosses_like_the_game() {
 #[test]
 fn west_doorway_repro() {
     // Stream batch 1126: lever 1/45 [L the lever sweep on the joined tree; no stop stalls at the west corridor sight window].
-    let mut w = walker::with_pause(1, 45, walk_qworm_and_back);
+    // Stream batch B2 (guard-combat's unarmed first attack joined): 1/45 let alarm runner 6 reach
+    // the alarm at the door jink. Lever: 250/30 [L the 12-value sweep: 250/30, 500/60, 2000/30 pass].
+    let mut w = walker::with_pause(250, 30, walk_qworm_and_back);
     let legs: [([f32; 3], &str); 15] = [
         ([-7.5, 1.3, 14.5], "ring: the security centre's west door"),
         ([-7.5, 1.3, 16.5], "ring: the west hall north"),
@@ -1865,7 +1870,9 @@ fn bond_stands_at_the_mouth_bridge_edge() {
     // The main walk's own prologue + ring, bit-identical (the objectives 3-5 chain included —
     // the timeline is the phase-setter for the desk lane's patroller).
     // Stream batch 1126: lever 1/45 [L the lever sweep on the joined tree; no stop stalls at the west corridor sight window].
-    let mut w = walker::with_pause(1, 45, walk_qworm_and_back);
+    // Stream batch B2 (guard-combat's unarmed first attack joined): 1/45 let alarm runner 6 reach
+    // the alarm at the door jink. Lever: 250/30 [L the 12-value sweep: 250/30, 500/60, 2000/30 pass].
+    let mut w = walker::with_pause(250, 30, walk_qworm_and_back);
     let ring: [([f32; 3], &str); 23] = [
         ([-7.5, 1.3, 14.5], "ring: the security centre's west door"),
         ([-7.5, 1.3, 16.5], "ring: the west hall north"),

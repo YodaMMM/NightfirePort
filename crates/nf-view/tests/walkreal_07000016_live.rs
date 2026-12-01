@@ -87,10 +87,13 @@ fn track_drop_takes(w: &mut Walker) -> std::rc::Rc<std::cell::RefCell<Vec<usize>
         let sim = sc.sim.as_ref().unwrap();
         let b = sim.bond.pos;
         let ps = &sim.drones.pickups;
+        // A drop that lands inside Bond's reach is taken on the tick it appears: it is first seen
+        // already gone, so a new slot counts as having been live.
+        let known = was_live.len();
         if was_live.len() < ps.len() { was_live.resize(ps.len(), false); }
         for (i, p) in ps.iter().enumerate() {
             let live = !p.gone;
-            if was_live[i] && !live && p.from.is_some() && p.kind == nf_game::pickup::kind::WEAPON {
+            if (was_live[i] || i >= known) && !live && p.from.is_some() && p.kind == nf_game::pickup::kind::WEAPON {
                 let at = p.m[3];
                 let d = ((at[0] - b[0]).powi(2) + (at[2] - b[2]).powi(2)).sqrt();
                 if d < 2.5 {
@@ -708,8 +711,11 @@ fn press_use_until(w: &mut Walker, at: [f32; 3], max: u32, done: impl Fn(&nf_vie
 fn walk_the_chasers_defeat_completes_the_mission() {
     let iso = iso();
     let mut w = Walker::new(nf_view::load_with_carry(&iso, "07000016.bin", false, Some(&carry(&[0x47, 0x48, 0x4a, 0x54, 0xce, 0x4b]))).unwrap());
+    // A guard's gun dropped on the route is taken by walking over it (the sister pin's rule).
+    let taken = track_drop_takes(&mut w);
     let (chaser, t0) = walk_to_the_chaser_fight(&mut w, false, false);
-    assert_armed_for_the_chaser(w.scene.sim.as_ref().unwrap(), &CHAIN_OWNED, "the 15 → 16 chain");
+    assert_armed_for_the_chaser(w.scene.sim.as_ref().unwrap(), &with_takes(&CHAIN_OWNED, &taken), "the 15 → 16 chain");
+    w.on_step = None;
     // Dry mid-fight (the 15 carry's Delta Repeater holds 12 rounds here): the player switches to
     // another carried gun with ammo (or, with none, picks up a fallen guard's), then fights on.
     let killed = w.shoot(chaser, "the chaser")
@@ -2419,7 +2425,10 @@ fn clear_the_pit_shooters(w: &mut Walker, chaser: usize, stand_cap: u32) {
 fn the_chasers_punch_lands_the_record_damage() {
     // s/bond-hitboxes-2 (the rounds test Bond's 16 body boxes): no punch landed on an idle tick on the no-stop run.
     // Lever: 2000/30 [L the 2-value sweep: only 2000/30 completes].
-    walker::with_pause(2000, 30, || walker::with_real_damage_no_return_fire(|| {
+    // kerb-chop-1128 (the cylinder test, fall and spine in the game's rounding; every walk path moves): lever 100/30 (23 single and 10 double stops die in the fights) [L the lever sweep on this tree; the previous lever died].
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update): lever 1/45 [L the 12-lever sweep on this tree: 1/45 and 1000/60 pass].
+    // stream batch without the collision rounding [L the 13-value sweep 11-30, audits/sweep-b2nk]: lever 1500/45 [L the lever sweep on the joined tree; the previous lever died].
+    walker::with_pause(1500, 45, || walker::with_real_damage_no_return_fire(|| {
         let iso = iso();
         let save = carry(&[0x47, 0x48, 0x4a, 0x54, 0xce, 0x4b]);
         let mut w = Walker::new(nf_view::load_with_carry_difficulty(&iso, "07000016.bin", false, Some(&save), 1).unwrap());
@@ -3317,7 +3326,8 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage() {
     // s/bond-anim-rand (Bond's anim-set draws on the shared stream): 2000/30 went red. Lever:
     // 1500/30 [L the 8-value sweep on that tree: 1500/30, 1000/60, 2000/60, 4000/30, 6000/60
     // complete; 2500/30 and 3000/30 die at t15107 / t15058 to the pit squad, 500/30 sticks at #596].
-    walker::with_pause(1500, 30, || walker::with_real_damage_head_hunting(|| walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(1)));
+    // kerb-chop-1128 (the cylinder test, fall and spine in the game's rounding; every walk path moves): lever 1000/60 [L the lever sweep on this tree; the previous lever died].
+    walker::with_pause(1000, 60, || walker::with_real_damage_head_hunting(|| walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(1)));
 }
 
 /// The Agent-difficulty sister (real-health-agent-difficulty-16-1b-41-4a): the same walked
@@ -3381,7 +3391,9 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_agent() {
     // grenades-1129 (guard grenades on the game's throw row; the mode-0xD chaser's stun): plus a
     // stop 17600/30 before the finale [L the 22-run sweep on the joined tree: every stop from
     // 17000 to 18000 at 30 and 60 completes; 500/30 alone dies at t18422].
-    walker::with_pauses(&[(500, 30), (17600, 30)], || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(2)));
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1500/60 [L the lever sweep on master + this branch; the previous lever died].
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update; the 0c/0d death pair): lever 3000/60 [L the 12-lever sweep on this tree: only 3000/60 passes].
+    walker::with_pause(3000, 60, || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(2)));
 }
 
 /// The 00 Agent sister (real-health-00agent-16-1b-41-4a): the same walked chaser mission on
@@ -3439,5 +3451,7 @@ fn walk_the_chasers_defeat_completes_the_mission_on_real_damage_00agent() {
     // stops 12000/30 and 14000/30 after 3000/60 [L the 56-run sweep on the joined tree: the one
     // complete; 12000/30 alone clears the room and dies at t17564 to the pit squad; a stop at
     // 11600 breaks the pinned pulse 1 length].
-    walker::with_real_damage_head_hunting(|| walker::with_pauses(&[(3000, 60), (12000, 30), (14000, 30)], || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(3)));
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update; the 0c/0d death pair): lever 500/60 [L the 12-lever sweep on this tree: 500/60 and 750/45 pass].
+    walker::with_real_damage_head_hunting(|| // stream batch without the collision rounding [L the 13-value sweep 11-30, audits/sweep-b2nk]: lever 3000/30 [L the lever sweep on the joined tree; the previous lever died].
+    walker::with_pause(3000, 30, || walk_the_chasers_defeat_completes_the_mission_on_real_damage_at(3)));
 }

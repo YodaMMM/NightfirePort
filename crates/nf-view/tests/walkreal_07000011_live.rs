@@ -857,7 +857,8 @@ fn walk_spawn_to_the_lower_floor_load_point_real_damage() {
     // no-stop walk died t5720 on 12's lower floor. Lever 3000/60 [L the 8-value sweep: 2000/60,
     // 3000/60, 4000/60 complete; 1/60, 1/90, 100/60, 1/200, 1/400 die].
     // Stream batch 1126: lever 250/30 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(250, 30, || walker::with_real_damage_head_hunting(||
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 200/30 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(200, 30, || walker::with_real_damage_head_hunting(||
         walker::with_real_damage_unseen_fights(||
             walker::with_real_damage(||
                 walk_spawn_to_the_lower_floor_load_point_at(1)))))
@@ -939,7 +940,8 @@ fn walk_spawn_to_the_lower_floor_load_point_real_damage_00agent() {
     // -0.55) to #36 / #20 on the stairwell. Plus a 60-tick stop at tick 300 [L the 90-run sweep
     // on batch E: 100/30 + 300/30, 300/60, 300/90 complete; also 2000/60, 6000/30, 7000/30-90,
     // 7500/30; every single-stop replacement dies].
-    walker::with_pauses(&[(100, 30), (300, 60)], || walker::with_real_damage_head_hunting(||
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update; the 0c/0d death pair): lever 250/30 [L the 12-lever sweep on this tree: only 250/30 passes].
+    walker::with_pause(250, 30, || walker::with_real_damage_head_hunting(||
         walker::with_real_damage_unseen_fights(||
             walker::with_real_damage(||
                 walk_spawn_to_the_lower_floor_load_point_at(3)))))

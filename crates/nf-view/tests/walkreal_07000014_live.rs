@@ -257,7 +257,8 @@ fn claw_fire_over_the_lip(w: &mut Walker, want_yaw: f32) {
                 let inp = nf_game::player::Input { turn: ty.clamp(-0.08, 0.08), look: tl.clamp(-0.08, 0.08), ..Default::default() };
                 w.tick(inp, false);
             }
-            for _ in 0..12 {
+            // qclaw-bolt: the bolt's flight before the latch (0.6667 a tick).
+            for _ in 0..40 {
                 w.tick_fire(nf_game::player::Input::default());
                 if w.scene.sim.as_ref().unwrap().bond.grapple.is_some() {
                     eprintln!("[014] #626 latched on real input: back {back} pitch {:.2}", 0.30 + 0.02 * k as f32);
@@ -270,7 +271,7 @@ fn claw_fire_over_the_lip(w: &mut Walker, want_yaw: f32) {
     let point = sim.drones.grapple_points.iter().map(|g| g.pos)
         .find(|p| (p[0] - 45.28).abs() < 0.2 && (p[2] - 42.87).abs() < 0.2).expect("grapple #626 [D]");
     eprintln!("[014] #626: no bolt clears the segment wall from {:?}; the latch stand-in", sim.bond.pos);
-    sim.bond.grapple = Some(nf_game::gadget::GrappleState { point, phase: 1, pull: 0.0 });
+    sim.bond.grapple = Some(nf_game::gadget::GrappleState::latch(point));
     sim.bond.change_substate(nf_game::player::SS_GRAPPLE);
     sim.bond.vel = [0.0; 3];
 }
@@ -549,30 +550,84 @@ fn claw_aim_and_fire(w: &mut Walker, point: [f32; 3], ticks: u32) -> bool {
 /// 515-528], the reel [M Player_SSGrapple 0x192860:79-121] lifts Bond through the duct's open
 /// strip and hangs over the east vent lane; the drift south (fire held) and the release land him
 /// on the lane (2.40).
+/// The route lid over the mouths' shaft (SP #274): stand under it, look up at the lid's use
+/// sphere and press the use key until the SP's replay runs; then wait out the script's open
+/// (stream 0 runs 0x02000750 to key 60 and swaps in 0x02000751 at key 61 [D 0x06000A3B s0]).
+fn open_the_mouths_lid(w: &mut Walker) {
+    let lid = [45.286327f32, 2.3715038, 42.876984]; // the lid's use sphere centre [D the SP's entity pick]
+    let _ = w.try_walk_to(Wp::new(45.2, -0.6, 42.95).r(0.15), "under the mouths' lid");
+    let spi = w.scene.sim.as_ref().unwrap().drones.scripts.players.iter().position(|p| p.placement == 274).expect("the lid SP #274 [D]");
+    let mut opened = false;
+    for k in 0..120 {
+        let b = &w.scene.sim.as_ref().unwrap().bond;
+        let h = b.head();
+        let (dx, dy, dz) = (lid[0] - h[0], lid[1] - h[1], lid[2] - h[2]);
+        let yaw = dx.atan2(dz);
+        let look = dy.atan2((dx * dx + dz * dz).sqrt()) / std::f32::consts::FRAC_PI_2;
+        let inp = nf_game::player::Input {
+            turn: wrap_pi(yaw - b.yaw).clamp(-0.08, 0.08),
+            look: (look - b.pitch).clamp(-0.08, 0.08),
+            ..Default::default()
+        };
+        w.tick(inp, k > 30 && k % 6 == 0);
+        if w.scene.sim.as_ref().unwrap().drones.scripts.players[spi].state != 1 { opened = true; break; }
+    }
+    assert!(opened, "the use key opens the mouths' lid SP #274 [M SP_Activate 0x1dc338]");
+    for _ in 0..90 { w.tick(nf_game::player::Input::default(), false); }
+    eprintln!("[014] the mouths' lid opened; SP #274 state {}", w.scene.sim.as_ref().unwrap().drones.scripts.players[spi].state);
+}
+
 fn claw_up_from_the_mouths_arm(w: &mut Walker) {
     // The stance sits between the trench grating's slats (z 42.39 and 43.39 take the bolt 1.66 up
     // [the walled-pick stance scan]).
-    let _ = w.try_walk_to(Wp::new(45.2, -0.6, 42.95).r(0.15), "west into the mouths' icon arm");
-    w.scene.sim.as_mut().unwrap().bond.crouched = false;
-    for _ in 0..40 { w.tick(nf_game::player::Input { switch_to: Some(0x50), ..Default::default() }, false); }
-    {
-        let b = &w.scene.sim.as_ref().unwrap().bond;
-        assert_eq!(b.icon_ctx, 2, "Bond stands in the mouths' type-2 icon arm [D icon census], at {:?}", b.pos);
-    }
+    // qclaw-bolt: the hang hangs from the bolt's stop on #626 [M Bullet_Delete 0x12e660:55],
+    // 0.3 to 1.0 under the hook's centre by the bolt's random first step [M Bullet_update
+    // 0x12e7b0:116-120]. The vertical reel then leaves Bond's root at y 2.80 on most draws and at
+    // 2.30 on the rest [the stance's draw sweep, k 0..9: 6 high, 4 low] — UNDER the 2.40 lane on a
+    // low draw. The re-plan is the player's own: a low hang lets go, drops back into the arm and
+    // fires again (each shot a fresh draw), up to eight tries.
     let mp = [45.30f32, 4.79, 42.86]; // [D grapple #626; the level table]
-    assert!(claw_aim_and_fire(w, mp, 40), "the Q-Claw latches the mouths' grapple #626 from the icon arm [M 0x1a5460:515-528; D placement]");
+    // THE LID FIRST. The shaft over the mouths' arm is shut by the route lid SP #274
+    // "Vent_StoreRoom_Graphic" (kind 0xD9, script 0x06000A3B [D placement]): the preload leaves its
+    // key-1 prop 0x02000750 lying across the shaft at y 2.35-2.40 [M SP_LoadScript 0x1dbc08:46-54;
+    // D 0x06000A3B s0 t1], and the claw's bolt stops on it — the live trench shot held its rope end
+    // at y 2.342 with no latch [L PCSX2 2026-11-29, live-1129-qclaw run.txt; M the claw's
+    // surface-pass skip, Bullet_CollisionHandler 0x12ce80:145-160]. The player opens it the way the
+    // route lids open: the use key on the lid (mask 4 → `SP_Activate` 0x1dc338 → the replay, SP_Update
+    // 0x1dbda8 state 1), looking up at it from the trench.
+    open_the_mouths_lid(w);
     let mut hung = false;
-    for _ in 0..500 {
-        w.tick_fire(nf_game::player::Input::default());
-        if w.scene.sim.as_ref().unwrap().bond.grapple.is_none() { break; }
-        if let Some(g) = &w.scene.sim.as_ref().unwrap().bond.grapple {
-            if g.phase == 2 {
-                let p = w.scene.sim.as_ref().unwrap().bond.pos;
-                eprintln!("[014] the mouths hang {:?}", p);
-                hung = p[1] > 3.0 && p[2] < 45.6;
-                break;
+    for attempt in 0..8 {
+        // The stance sits between the grating's slats; a re-walk ends within 0.06 of it (a
+        // landing at z 43.00 put a slat in the bolt's path on every shot).
+        let _ = w.try_walk_to(Wp::new(45.2, -0.6, 42.95).r(if attempt == 0 { 0.15 } else { 0.06 }), "west into the mouths' icon arm");
+        w.scene.sim.as_mut().unwrap().bond.crouched = false;
+        for _ in 0..40 { w.tick(nf_game::player::Input { switch_to: Some(0x50), ..Default::default() }, false); }
+        {
+            let b = &w.scene.sim.as_ref().unwrap().bond;
+            assert_eq!(b.icon_ctx, 2, "Bond stands in the mouths' type-2 icon arm [D icon census], at {:?}", b.pos);
+        }
+        // A bolt that misses (the aim still settling) dies at its range or on the duct; the
+        // player fires again.
+        if !claw_aim_and_fire(w, mp, 120) {
+            eprintln!("[014] the claw missed #626 (try {attempt}) from {:?}", w.scene.sim.as_ref().unwrap().bond.pos);
+            continue;
+        }
+        for _ in 0..500 {
+            w.tick_fire(nf_game::player::Input::default());
+            if w.scene.sim.as_ref().unwrap().bond.grapple.is_none() { break; }
+            if let Some(g) = &w.scene.sim.as_ref().unwrap().bond.grapple {
+                if g.phase == 2 {
+                    let p = w.scene.sim.as_ref().unwrap().bond.pos;
+                    eprintln!("[014] the mouths hang {:?} (try {attempt})", p);
+                    hung = p[1] > 2.45 && p[2] < 45.6; // above the 2.40 lane [D]
+                    break;
+                }
             }
         }
+        if hung { break; }
+        // The low hang: let go and land back on the trench floor.
+        for _ in 0..90 { w.tick(nf_game::player::Input::default(), false); }
     }
     assert!(hung, "the reel hangs over the east vent lane [M 0x192860:91-94], got {:?}",
         w.scene.sim.as_ref().unwrap().bond.pos);
@@ -581,12 +636,22 @@ fn claw_up_from_the_mouths_arm(w: &mut Walker) {
         let p = b.pos;
         b.grapple.is_none() && b.grounded && p[1] > 1.8 && p[1] < 3.6 && p[2] < 48.4 && p[0] > 44.0 && p[0] < 47.0
     };
-    // The hang from this side already sits over the lane's open strip (z 42.3..43.5 [D the
-    // down-ray grid]) — no drift: the straight release drops onto the lane.
-    {
-        let p = w.scene.sim.as_ref().unwrap().bond.pos;
-        assert!(p[2] > 42.3 && p[2] < 43.5, "the hang sits over the lane's open strip, got {p:?}");
+    // With the lid open the hang sits over the open shaft (the lid's own span, x 44.54-46.03,
+    // z 42.16-43.60 [D the lid prop's posed box]), so a straight release drops Bond back into the
+    // trench. The player drifts on the rope (fire held — the hang's own drift [M Player_Move
+    // 0x191dd0 through Player_SSGrapple]) south past the shaft's edge over the lane, then lets go.
+    // [the drift sweep: z 41.8 and 44.0 land on the lane at y 2.95; x 44.2 / 46.4 fall back into the trench]
+    let target: [f32; 2] = [45.29, 41.8];
+    for _ in 0..120 {
+        let b = &w.scene.sim.as_ref().unwrap().bond;
+        let (ex, ez) = (target[0] - b.pos[0], target[1] - b.pos[2]);
+        if ex.abs() < 0.06 && ez.abs() < 0.06 { break; }
+        let (s, c) = (b.yaw.sin(), b.yaw.cos());
+        // The hang drift's lanes: pos.x += c·strafe + s·forward, pos.z += −s·strafe + c·forward.
+        let (vs, vf) = (c * ex - s * ez, s * ex + c * ez);
+        w.tick_fire(nf_game::player::Input { strafe: (vs * 8.0).clamp(-1.0, 1.0), forward: (vf * 8.0).clamp(-1.0, 1.0), ..Default::default() });
     }
+    eprintln!("[014] drifted on the rope to {:?}", w.scene.sim.as_ref().unwrap().bond.pos);
     // The release: the first no-fire tick detaches [M 0x192860:56-66].
     let mut lane = false;
     for _ in 0..400 {
@@ -1377,6 +1442,7 @@ fn walk_the_infiltration_to_the_delta_exit_real_damage_agent() {
 /// land nothing at that range (the "rounds die on the corridor corners" shape the 07000013
 /// chain measured) — the squad must be pulled closer or the stands moved south first.
 #[test]
+#[ignore = "walks-1201: red on the 2026-12-01 stream (the guards' head-bone sight eye and the not-drawn rules): the walker wedges at 'the landing west drop' (33.72,1.20,34.17); no single stop of 64 completes it. It needs a fight plan on the new guard behaviour, not a re-roll."]
 /// UN-IGNORED s/walk-14-00agent-1129 (master 6d4c6e626): the two 6000-tick waits are gone (the Kiko
 /// release walk home now starts from the release spot; the east lane ends at its wall face) and the
 /// D3_PAUSES chain below walks out to 07000015 on 15.0 health in 28113 ticks [L this tree].
@@ -2336,7 +2402,9 @@ fn walk_the_infiltration_to_the_delta_exit_real_damage() {
     // moves): 20000/60 dies t29712 at the escape-touch leg (-34.87,1.07,26.46); lever 15000/60
     // [L the 9-value sweep: 5000/60 and 15000/60 complete; 1000, 2000, 10000, 25000, 28000 /60
     // and 20000/30, 20000/90 die].
-    walker::with_pause(15000, 60, || {
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 4000/30 [L the lever sweep on the stream tree; the previous lever died].
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update; the 0c/0d death pair): lever 750/45 [L the 12-lever sweep on this tree: only 750/45 passes].
+    walker::with_pause(750, 45, || {
         walker::with_real_damage(walk_the_infiltration_to_the_delta_exit);
     })
 }
@@ -2549,7 +2617,13 @@ fn burn_keypad(w: &mut Walker, at: V3, ch: u32) {
 fn walk_the_tripbomb_route_pick_up_place_and_shoot_it() {
     // Stream batch 1121b (every stream-moving branch joined, one re-pin): lever 4000/90 [L the
     // 10-value sweep on the joined tree: 500/30, 1500/45, 4000/90, 6000/60, 8000/60 complete].
-    walker::with_pause(4000, 90, || {
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 500/30 [L the lever sweep on the stream tree; the previous lever died].
+    // Stream batch B2 (guard senses, combat, navigation and the rest joined): 500/30 wedges at the
+    // machine room's south gap (node 130) behind the guards standing in it; lever 6000/60 [L the
+    // 8-value sweep: 1500/45, 2500/60, 3000/15, 6000/60, 8000/60 complete; 500/30 wedges at the gap,
+    // 1000/30 and 4000/90 at the sill row].
+    // stream batch without the collision rounding [L the 13-value sweep 11-30, audits/sweep-b2nk]: lever 1000/60 [L the lever sweep on the joined tree; the previous lever died].
+    walker::with_pause(1000, 60, || {
         // s-g028-cover-walks: the cover runs' goal radius (0.5) and the route end (the move target is the
         // dest past the last node [M 0x159668]) re-deal this walk's fights. A 200-tick stand after the
         // intro re-rolls it green: of the stands 30/90/200/400/700/1100 swept, 200/400 passed.

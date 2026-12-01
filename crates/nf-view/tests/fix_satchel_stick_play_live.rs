@@ -55,12 +55,14 @@ fn throw_once(scene: &mut nf_view::scene::Scene, moving: bool, aim: Option<(f32,
         sim.bond.pitch = pitch;
         for _ in 0..5 { sim.step_bond(Input::default(), false, false, false); }
     }
+    // A satchel already out (a repeat throw) does not count: wait for a new one.
+    let before = sim.drones.grenades.iter().filter(|g| g.weapon_type == 0x3b).count();
     sim.step_bond(Input { fire: true, ..Default::default() }, true, false, false);
     let mut spawn = usize::MAX;
     for t in 0..240 {
         let input = if moving { Input { forward: 1.0, ..Default::default() } } else { Input::default() };
         sim.step_bond(input, false, false, false);
-        if sim.drones.grenades.iter().any(|g| g.weapon_type == 0x3b) { spawn = t; break; }
+        if sim.drones.grenades.iter().filter(|g| g.weapon_type == 0x3b).count() > before { spawn = t; break; }
     }
     assert!(spawn < usize::MAX, "the throw released (press+75 in the probe)");
     spawn

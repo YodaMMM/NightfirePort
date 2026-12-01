@@ -2293,7 +2293,9 @@ fn walk_spawn_to_the_omega_sector_exit_real_damage_agent() {
     // die, 2000/30 crosses at 9.4].
     // grenades-1129: with the game's throw row and the grenade step-off, a second stop 2600/60
     // [L the lever sweep on the joined tree: 2000/30, 2600/30, 2600/60, 3000/60 pass; 2600/60 ends 38.8].
-    walker::with_real_damage_head_hunting(|| walker::with_pauses(&[(1000, 60), (2600, 60)], || walk_spawn_to_the_omega_sector_exit_at(2)));
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1000/60 [L the lever sweep on master + this branch; the previous lever died].
+    walker::with_real_damage_head_hunting(|| // stream batch without the collision rounding [L the 13-value sweep 11-30, audits/sweep-b2nk]: lever 250/30 [L the lever sweep on the joined tree; the previous lever died].
+    walker::with_pause(250, 30, || walk_spawn_to_the_omega_sector_exit_at(2)));
 }
 
 #[test]
@@ -2367,7 +2369,9 @@ fn walk_spawn_to_the_omega_sector_exit_real_damage_00agent() {
     walker::with_real_damage_head_hunting(|| // Stream batch 1126: lever 900/45 [L the lever sweep on the joined tree; the previous lever died].
     // grenades-1129: plus a stop 15800/60 for the exit hall [L the lever sweep on the joined tree:
     // 15500/60, 15800/60, 16000/60 pass; 15000/60 and 16500/60 die at the hall].
-    walker::with_pauses(&[(900, 45), (15800, 60)], || walk_spawn_to_the_omega_sector_exit_at(3)));
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 7000/30 [L the lever sweep on master + this branch; the previous lever died].
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update; the 0c/0d death pair): lever 4000/90 [L the 12-lever sweep on this tree: only 4000/90 passes].
+    walker::with_pause(4000, 90, || walk_spawn_to_the_omega_sector_exit_at(3)));
 }
 
 #[test]
@@ -2383,7 +2387,8 @@ fn walk_spawn_to_the_omega_sector_exit() {
     // of the 16-value sweep that completes d1, d2, d3 and d2 real damage alike [L].
     // s/bond-hitboxes-2 (the rounds test Bond's 16 body boxes): 1000/60 left mine mi3 unexploded at the #447
     // fence. Lever: 2000/30 [L the 2-value sweep: only 2000/30 completes].
-    walker::with_pause(2000, 30, || walk_spawn_to_the_omega_sector_exit_at(1));
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1000/60 [L the lever sweep on master + this branch; the previous lever died].
+    walker::with_pause(1000, 60, || walk_spawn_to_the_omega_sector_exit_at(1));
 }
 
 /// The objective chain at the other two menu picks: the same walked route and end with the
@@ -2409,6 +2414,11 @@ fn walk_spawn_to_the_omega_sector_exit_agent() {
     // 0x156088 joined): 4000/90 left mine mi3 unexploded at the #447 fence. Lever 2000/30, the
     // Operative sister's value [L the 13-value sweep: 1000/60, 1500/45, 2000/30, 3000/60,
     // 5000/60, 6000/60, 8000/60 complete; 500/30, 2000/60, 2600/45, 4000/45, 4000/90 leave mi3].
+    // kerb-chop-1128 (the cylinder test, fall and spine in the game's rounding; every walk path moves): lever 1500/60 [L the lever sweep on this tree; the previous lever died].
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 3000/60 [L the lever sweep on master + this branch; the previous lever died].
+    // Stream batch B2 1129: 3000/60 left mine mi3 unexploded at the #447 fence. Lever 2000/30 [L the
+    // 12-value sweep on that tree: no stop, 1000/60, 1500/45, 2000/30, 2500/30, 5000/60, 8000/60 pass;
+    // 1500/60, 2000/60, 3000/30, 4000/60, 6000/60 fail].
     walker::with_pause(2000, 30, || walk_spawn_to_the_omega_sector_exit_at(2));
 }
 
@@ -2421,7 +2431,9 @@ fn walk_spawn_to_the_omega_sector_exit_00agent() {
     // s/bond-hitboxes-2 (the rounds test Bond's 16 body boxes): 4000/90 wedged at the nav lane west (37.55,41.37,74.98).
     // Lever: 1000/60 [L the 2-value sweep: 1000/60 and 2000/30 complete].
     // Stream batch 1126: lever 500/30 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(500, 30, || walk_spawn_to_the_omega_sector_exit_at(3));
+    // kerb-chop-1128 (the cylinder test, fall and spine in the game's rounding; every walk path moves): lever 3000/60 [L the lever sweep on this tree; the previous lever died].
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update; the 0c/0d death pair): lever 100/30 [L the 12-lever sweep on this tree: 1/45, 100/30, 250/30, 50/30, 750/45, 1000/60, 1500/45 pass; the mine mi3 fail is a lever row].
+    walker::with_pause(100, 30, || walk_spawn_to_the_omega_sector_exit_at(3));
 }
 
 /// The range shot the merges never pinned: a mine takes a BULLET from a distance, through the

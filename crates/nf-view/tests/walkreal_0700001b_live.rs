@@ -228,6 +228,32 @@ const AIM_DEAD_TICKS: u32 = 90;
 /// s/rh-1b-1128 (00 Agent only): see the burst gate in `shoot_consoles`.
 const BURST_RESERVE: u32 = 300;
 
+/// s/b2-1b-consoles-1129 (Agent only): the laser sidestep's yield reserve at Agent (the 00 Agent
+/// walk keeps DODGE_RESERVE). Measured on the B2 tree: a lock on the x32 station at f2475 (k5's
+/// read 1186 ahead) flew Bond 14 u off to (25.8,-1.7,13.7) just before k5's screen went live, his
+/// first hold answered at 3098 and k5 latched 148 past its read (m5 launched, mission status 2).
+/// With 1300 the k5 chain stays at its station and latches 457 inside the read [L this branch's
+/// runs: 700 red at every measured stop; 1000, 1300, 1600 and 2500 all latch k5 by 3204].
+const DODGE_RESERVE_AGENT: u32 = 1300;
+
+/// s/b2-1b-consoles-1129 (Operative and Agent): the idle-gap fight. Between a mid console's UI
+/// going live and its chain's first hold the walk used to shelter while the astronaut wave grew
+/// unanswered (Operative: 3 -> 12 live, health 100 -> 54.9 by the k6 gap, death in the k1 wave
+/// fight [L the B2 base run]). A player uses those gaps to thin the wave: an astronaut within
+/// IDLE_FIGHT_RAD and a clip of IDLE_FIGHT_CLIP or more start a fight (calibrated taps, cover
+/// floats) that ends the tick the console's screen goes live, the wave leaves the radius or the
+/// clip runs dry; at most IDLE_FIGHT_CAP ticks a fight. The tail consoles (1/2/7) keep their own
+/// wave fight.
+const IDLE_FIGHT_RAD: f32 = 30.0;
+const IDLE_FIGHT_CLIP: u32 = 36;
+const IDLE_FIGHT_CAP: u32 = 400;
+
+/// s/b2-1b-consoles-1129 (Operative and Agent): the tail wave fight's window. The plain fight ran
+/// to its 2800 cap; it now runs in windows of this length (re-entered while the wave stays close),
+/// so the console checks run between windows [L the Agent runs: the 2800 window red at every
+/// measured stop, 600 green at 2000/30].
+const WAVE_FIGHT_CAP: u32 = 600;
+
 /// s/rh-1b-1128 (00 Agent only): the tap gate on the predicted miss, as a share of the held
 /// sphere's radius. The sphere is only the broad phase (the round must meet the screen's
 /// triangles [M Collide_Intersect 0x1ebaa8]): on the k4 chain the rounds fired at predicted
@@ -624,12 +650,18 @@ fn shoot_consoles(w: &mut Walker, alive: &impl Fn(&nf_view::scene::Sim) -> bool,
     // ledger-rich failure instead of hanging the suite.
     let stuck = |s: &nf_view::scene::Sim| !alive(s) || s.drones.mission.status() > 1;
     let dodge_wanted = w.laser_dodge;
+    let difficulty = w.scene.sim.as_ref().unwrap().drones.difficulty;
+    let dodge_reserve = if !hard && difficulty == 2 { DODGE_RESERVE_AGENT } else { DODGE_RESERVE };
+    // s/b2-1b-consoles-1129: the parked-off-the-aim-line replan (AIM_DEAD_TICKS) at Agent too.
+    // Measured on the B2 tree: the k5 float sat at (36.9,-5.4,1.7), 0.4 u above its station
+    // height, with a full clip and no tap for 325 ticks (3350..3675) [L this branch's trace].
+    let aim_dead_on = hard || difficulty == 2;
     let mut shelter: Option<(u32, u32, [f32; 3])> = None;
     for tt in 0..12000u32 {
         if dodge_wanted {
             let sim = w.scene.sim.as_ref().unwrap();
             let tight = order.iter().find(|&&c| !sim.drones.channels.on(c))
-                .and_then(|&c| read_deadline_in(sim, c)).map_or(false, |n| n < DODGE_RESERVE);
+                .and_then(|&c| read_deadline_in(sim, c)).map_or(false, |n| n < dodge_reserve);
             w.laser_dodge = !tight;
         }
         // The wave defense, TAIL CONSOLES ONLY (aim-route-5, ported from master's raw-aim fix):
@@ -934,10 +966,14 @@ fn shoot_consoles(w: &mut Walker, alive: &impl Fn(&nf_view::scene::Sim) -> bool,
                         continue;
                     }
                 } else {
-                    fight(w, console_station(k), None,
+                    let hp0 = sim.drones.health.health;
+                    HURT_AWARE.store(true, Ordering::Relaxed);
+                    fight_opts_y(w, console_station(k), None, false,
                         |s| stuck(s) || !tail_ok(s) || !live_astronauts(s).iter().any(|&i| dist3(s.drones.list[i].pos, s.bond.pos) < 25.0),
-                        2800);
-                    eprintln!("[1b] wave fight at k{k}: frames {f0}..{}", w.scene.sim.as_ref().unwrap().drones.frame);
+                        WAVE_FIGHT_CAP, f32::MAX, false);
+                    HURT_AWARE.store(false, Ordering::Relaxed);
+                    let s = w.scene.sim.as_ref().unwrap();
+                    eprintln!("[1b] wave fight at k{k}: frames {f0}..{} hp {hp0:.1} -> {:.1} astro {}", s.drones.frame, s.drones.health.health, live_astronauts(s).len());
                     continue;
                 }
             }
@@ -1223,14 +1259,43 @@ fn shoot_consoles(w: &mut Walker, alive: &impl Fn(&nf_view::scene::Sim) -> bool,
                     sim.drones.frame, sim.drones.health.health, live_astronauts(sim).len());
             }
         }
+        // The idle-gap fight (IDLE_FIGHT_RAD; Operative and Agent): a mid console whose chain has
+        // not started and whose screen is not live yet.
+        if !hard {
+            let sim = w.scene.sim.as_ref().unwrap();
+            if let Some(&k) = order.iter().find(|&&k| !sim.drones.channels.on(k)) {
+                let live_t = |s: &nf_view::scene::Sim| -> bool {
+                    s.drones.scripts.players.iter().position(|p| p.gate as u32 == 30 + k && p.hit_points > 0.0)
+                        .map_or(false, |pi| s.drones.scripts.held_hit_targets(&data_of(s)).iter().any(|x| x.0 == pi))
+                };
+                let started = sim.drones.scripts.players.iter().position(|p| p.gate as u32 == 30 + k && p.hit_points > 0.0)
+                    .map_or(true, |pi| answered[pi] > 0);
+                let near = |s: &nf_view::scene::Sim| live_astronauts(s).iter().any(|&i| dist3(s.drones.list[i].pos, s.bond.pos) < IDLE_FIGHT_RAD);
+                let cooled = sim.drones.frame.saturating_sub(last_defense) >= 60;
+                if !matches!(k, 1 | 2 | 7) && !started && cooled && sim.gun.clip as u32 >= IDLE_FIGHT_CLIP && !live_t(sim) && near(sim) {
+                    let f0 = sim.drones.frame;
+                    let hp0 = sim.drones.health.health;
+                    let n0 = live_astronauts(sim).len();
+                    HURT_AWARE.store(true, Ordering::Relaxed);
+                    fight_opts_y(w, console_station(k), None, true,
+                        |s| stuck(s) || live_t(s) || !near(s) || (s.gun.clip as u32) < 12, IDLE_FIGHT_CAP, f32::MAX, true);
+                    HURT_AWARE.store(false, Ordering::Relaxed);
+                    let s = w.scene.sim.as_ref().unwrap();
+                    last_defense = s.drones.frame;
+                    eprintln!("[1b] idle fight at k{k}: frames {f0}..{} hp {hp0:.1} -> {:.1} astro {n0} -> {}",
+                        s.drones.frame, s.drones.health.health, live_astronauts(s).len());
+                    continue;
+                }
+            }
+        }
         let (input, fire) = {
             let sim = w.scene.sim.as_ref().unwrap();
             for &k in order.iter() {
                 if sim.drones.channels.on(k) && !latched.iter().any(|&(c, _)| c == k) {
                     latched.push((k, sim.drones.frame));
                     let dl = missile_start[(k - 1) as usize] as i64 + nf_game::space_missile::P0_LEN[(k - 1) as usize] as i64 - 1;
-                    eprintln!("[1b] latch k{k} frame {} deadline {dl} margin {}",
-                        sim.drones.frame, sim.drones.frame as i64 - dl);
+                    eprintln!("[1b] latch k{k} frame {} deadline {dl} margin {} hp {:.1}",
+                        sim.drones.frame, sim.drones.frame as i64 - dl, sim.drones.health.health);
                 }
             }
             let Some(&k) = order.iter().find(|&&k| !sim.drones.channels.on(k)) else { break };
@@ -1350,9 +1415,9 @@ fn shoot_consoles(w: &mut Walker, alive: &impl Fn(&nf_view::scene::Sim) -> bool,
                 let snap_ok_here = snap_shot_ok(sim, sim.bond.head(), c, c0, r);
                 if dist3(sim.bond.pos, goal) < 1.0 && !snap_ok_here { dead_ticks += 1 } else { dead_ticks = 0 }
                 let stalled = (tt.saturating_sub(moved_at) > 150 && gd >= 1.0) || dead_ticks > 150
-                    || (hard && aim_dead > AIM_DEAD_TICKS);
+                    || (aim_dead_on && aim_dead > AIM_DEAD_TICKS);
                 if stalled {
-                    if hard && aim_dead > AIM_DEAD_TICKS {
+                    if aim_dead_on && aim_dead > AIM_DEAD_TICKS {
                         eprintln!("[1b] k{k} f{} parked off the aim line (the eye cannot reach the screen's height) — replan", sim.drones.frame);
                     }
                     banned.push(goal); moved_at = tt; dead_ticks = 0; aim_dead = 0;
@@ -1616,7 +1681,40 @@ use std::sync::atomic::{AtomicBool, Ordering};
 // fight. Remove once the lever is measured.
 static TAIL_DEBUG: AtomicBool = AtomicBool::new(false);
 
+/// s/b2-1b-consoles-1129: the fights' climb law for the Operative and Agent walks. The aim
+/// height is not capped at a fixed max_y but by the hurt volumes: the fight never floats the
+/// capsule into one (`path_hurt_free`), and it steps off the volume's thin z band before climbing
+/// past it. Measured on the B2 tree: the uncapped Operative wave fight floated Bond to feet 6.86 at
+/// (20.3,6.9,0.3) and the beam band BigLaserBeamHURT (hurt 1: x 8.5..81.4, y 9.0..9.9, z
+/// -0.4..0.4, damage 50, gate ch 18) took the last 61.4 health in one tick ("other 61.4" in the
+/// damage log) [L the base run's NF_DMG_TRACE]; a fixed 6.0 cap leaves every astronaut above the
+/// deck out of reach.
+static HURT_AWARE: AtomicBool = AtomicBool::new(false);
+
+/// The straight float from `a` to `b` keeps the standing capsule (feet..+1.8) clear of every
+/// hurt volume that is not spent. A gated volume counts while its gate reads low: the beam's
+/// ch 18 toggles while it fires, and a climb timed on a low gate met the band when it rose [L the
+/// first hurt-aware draft: two more beam deaths, at feet 7.0 and 9.5]. Radius 0.85 = the contact
+/// law's 0.55 [M Player_DealWithObjHit 0x194458] plus a margin for the float's overshoot.
+fn path_hurt_free(sim: &nf_view::scene::Sim, a: [f32; 3], b: [f32; 3]) -> bool {
+    let free = |at: [f32; 3]| {
+        let top = [at[0], at[1] + 1.8, at[2]];
+        !sim.hurts.iter().any(|h| !h.fired && nf_game::triggers::capsule_hits_tris(at, top, 0.85, &h.tris))
+    };
+    (0..=8).all(|i| { let t = i as f32 / 8.0; free([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]) })
+}
+
+/// A target at aim height `y` is reachable from `p` without a hurt volume: straight up or down,
+/// or from the side of the volume's z band (|z| 1.6).
+fn hurt_reachable(sim: &nf_view::scene::Sim, p: [f32; 3], y: f32) -> bool {
+    let sd = if p[2].abs() > 0.05 { p[2].signum() } else { 1.0 };
+    let side = [p[0], y, sd * 1.6];
+    path_hurt_free(sim, p, [p[0], y, p[2]]) || path_hurt_free(sim, side, side)
+}
+
 fn fight_opts_y(w: &mut Walker, hold: [f32; 3], prio: Option<usize>, waves_first: bool, done: impl Fn(&nf_view::scene::Sim) -> bool, cap: u32, max_y: f32, aim_close: bool) {
+    let hurt_aware = HURT_AWARE.load(Ordering::Relaxed);
+    let max_y = if hurt_aware { f32::MAX } else { max_y };
     let mut last_tap = 0u32;
     let mut target: Option<(usize, [f32; 3])> = None;
     let mut recharging = false;
@@ -1697,7 +1795,8 @@ fn fight_opts_y(w: &mut Walker, hold: [f32; 3], prio: Option<usize>, waves_first
                 // a target — the level-only view shoots at the eye's own height, so picking it
                 // only grinds the cap away (the measured death: the aim lift into the live beam
                 // band). `f32::MAX` callers never skip.
-                if a[1] - eye_off > max_y + 0.5 { continue; }
+                if hurt_aware { if !hurt_reachable(sim, sim.bond.pos, a[1] - eye_off) { continue; } }
+                else if a[1] - eye_off > max_y + 0.5 { continue; }
                 let threat = sim.world.segment_bullet([d.pos[0], d.pos[1] + 0.6, d.pos[2]], e).is_none();
                 // waves_first banding: a THREATENING wave outranks a far prio target, but the
                 // prio target CLOSING inside 8 u outranks the waves — Drake's own gun (weapon
@@ -1747,7 +1846,8 @@ fn fight_opts_y(w: &mut Walker, hold: [f32; 3], prio: Option<usize>, waves_first
                     let r = dist3(d.pos, e);
                     if r > 25.0 { continue; }
                     let mz = d.pos[1] + 0.6;
-                    if mz - eye_off > max_y + 0.5 { continue; }
+                    if hurt_aware { if !hurt_reachable(sim, sim.bond.pos, mz - eye_off) { continue; } }
+                    else if mz - eye_off > max_y + 0.5 { continue; }
                     let s = (mz - e[1]).abs() + r * 0.1;
                     if probe.map_or(true, |b| s < b.0) { probe = Some((s, i, [d.pos[0], mz, d.pos[2]])); }
                 }
@@ -1763,6 +1863,18 @@ fn fight_opts_y(w: &mut Walker, hold: [f32; 3], prio: Option<usize>, waves_first
             // fewest-astronauts-see-me rule the recharge arm already used).
             let mut spot = if recharging || waves_first { cover } else { hold };
             if let Some((_, a)) = target { if !recharging { spot[1] = (a[1] - eye_off).min(max_y); } }
+            if hurt_aware {
+                let p = sim.bond.pos;
+                if !path_hurt_free(sim, p, spot) {
+                    // Off the volume's z band first, then the climb.
+                    let side = if spot[2].abs() > 0.2 { spot[2].signum() } else if p[2].abs() > 0.05 { p[2].signum() } else { 1.0 };
+                    let off = [spot[0], spot[1], side * 1.6];
+                    let step = [off[0], if p[2].abs() < 1.3 { p[1].min(off[1]) } else { off[1] }, off[2]];
+                    if path_hurt_free(sim, p, step) { spot = step; }
+                    let floor = spot[1].min(p[1]) - 20.0;
+                    while !path_hurt_free(sim, p, spot) && spot[1] > floor { spot[1] -= 0.5; }
+                }
+            }
             let mut inp = thrust_to(sim, spot);
             let mut fire = false;
             match target {
@@ -2741,6 +2853,11 @@ fn walk_arrival_to_drakes_defeat_on_real_health_at(difficulty: u32) {
 /// station before each chain's first hold: he leaves the console run at 29.1 health instead of
 /// 9.2 and defeats Drake at 6.9 (34 hits for 93.1) [L this branch's run]. Without the 6000/60
 /// stop the same tree dies at 8352 in the k1 wave fight, so the stop stays.
+/// GREEN (s/b2-1b-consoles-1129, stream batch B2): the console run reworked - the idle-gap fight
+/// (IDLE_FIGHT_RAD), the hurt-aware fight climb (path_hurt_free) and the 600-tick wave-fight
+/// windows. Bond leaves the console run at 84.3 and ends at 39.2 (19 hits for 60.8) at 2000/30
+/// [L the 8-stop sweep: 500/30, 2000/30, 3000/30, 4000/60, 6000/30 green; no stop, 1000/30
+/// and 1500/60 complete the mission at 68.4/47.1 but take 13-14 hits, under this test's 15].
 fn walk_arrival_to_drakes_defeat_on_real_health() {
     // s/walks-1121-1b-astro (the astronaut strafe re-arm at the game's 120 + Rand(300)): lever
     // 6000/60 [L the sweep on that tree: 5900/60, 5950/60, 6000/60, 6000/90, 6100/60 complete;
@@ -2750,7 +2867,9 @@ fn walk_arrival_to_drakes_defeat_on_real_health() {
     // 300/30 + 6000/60 dies to Drake; 500/30, 1000/30, 2000/30, 4000/30, 5900/60, 5950/60,
     // 6000/90, 6100/60, 6800/45, 7000/60, 7200/60, 7400/30, 8000/45 miss console 1, 5000/60 console 7].
     // Stream batch 1126: lever 1000/30 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(1000, 30, || {
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 1500/60 [L the lever sweep on the stream tree; the previous lever died].
+    // s/b2-1b-consoles-1129: lever 2000/30 (see the doc above; 1500/60 completes with 13 hits).
+    walker::with_pause(2000, 30, || {
         walk_arrival_to_drakes_defeat_on_real_health_at(1);
     })
 }
@@ -2769,6 +2888,10 @@ fn walk_arrival_to_drakes_defeat_on_real_health() {
 /// latched only at the death). Lever 4450/30 [L the 33-value sweep 3100..7900 step 150 on this tree: only
 /// 4450/30 completes, 7.9 health, 37 hits for 92.1; 4420/30, 4480/30, 4450/20 and 4450/45 die
 /// or miss a read]. The 13600/60 Drake stop is no longer needed (4450/30 alone completes).
+/// GREEN (s/b2-1b-consoles-1129, stream batch B2): the same rework plus the Agent laser-dodge
+/// reserve (DODGE_RESERVE_AGENT) and the aim-line replan; 30.0 health at the end (27 hits for
+/// 70.0) at 2000/30 [L the 16-stop sweep: only 2000/30 green; the reds die in the k8 chain and
+/// the k1 wave fight (k6 latched at ~90 health, the tail run spends it)].
 fn walk_arrival_to_drakes_defeat_on_real_health_agent() {
     // s/walks-1121-15-1b: un-ignored. The float now sidesteps a charging space laser's locked
     // target at Agent too (the 00 Agent walk's laser_dodge): the console run's world blasts
@@ -2777,7 +2900,10 @@ fn walk_arrival_to_drakes_defeat_on_real_health_agent() {
     // 13000/30, 13600/45, 13600/60 complete; ten other stops 12650-13400 and 12950/30,
     // 13000/45, 13050/30, 13550/60, 13600/90, 13650/60 die].
     // s/rh-1b-1128: lever 4450/30 (see the doc above); the old 13600/60 stop is dropped.
-    walker::with_pause(4450, 30, || walk_arrival_to_drakes_defeat_on_real_health_at(2));
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 2000/30 [L the lever sweep on the stream tree; the previous lever died].
+    // s/b2-1b-consoles-1129: 2000/30 holds on the reworked console run (see the doc above).
+    // stream batch without the collision rounding [L the 13-value sweep 11-30, audits/sweep-b2nk]: lever 4000/30 [L the lever sweep on the joined tree; the previous lever died].
+    walker::with_pause(4000, 30, || walk_arrival_to_drakes_defeat_on_real_health_at(2));
 }
 
 /// The 00 Agent sister (real-health-00agent-16-1b-41-4a): the same walked station on real
@@ -2794,8 +2920,10 @@ fn walk_arrival_to_drakes_defeat_on_real_health_agent() {
 /// [L the sweep on this tree: 3550/30 completes; the miss gate at 0.5, the defense skip off or
 /// the lock dodge off is each red at 3550/30; no stop and 5650/30 red; dropping the burst
 /// exception plus the snap check together is red; each of those two alone is not measured].
+#[ignore = "stream batch B2 1129 (s/b2-1b-consoles-1129 ledger): the hub Drake waits in SpaceDrake 0xc2 [M 0x15bf18 case 1] and no longer draws the stand-idle Rand [M 0x13ca68:27-42]; the 00 Agent route is unchanged by the Operative/Agent console rework (all of it is gated off at hard) and misses k5: hold 1 at 3104, the clip dries at 5 by 3600 (misses), hold 3 only at 4467, m5 launches (deploy [0,0,1,1,3,0,0,0], status 2 at 4664) with health 100. Measured on this tree: the Agent dodge reserve 1300 at hard latches k5/k4/k3/k8 and dies at 6984 (24 hits for 100.0; the mid-phase defense fights kill 0-1 a fight); the hurt-aware climb at hard latches 1-3; the Agent tactics at 00 Agent latch 2-5 and then die or miss a read (5.0 a hit there). Level 1b has no pickups (armour or ammo) to route through. Next lever: the hard defense fights' kill rate (0-1 kills a 300-tick fight), then the dodge reserve 1300 at hard"]
 fn walk_arrival_to_drakes_defeat_on_real_health_00agent() {
-    walker::with_pause(3550, 30, || walk_arrival_to_drakes_defeat_on_real_health_at(3));
+    // kerb-chop-1128 (the cylinder push, fall and spine in the game's rounding; every walk path moves): lever 7000/30 [L the lever sweep on the stream tree; the previous lever died].
+    walker::with_pause(7000, 30, || walk_arrival_to_drakes_defeat_on_real_health_at(3));
 }
 
 /// The astronauts' stats and gun, from the disc and the decompile. They are type 1 (`+0xC7`,

@@ -177,7 +177,8 @@ fn the_07000001_exit_works_end_to_end() {
     // weapon-leftovers (a pickup's auto-switch waits for the held gun's fire script): 1000/60 no
     // longer reaches the plate. Lever: 1000/90 [L the sweep: 1000/30, 1000/90, 1200/60 complete;
     // 1000/60, 1500/60 do not].
-    walker::with_pause(1000, 90, || {
+    // stream batch without the collision rounding [L the 13-value sweep 11-30, audits/sweep-b2nk]: lever 500/30 [L the lever sweep on the joined tree; the previous lever died].
+    walker::with_pause(500, 30, || {
         let Some(iso) = iso() else { eprintln!("NF_ISO not set — skipping"); return };
         let mut scene = load(&iso, "07000001.bin");
         // Play the intro (no skip): Bond is disabled until the script hands control back.

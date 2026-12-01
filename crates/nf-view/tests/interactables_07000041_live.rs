@@ -262,9 +262,15 @@ fn the_grapple_point_latches_the_q_claw() {
     for _ in 0..60 { sim.step_bond(Input::default(), false, false, false); }
     assert_eq!(sim.gun.weapon, 0x50, "the claw draws");
     assert_eq!(sim.bond.icon_ctx, 2, "Bond stands in #578's arm [D]");
+    // The claw must be up before the press: a press during the raise is spent on a refused tick
+    // and a held trigger never re-fires [M Player_WeaponFiring 0x1a5460:601-629].
+    for _ in 0..120 { if !sim.gun.refire_blocked && !sim.gun.switching() { break; } sim.step_bond(Input::default(), false, false, false); }
     let y0 = sim.bond.pos[1];
     let mut latched = false;
-    for _ in 0..90 { sim.step_bond(Input::default(), true, false, false); if sim.bond.grapple.is_some() { latched = true; break; } }
+    // qclaw-bolt: the claw's fire script releases the bolt at frame +0x44 = 20 [L record 0x50; the live
+    // 07000014 press saw BL+0x160 rise 21 frames in] and the bolt flies 0.6667 a tick — the latch window
+    // covers both.
+    for _ in 0..150 { sim.step_bond(Input::default(), true, false, false); if sim.bond.grapple.is_some() { latched = true; break; } }
     assert!(latched, "the held fire latches the point overhead [M 0x192860]");
     let y1 = sim.bond.pos[1];
     assert!(y1 > y0, "the reel lifts Bond ({} -> {})", y0, y1);

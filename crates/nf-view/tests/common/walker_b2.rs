@@ -107,7 +107,20 @@ fn pause_env() -> Vec<(u32, u32)> {
             Some((it.next()??, it.next()??))
         }).collect();
     }
+    if let Some(v) = stream_lever() { return v; }
     PAUSE.with(|c| c.borrow().clone())
+}
+
+#[path = "stream_levers.rs"]
+mod stream_levers;
+
+/// The current stream batch's lever for the running test, by its name (`stream_levers.rs`): it
+/// replaces the test's own stops exactly as NF_WALK_PAUSE does in a sweep.
+#[allow(dead_code)]
+pub fn stream_lever() -> Option<Vec<(u32, u32)>> {
+    let t = std::thread::current();
+    let name = t.name()?;
+    stream_levers::LEVERS.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_vec())
 }
 
 thread_local! {

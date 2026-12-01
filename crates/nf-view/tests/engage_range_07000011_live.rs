@@ -113,6 +113,9 @@ fn the_guards_run_to_their_point_within_its_accuracy() {
 
 /// With no route the guards hold where they stand and fight: from t250 to t1000 neither comes
 /// within 5.5 of the idle Bond (the game's are 5.8-9 [L]), and both hit him. At d1 #126 alone.
+/// At d1 the hit can take long: #126 side-steps along the corridor mouth and only fires from the
+/// spots that see the start [L the same capture: one d1 run took a single hit in 2000 frames], so
+/// the d1 window runs to t2500.
 #[test]
 fn the_corridor_guards_hold_off_the_idle_bond() {
     let start = [-0.40f32, 25.83];
@@ -120,7 +123,7 @@ fn the_corridor_guards_hold_off_the_idle_bond() {
         let mut scene = load(diff);
         let mut near = vec![f32::MAX; guards.len()];
         let mut far = vec![0.0f32; guards.len()];
-        for t in 1..=1000u32 {
+        for t in 1..=(if diff == 1 { 2500u32 } else { 1000 }) {
             scene.sim.as_mut().unwrap().step_bond(Default::default(), false, false, false);
             if t < 250 { continue; }
             let sim = scene.sim.as_ref().unwrap();

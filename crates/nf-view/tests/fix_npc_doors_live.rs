@@ -176,8 +176,8 @@ fn the_escort_opens_the_interior_doors_on_his_route() {
                 for (i, d) in sim.drones.doors.list.iter().enumerate() {
                     if d.state == nf_game::door::OPEN && !was_open[i] {
                         was_open[i] = true;
-                        let note = format!("door #{i} at ({:.1},{:.1},{:.1}) bond→contact {:.1}",
-                            d.pos[0], d.pos[1], d.pos[2], bd);
+                        let note = format!("door #{i} at ({:.1},{:.1},{:.1}) bond→contact {:.1} contact→door {:.1} bond→door {:.1}",
+                            d.pos[0], d.pos[1], d.pos[2], bd, walker::dxz(sim.drones.list[ci].pos, d.pos), walker::dxz(sim.bond.pos, d.pos));
                         eprintln!("[01] +{} ticks: OPEN {note}", w.total_ticks - start_ticks);
                         open_events.push(note);
                     }
@@ -244,8 +244,12 @@ fn the_escort_opens_the_interior_doors_on_his_route() {
             let sim = w.scene.sim.as_ref().unwrap();
             (0..sim.drones.list.len()).filter(|&i| {
                 let d = &sim.drones.list[i];
+                // 25, not 20: opening door #2 lets its two guards (#270/#271) through from
+                // 20.4/22.3 off the waiting lead, and a guard's round lands on the lead
+                // [M NDrone2_DealWithObjHit 0x13fff0:181-232]; left alone they killed him while
+                // Bond stepped out of his lane.
                 i != ci && d.team == 1 && d.started && !d.corpse && d.enabled
-                    && walker::dxz(d.pos, sim.drones.list[ci].pos) < 20.0 && !cleared.contains(&i)
+                    && walker::dxz(d.pos, sim.drones.list[ci].pos) < 25.0 && !cleared.contains(&i)
             }).collect()
         };
         if guards.is_empty() {
@@ -264,6 +268,11 @@ fn the_escort_opens_the_interior_doors_on_his_route() {
                     let back = [cp[0] + hx / hl * 4.0, cp[1], cp[2] + hz / hl * 4.0];
                     drop(sim);
                     eprintln!("[01] round: the contact is in PlayerInWay — Bond steps back off his lane");
+                    for (k, d) in sim.drones.list.iter().enumerate() {
+                        if d.team == 1 && d.enabled && !d.corpse && d.health > 0.0 && walker::dxz(d.pos, cp) < 40.0 {
+                            eprintln!("[01]   guard {k} (#{}) started {} present {} state {:#x} at ({:.1},{:.1},{:.1}) to contact {:.1} hp {}", d.placement, d.started, d.present, d.state, d.pos[0], d.pos[1], d.pos[2], walker::dxz(d.pos, cp), d.health);
+                        }
+                    }
                     w.walk_nav_to(back, "step out of the lead's way", 1.2);
                     continue;
                 }
@@ -364,10 +373,12 @@ fn the_escort_opens_the_interior_doors_on_his_route() {
             w.scene.sim.as_ref().unwrap().drones.list[ci].pos[2], guards);
         // Supply BEFORE the fights (the walkreal test's per-guard check): going dry mid-round is
         // what wedges the run — the mid-fight resupply walk from the courtyard to the start-room
-        // pickup can wedge at the east ledge and burn 2×6000 ticks per leg.
+        // pickup can wedge at the east ledge and burn 2×6000 ticks per leg. Below 8, not 16:
+        // with 11 rounds left before the door #2 pair the top-up walk wedged at door #2 for
+        // 6 × 3000 ticks while the pair fought the lead; 11 rounds kill both (hp 12 each).
         {
             let sim = w.scene.sim.as_ref().unwrap();
-            if sim.gun.clip + sim.gun.spare < 16 { drop(sim); w.resupply("round top-up"); }
+            if sim.gun.clip + sim.gun.spare < 8 { drop(sim); w.resupply("round top-up"); }
         }
         // Nearest first, as a player fights them: the ambush guards whose deaths release the
         // escort's hold (ch 0x99) close in on Bond, while a guard further on behind the shut
@@ -386,6 +397,12 @@ fn the_escort_opens_the_interior_doors_on_his_route() {
 
     // ---- the assertions --------------------------------------------------------------------
     let cpos1 = w.scene.sim.as_ref().unwrap().drones.list[ci].pos;
+    {
+        let sim = w.scene.sim.as_ref().unwrap();
+        let c = &sim.drones.list[ci];
+        eprintln!("[01] end: level_exit {:?} contact hp {} corpse {} state {:#x} by player {} by drone {:?}, bond hp {} death {} at {:?}",
+            sim.drones.level_exit, c.health, c.corpse, c.state, c.hit_by_player, c.hit_by_drone.map(|k| (k, sim.drones.list[k].placement, sim.drones.list[k].pos)), sim.drones.health.health, sim.drones.death.active, sim.bond.pos);
+    }
     eprintln!("[01] the escort settled at ({:.2},{:.2},{:.2}); plate ({:.1},{:.1},{:.1})",
         cpos1[0], cpos1[1], cpos1[2], plate[0], plate[1], plate[2]);
     // 1. The escort crossed BOTH interior shoji doors on his route: door #1 (7.9, 5.3, 11.14 — the
@@ -404,9 +421,12 @@ fn the_escort_opens_the_interior_doors_on_his_route() {
     //    escort is still held west of it. The escort's first self-opened door is #2, and the
     //    run shows it: OPEN at +160190 with bond→contact 17.0.
     let d2 = open_events.iter().find(|n| n.contains("door #2 ")).expect("door #2 never opened");
-    let bond_d2: f32 = d2.rsplit("bond→contact ").next().and_then(|s| s.trim().parse().ok()).unwrap_or(0.0);
-    eprintln!("[01] door #2 opened with Bond {bond_d2:.1} from the contact");
-    assert!(bond_d2 > 2.5, "door #2 opened with Bond too close ({bond_d2:.1}) — not the escort's doing? ({d2})");
+    // Bond's distance to the DOOR is the measure (his use reach is 2.0). On this stream its first
+    // opening comes with Bond and the escort both about 21 away (a guard from beyond it), so the
+    // old measure, Bond's distance to the escort, read 1.2 and proved nothing about the door.
+    let bond_d2: f32 = d2.rsplit("bond→door ").next().and_then(|s| s.trim().parse().ok()).unwrap_or(0.0);
+    eprintln!("[01] door #2 opened with Bond {bond_d2:.1} from the door");
+    assert!(bond_d2 > 2.5, "door #2 opened with Bond inside his use reach ({bond_d2:.1}) — not the escort's doing? ({d2})");
     // 3. And he is not parked against a still-closed door (the old symptom):
     //    every door within 2.5 of his settled position is OPEN.
     let blocking: Vec<String> = w.scene.sim.as_ref().unwrap().drones.doors.list.iter().enumerate()

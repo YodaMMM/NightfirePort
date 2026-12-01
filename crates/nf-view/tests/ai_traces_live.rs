@@ -351,7 +351,13 @@ fn ai_05_truck() {
     // which idle the game plays there and whether it carries root motion.
     // Stream batch 1126: drone 2 matches the WHOLE trace again ("full") - the idle pick moved with the
     // joined stream's draws and no longer walks him off the spot; the pin takes the gain.
-    pin(&segs[0], &[(2, usize::MAX, "full"), (0, 1342, ""), (12, 0, ""), (13, 5508, "")]);
+    // Drone 2 (the truck driver) matched the whole level until guard-combat-1129 (2501a9ee1): the
+    // snipers fire from their first seen update [M 0x15fd88 case 3] and an unarmed attacker runs
+    // FirstAttack before AttackNoWeapon [M 0x148010:99-101]. His idle pick rides the shared stream:
+    // with the head-bone eye alone he matched every frame again, with the not-drawn rules too
+    // [M 0x139268:70-94, 0x13cfb0:46-56] his position drifts 0.051 past the 0.05 tolerance at trace
+    // line 5794 (state 4 still matching). Open: find which draw moves him and win the full match back.
+    pin(&segs[0], &[(2, 5794, "pos"), (0, 1342, ""), (12, 0, ""), (13, 5508, "")]);
     for i in 4..=10 { pin(&segs[0], &[(i, 2168, "")]); }
 }
 

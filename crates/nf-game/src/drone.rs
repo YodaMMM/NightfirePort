@@ -842,6 +842,11 @@ pub struct Player {
     /// floor, 07000011's #235 ~0.85 over pos — the documented ref-gate/extent divergence), so the
     /// general deep reach stays blocked by those route pins.
     pub riding: bool,
+    /// The player-update byte `BL+0x94a` reads 0: `Player_Disable` 0x195f70:16 (the script
+    /// event 4 / the scene's `disabled`) or the keypad page while it holds the pad (`Lock_Update`
+    /// case 3 writes 0 until case 4 closes it [M 0x1ae3d8 case 3/4]). `GT_Track` adds the player
+    /// only while the byte is non-zero [M 0x17f9c8:124 `*(char *)(glb_blokes + 0x94a) != 0`].
+    pub disabled: bool,
 }
 
 /// The player as an AI target (`DAT_00298fd0`): his position when the nodes were found, the frame (`+0x54`), and per
@@ -1177,6 +1182,10 @@ pub struct Drone {
     /// CivilianScared sets outlive the state.
     pub deaf: bool,
     pub flee_return: u8,
+    /// `+0x5A0` as `DroneMove_FindSafetyFromScaryPosition` 0x152250:174 leaves it: a copy of
+    /// `SMI+0x10` (+0x118), which `DroneFunc_ConsiderExplosive` 0x1431c0 stamped with the caller's
+    /// resume just before. `RecoverFromScaryObject` 0x173658 reads it: 0x89 → RunToAlarm.
+    pub scare_resume: u8,
     pub flee_deadline: Option<u32>,
     /// The msg-0x21 payload `DroneFunc_HandleExplosives` (0x1435f0:51 SendMsgSelf) delivers: (position, run
     /// distance, return state, deadline frame). The port's states read it in their msg::EXPLOSIVE arms.
@@ -1254,7 +1263,8 @@ pub struct Drone {
     /// `+0x4FC` alert bits others can see (0x10 attacking, 1 shouted, …; observers get the source's bits << 16),
     /// `+0x524` frame the attack began, `+0x4F8 & 0x20000` already alerted by another drone, `+0x4F8 & 0x2000` may notice.
     pub alert_bits: u32,
-    /// `+0x22C`: Bond's visibility factor from the AI volumes he stands in (`Drone_ProcessOpponents`).
+    /// `+0x22C`: the opponent's visibility factor from the AI volumes holding it (`Drone_ProcessOpponents`
+    /// 0x1390c0): Bond's (crouch ×0.75) for a Bond opponent, the picked drone's or copter's for a team-2 one.
     pub light: f32,
     pub attack_frame: u32,
     pub alerted_by_drone: bool,
@@ -1670,6 +1680,13 @@ pub struct Drone {
     pub voice: Option<(u32, u32)>,
     pub voice_finished: bool,
     pub talks: Vec<(usize, bool)>,
+    /// Per `Drone_SfxInfo` line: would `NDrone2_SpeechSFX`'s DIRECT arm play it this tick (the
+    /// post-load gate, the line's global repeat delay, sfx ≠ 0, no loaded facial script) — lent by
+    /// `Drones::tick` at the walk head so the busy test can see a line this update already started.
+    /// The game plays inline and stores `+0x4D0` at once [M 0x141b00 DIRECT arm], so a talk call
+    /// after a spoken one in the same update reads busy and returns before its draws; the port's
+    /// lines play in the post-walk speech pass. Empty = no view (the busy test reads `voice` only).
+    pub line_open: Vec<bool>,
     pub patrol_cooldown: u32,
     /// `+0x4D4`: the frame of the last `NDrone2_PlaySFX` arrival — every SpeechSFX that reaches the
     /// play and every direct PlaySFX (foley) writes it, after the gates [M 0x141848, speech.md §1.2];
@@ -1745,6 +1762,10 @@ pub struct Drone {
     /// surface's body sound); the death scripts' body-hits-the-ground frames. Drained with the footsteps.
     pub body_ops: u8,
     pub anim_stops: Vec<u32>,
+    /// The body scripts' op-1 sounds fired this tick: each one is a `Rand_Rand(500)` pitch draw on the shared
+    /// stream (`AnimProcessScriptCmds` 0x1c1b38 case 1: `iVar4 = Rand_Rand(500); Sound_Play3D(..., iVar4 - 250, ...)`
+    /// for every fired op-1 [M]). `Drones::tick` consumes them right after `update_anim`.
+    pub anim_sound_draws: u8,
     /// Pickups this drone made this tick (`DroneWeap_DropWeapon`, `DroneFunc_DropGrenade`), collected by `Drones`.
     pub drops: Vec<crate::pickup::Pickup>,
     /// Drone modes (`behaviour_util_get`: placement parameter 15 = type `+0xC7`, 16 = the normal block's mode `+0xC8`,
@@ -2086,6 +2107,12 @@ pub struct Drone {
     /// seer's cel to `DroneVision_CanSeeObjectFrom` 0x176f18. `None` = never linked.
     pub obj_cel: Option<usize>,
     pub obj_cel_pos: Option<V3>,
+    /// `Drone+0x390`: the stored eye point `NDrone2_GetHeadPos` 0x149aa8:16-25 hands every sight
+    /// ray of a class-2 object. `DroneVision_ProcessDroneSight` 0x176a28:92-97 refreshes it for
+    /// each live drone on every open vision pass through `NDrone2_GetHeadPosOld` 0x141150: the
+    /// head bone's world translation (`AnimGetBoneWorldTrans(obj, 0x80000005)` = palette row 5
+    /// [M 0x141150:37-49, 0x1c3120:76-83]) on every level but 0x0700001B. `None` = never refreshed.
+    pub eye: Option<V3>,
     /// `obj+0xFC` — the drawn-grace counter (docs/systems/corpse-persistence.md): 2 at spawn
     /// [`M 0x134630:16`], set to 2 by the draw pass when drawn [`M 0x1e62d8:71`], decremented once
     /// per control pass otherwise [`M 0x1336f8:242-246`]. The dead states' `obj+0xFC == 0` tests
@@ -2173,6 +2200,10 @@ pub struct Drone {
     /// The per-tick cached `switch_channels[chat_channel]` — the Drones::tick read, the same shape
     /// as `wait_channel_on` (the game reads the array directly in the UPDATE [M 0x1612e0:40]).
     pub chat_channel_on: bool,
+    /// The per-tick cached `switch_channels[10]`: `NDrone2_DSTATE_SpaceDrake` 0x16dee0 reads the
+    /// fixed channel 10 in its UPDATE (→ DeleteMe) and its bullet arm [M 0x16dee0:30, :51], not a
+    /// per-drone channel byte.
+    pub ch10_on: bool,
 }
 
 /// Normalise a vector (the grenade throw direction helper).
@@ -2417,7 +2448,7 @@ impl Drone {
             // copy: a fresh team != 2 drone holds the player, team 2 holds none — `type_setup`
             // refines it the moment the team byte resolves.
             opp_bond: true,
-            corpse: false, death_pending: false, hit_by_player: false, hit_by_drone: None, fail_reason: None, alert_status: 0, alert_status_prev: 0, alert_status_frame: 0, interro_armed: false, interro_min_dist: 0.0, interro_step: 0, interro_latch: None, assist_src: None, assist_ended: false, armed_peer_dist: f32::MAX, wait_channel: 0, wait_channel_on: false, route_blocked: false, chat_channel: 0, chat_channel_on: false,
+            corpse: false, death_pending: false, hit_by_player: false, hit_by_drone: None, fail_reason: None, alert_status: 0, alert_status_prev: 0, alert_status_frame: 0, interro_armed: false, interro_min_dist: 0.0, interro_step: 0, interro_latch: None, assist_src: None, assist_ended: false, armed_peer_dist: f32::MAX, wait_channel: 0, wait_channel_on: false, route_blocked: false, chat_channel: 0, chat_channel_on: false, ch10_on: false,
             alert_pending: 0,
             mission_wait_channel: 0,
             armed_peer_exit_dist: f32::MAX, lead_hide_latch: false,
@@ -2445,13 +2476,13 @@ impl Drone {
             special_death: param(13), special_spot: pos, special_yaw: yaw,
             stationary: param(13) != 0 && param(13) != 0x0600_021f, alpha: 255.0, raise: None, hostage_saved: false,
             head_yaw: 0.0, head_pitch: 0.0, tracking: false, track_recheck: 0, aim_pitch: 0.0,
-            captain: false, snap: 0.0, event_20: false, event_21: false, holstered: false, sword_back: false, anim_sounds: Vec::new(), voice_type: voice_type(skin), female: matches!(skin & 0xffff, 0x0e | 0x0f | 0x10 | 0x11 | 0x52 | 0x15 | 0x20 | 0x22..=0x24 | 0x17 | 0x18 | 0x2b | 0x2d | 0x34 | 0x3b | 0x3c | 0x5e), voice: None, voice_finished: true, talks: Vec::new(), patrol_cooldown: 0,
+            captain: false, snap: 0.0, event_20: false, event_21: false, holstered: false, sword_back: false, anim_sounds: Vec::new(), voice_type: voice_type(skin), female: matches!(skin & 0xffff, 0x0e | 0x0f | 0x10 | 0x11 | 0x52 | 0x15 | 0x20 | 0x22..=0x24 | 0x17 | 0x18 | 0x2b | 0x2d | 0x34 | 0x3b | 0x3c | 0x5e), voice: None, voice_finished: true, talks: Vec::new(), line_open: Vec::new(), patrol_cooldown: 0,
             facial_talk: None, facial_talk_start: 0, facial_talk_fired: 0, facial_talk_pending: None, facial_played: Vec::new(), talk_line: None, talk_track: false, talk_track_until: 0, facial_last_stamp: None,
             talk_step: 0, hostage_voice: 0, hostage_voice_clear: false, hostage_alive: false,
             // obj+0xFE bit 0 (delete-me; docs/fields/obj-tag.md:44) — see the field.
             delete_me: false,
             talk_script: 0, talk_cooldown: 0,
-            last_voice: 0, bond_talk_count: 0, bond_talk_cooldown: 0, bond_talk_done: 0, saw_opp_last_frame: false, footstep_ops: Vec::new(), body_ops: 0, anim_stops: Vec::new(), drops: Vec::new(),
+            last_voice: 0, bond_talk_count: 0, bond_talk_cooldown: 0, bond_talk_done: 0, saw_opp_last_frame: false, footstep_ops: Vec::new(), body_ops: 0, anim_stops: Vec::new(), anim_sound_draws: 0, drops: Vec::new(),
             play_script_talk_gate: 0, script_impact_resume: 0,
             free_root: false, bounded: true, dtype: param(15) as u8, mode_normal: param(16) as u8, mode_alert: param(21) as u8, mode: 0, alt_mode: 0, team: 1, alt_state: 0, scared_radius: 20.0, screamed: false, scare_shouted: false, pending_shout: None,
             // `DroneFunc_NearPlayerCollision`'s source array:
@@ -2480,7 +2511,7 @@ impl Drone {
             facial_state: 0, facial_timer: 0, facial_reappend: false, facial_idle: None, facial_blink: None, last_tick: 0,
             alert_block: alert_props.map_or(0.0, |w| nf_formats::drone::ALERTNESS_LEVELS[d.props.get(0x20, &w) as usize & 3]),
             // fix-cover-remainder: the scary-object flee family.
-            scared: false, deaf: false, flee_return: 0, flee_deadline: None, explosive_msg: None,
+            scared: false, deaf: false, flee_return: 0, scare_resume: 0, flee_deadline: None, explosive_msg: None,
             // fix-anim-events: the EventFunc outboxes, and `+0x3E` (the anim datum's weapon byte
             // 0x1C / 0x1D, DefaultInit 0x14b300:801-811; the port keys it on the drone's weapon id —
             // the datum byte's id space).
@@ -2507,7 +2538,7 @@ impl Drone {
             gun_through_wall: false,
             // Drone+0x1da — the view-bone cursor (SeekOpponentLOS 0x175cb8:50-66).
             view_bone: 0,
-            obj_cel: None, obj_cel_pos: None,
+            obj_cel: None, obj_cel_pos: None, eye: None,
             // The per-drone motion stamps (DroneWeap_DoOpponentTargetting 0x179a48:47-73) — see the fields.
             moved_since: None,
             stopped_since: None,
@@ -3465,7 +3496,23 @@ impl Drone {
         }
         // The fading scripts keep playing (`AnimScriptTick`) while their blend clocks run down (`AnimFrameResolve`).
         let n_out = self.anim.outgoing.len();
-        self.anim.outgoing.retain_mut(|o| { let len = d.scripts.get(&o.script).map_or(1.0, |s| s.length as f32); o.tick(len) });
+        // Their commands run too, oldest first, before the current script's (the list order) — see
+        // `run_script_commands`.
+        let mut outgoing = std::mem::take(&mut self.anim.outgoing);
+        outgoing.retain_mut(|o| {
+            let script = d.scripts.get(&o.script);
+            let len = script.map_or(1.0, |s| s.length as f32);
+            let from = o.time as u32;
+            let alive = o.tick(len);
+            if let Some(s) = script {
+                let to = o.time as u32;
+                let wrapped = o.looping && to < from;
+                if to != from { self.run_script_commands(s, from, to, wrapped, false); }
+            }
+            alive
+        });
+        // An event above cannot touch the list (`event_func` writes flags and outboxes only).
+        self.anim.outgoing = outgoing;
         // A faded script's `AnimScriptDelete` zeroes +0x538 through its back-pointer [M 0x1c14f0:26-29].
         if self.anim.outgoing.len() < n_out { self.anim.blend_out = false; }
         if self.anim.held { self.root_prev = None; return self.call_handler(d); }
@@ -3571,12 +3618,24 @@ impl Drone {
     /// `once`/`held`/`early_end` state being reset with the replaced script — see `begin_blend` / `set_danim`.)
     fn script_commands(&mut self, d: &Data, from: u32, to: u32, wrapped: bool) {
         let Some(script) = self.anim.script.and_then(|h| d.scripts.get(&h)) else { return };
+        self.run_script_commands(script, from, to, wrapped, true);
+    }
+
+    /// The command sweep of one script (see `script_commands`). `current`: the script is the drone's playing one
+    /// (`*(drone+0x530)`); false for a script still fading out of a blend. `AnimObjectUpdate` 0x1befd8:137-153 ticks
+    /// EVERY script in the object's list through `AnimScriptTick` 0x1c2630 → `AnimProcessScriptCmds`, the fading
+    /// ones included (`AnimScriptAppendBlend` 0x1c17c0 only marks them 0x500000 and starts their fade), and
+    /// `DroneAnim_SetHTAnim` 0x13b1c8:84-88 clears only the replaced script's OnStop — its OnEvent stays
+    /// `DroneAnim_EventFunc`. So a fading script's sounds, footsteps and events still fire; `event_func` drops the
+    /// ones the game gates on `script == *(drone+0x530)` [M 0x13b750].
+    fn run_script_commands(&mut self, script: &nf_formats::anim::Script, from: u32, to: u32, wrapped: bool, current: bool) {
         let len = script.length as u32;
         let hit = |f: u32| if wrapped { f > from && f <= len || f <= to } else { f > from && f <= to };
         let mut events = Vec::new();
         for c in &script.commands {
             match (c.op, c.args.as_slice()) {
-                (1, [f, sfx, ..]) if hit(*f as u32) => self.anim_sounds.push(*sfx as u32),
+                // One `Rand_Rand(500)` pitch draw per fired sound [M 0x1c1b38 case 1].
+                (1, [f, sfx, ..]) if hit(*f as u32) => { self.anim_sounds.push(*sfx as u32); self.anim_sound_draws = self.anim_sound_draws.saturating_add(1); }
                 (4, [f, 2, arg, ..]) if hit(*f as u32) => events.push(*arg),
                 // fx-npc-footsteps: the footstep markers queue their EVENT KIND (0 toggle / 4 foot 4 /
                 // 5 foot 8) — `AnimProcessScriptCmds` 0x1c1b38:372-401 mutates the global
@@ -3590,7 +3649,7 @@ impl Drone {
                 _ => {}
             }
         }
-        for e in events { self.event_func(e); }
+        for e in events { self.event_func(e, current); }
     }
 
     /// `DroneAnim_EventFunc` (0x13b750): 3 / 4 the sword swap (hand / back), 7 `+0x579` = 0, 0xF `+0x20`, 0x12 `+0x20` and `+0x21`, 0x10
@@ -3604,8 +3663,9 @@ impl Drone {
     /// explicit here. Not ported: 0xE (`Drone_SM_SendMsg(0xB, 10, …)` to the `+0x2B0` partner's SMI +0x108 — carried by
     /// one script on the whole disc, 07000029's 060003e9 frame 1 [D census of every 07* archive], no single-player
     /// level). The 3 / 4 datum-entity swap is `holstered` / `sword_back` (drawn by scene.rs).
-    fn event_func(&mut self, e: u16) {
-        let alive = self.health > 0.0;
+    fn event_func(&mut self, e: u16, current: bool) {
+        // The game's gate pair on 1 / 5 / 6 / 9 / 0xB / 0xE: `0.0 < drone+0xAC` and `script == *(drone+0x530)`.
+        let alive = self.health > 0.0 && current;
         match e {
             // The sword swap [M 0x13b750 cases 3 / 4]: 3 → datum 0x28 (hand), 4 → datum 100 (back).
             3 => { self.holstered = true; self.sword_back = false; }
@@ -3897,6 +3957,17 @@ impl Drone {
         if !self.walks_on_network(d) { return true; }
         let a = self.feet();
         let b = [a[0] + step[0], a[1], a[2] + step[1]];
+        // The probes' MoveTest runs on cels: A = the drone's own linked cel (obj+0x20 into the
+        // from CelPos), B = `build_FindCel` of the destination (then `NDrone2_FindCel`, the same
+        // lookup) [M NDrone2_CanStepLeft 0x14f640:81-93, the Can* family alike], and
+        // `AINetwork_BoundsTest` 0x157d80 returns 0 unless B's cel is on the straddle list the
+        // ray from A's cel reaches [M :112-126, :218] — a destination in no cel is refused. Without it a
+        // guard on 07000001's west stairwell picked the 1.8 side-step west past the stair edge
+        // (x -34.8, no cel, no boundary wall there), walked through the stairwell wall and fell
+        // out of the level.
+        if d.world.has_scope() {
+            return d.nav.bounds_test_cels(d.world, a, self.obj_cel, b, d.world.find_cel(b), true, false).0 == 1;
+        }
         d.nav.bounds_test(a, b, true, false).0 == 1
     }
     /// The guard move with no world gate [M DroneAnim_PreTransCallback 0x13b490, NDrone2_Collision
@@ -3976,6 +4047,10 @@ impl Drone {
             UNSURRENDER_ANIM | DRAW_WEAPON => (0, false),
             AIM_CROUCH | AIM_STAND_RELOAD | AIM_CROUCH_RELOAD | COMBAT_OUT_OF_RANGE | COMBAT_NO_SIGHT | COMBAT_WAIT
                 | GO_TO_GOAL | DRONE_STUCK => (0, false),
+            // StandFiddle 0x1687c0 cases 6/8 → HandleImpact(SM+4, 0), 7/9/0x17-0x19 → (SM+4, 1): the
+            // fiddling guard takes the hit and resumes the fiddle [M 0x1687c0:31-49]. Without the arm
+            // the blast fell to GLOBAL (no case 9) and did nothing.
+            state::STAND_FIDDLE => (0, false),
             // HostageKiller 0x15c728 cases 6/8 → HandleImpact(0x56, 0): a shot captor ATTACKS (review
             // 2026-10-21 — the branch read "current"); HostageKillerAttack 0x15c940 passes its own state
             // (SM+4). The 7/9/0x17/0x18/0x19 group arms pass allow 1, raised in `on_explosion` below.
@@ -4007,7 +4082,19 @@ impl Drone {
             // state [M 0x16dd28:49-52; 0x174458:33-36; 0x174690:32-36]; CombatMove passes 0xBE —
             // the flinch [M 0x174550:38-42 → 0x1461c8:127].
             ASTRONAUT_LAUNCH | ASTRONAUT_COMBAT | ASTRONAUT_HIT | ASTRONAUT_DEATH => (0, false),
-            ASTRONAUT_COMBAT_MOVE => (ASTRONAUT_HIT, true),
+            // CombatMove's case 8/9 is `HandleImpact(dc, msg, 0xBE, 0)` — allow 0 [M 0x174550:38-42];
+            // HandleImpact's case 8 hands its a3 straight to BulletImpact (no write to a3 between
+            // the entry `sll/sra a3` and the `jal 0x1461c8` at 0x146ca8 [M-dis 0x1469bc-0x146ca8]),
+            // so a surviving bullet enters AstronautHit 0xBE at once (no location flinch, no flinch
+            // stamps), and a surviving blast runs ExplosiveImpact(0xBE, 0) → AstronautHit. The old
+            // allow 1 sent the blast into 0x54, whose mode-0x1D gate returns before any anim: the
+            // astronaut froze there.
+            ASTRONAUT_COMBAT_MOVE => (ASTRONAUT_HIT, false),
+            // AmbushWait 0x161560: cases 6/8 → HandleImpact(0x56, 0), 7/9/0x17/0x18/0x19 →
+            // (0x56, 1) [M 0x161560:46-59]; the blast's allow is raised in `on_explosion`. Without
+            // the arm a shot ambusher kept crouching (GLOBAL's resume 0) and a blast did nothing
+            // (GLOBAL has no case 9).
+            AMBUSH_WAIT => (ATTACK, false),
             // The ally / escort family: every DSTATE's case 8 → HandleImpact(resume, 0) and the
             // 7/9/0x17/0x18/0x19 group → (resume, 1) — the blast's allow is raised in
             // `on_explosion`. AllyLeadInit passes resume 0 [M 0x15e4f0]; AllyGoToGoalPosition 0x28
@@ -4192,6 +4279,14 @@ impl Drone {
             | HOSTAGE_KILLER | HOSTAGE_KILLER_ATTACK
             // EnemyMission's 7/9/0x17/0x18/0x19 group is (0x56, 1) like Idle's [M 0x15e1e8:87-95].
             | state::ENEMY_MISSION
+            // The search / noise / return-to-post states' group arm passes allow = 1 as well:
+            // SearchArea (0x56, 1) [M 0x165bf0:38-52], HeardNoiseAware / Suspect / Alert (0x56, 1)
+            // [M 0x16af20:37-51, 0x16b0e0:91-104 + :162, 0x16b540:62-76], GoToGoalPosition (SM+4, 1)
+            // [M 0x165640:159-177], StandFiddle (SM+4, 1) [M 0x1687c0:31-49] — a surviving guard
+            // staggers (0x54) before resuming.
+            | SEARCH_AREA | HEARD_NOISE_AWARE | HEARD_NOISE_SUSPECT | HEARD_NOISE_ALERT | GO_TO_GOAL | state::STAND_FIDDLE
+            // AmbushWait's group arm is (0x56, 1) [M 0x161560:50-55].
+            | AMBUSH_WAIT
             // escort-lead-substates (835): the ally family's group arm (resume, 1).
             | ALLY_LEAD_INIT | ALLY_LEAD | PLAYER_IN_WAY | LEAD_HIDE | ALLY_LEAD_WAIT | LEAD_MISSION_WAIT | LEAD_BOND_COMBAT
             | ALLY_LEAD_DONE | FOLLOW_INIT | FOLLOW | FOLLOW_WAIT | FOLLOW_DONE | GO_TO_GOAL_ALLY);
@@ -4239,6 +4334,9 @@ impl Drone {
             self.set_state(match self.mode { 0x1b | 0x1c => ABSEIL_DEATH, 0x0d => DEATH_ANIM, 0x1d => ASTRONAUT_DEATH, _ => DEATH_BY_EXPLOSION });
             return true;
         }
+        // The inline scream [M 0x146480:116-137]: a blast that leaves a prop-0x32 drone alive
+        // sets +0x4FC |= 2 and broadcasts msg 0x12, before the allow split (no +0xC5 gate).
+        self.hurt_scream(d);
         if !allow {
             // 0x146958-0x14697c: PainTalk, then the resume entry (SetState(0) is a no-op when the
             // resume equals the current state).
@@ -4253,7 +4351,9 @@ impl Drone {
         // mode==0x0d — the old `kind == 0x1d/0x0d` read the wrong field and dropped the +0xD8
         // arm. (The prop-0x32 arm above the gates plays anim 0x47 with the 0xCF datum [M
         // 0x146480 @0x1467f0-0x1467f8] — behaviour_util_getProperty(0x32) with +0x4F8 bit 8
-        // clear — unported here; the old comment's "0x1E plays anim 0x47" misread that gate.)
+        // clear — unported here; the old comment's "0x1E plays anim 0x47" misread that gate.
+        // Correction: 0x1467f0 is the mode-0x1e (bot) arm's CallAnim; the prop-0x32 block at
+        // :116-137 is the scream, ported above.)
         if self.mode == 0x1d { return true; }
         if self.kind == 0x14 { return true; }
         if self.mode == 0x0d { return true; }
@@ -4300,6 +4400,11 @@ impl Drone {
             if s == SMOKED_OUT_LOOP { self.timer_c = Some(frame + 5); }
             return true;
         }
+        // The Surrender pair has no case 0x17 [M 0x1626a0 / 0x162950 switches] and DSTATE_Global
+        // drops it [M 0x15b830]: a guard with his hands up does not cough. HANDLED here — the
+        // msg-8 resume 0x44 below would otherwise stamp +0x118 = Death_Anim, and the cough's
+        // recover follow-on would kill him.
+        if matches!(s, SURRENDER_ANIM | SURRENDERED) { return true; }
         let Some((resume, _allow)) = self.impact_args_for(s) else { return false };
         let u10 = if resume != 0 { resume } else { self.state };
         if u10 != 0 && !(0x53..=0x55).contains(&u10) { self.impact_resume = u10; }
@@ -4332,21 +4437,43 @@ impl Drone {
     /// (unhandled → GLOBAL → dropped). `KnockedOut_Anim` (0x172a30 case 8/9) routes any bullet to Death_Anim — it
     /// arrives only via a scripted Message, since the bullet scan skips corpses.
     fn on_impact(&mut self, d: &Data, rng: &mut Rng, frame: u32, s: u8, punch: bool) -> bool {
+        // `NDrone2_DSTATE_SpaceDrake` 0x16dee0 case 8: `DroneFunc_HandleImpact(…, 0, 0)` only while
+        // switch_channels[10] is up; with the channel down the bullet is swallowed (return 1, no
+        // damage) [M 0x16dee0:50-56].
+        if s == state::SPACE_DRAKE && !punch {
+            if !self.ch10_on { return true; }
+            return self.on_bullet_resume(d, rng, frame, 0, false);
+        }
         // The stun families: a bullet (msg 8/9) → Death_Anim 0x44 [M 0x172bb0/0x1631c0/0x163350 case 8/9
         // → `Drone_SM_SetState(0x44)`; the taser family 0x162b98/0x162eb0/0x1630b8 case 8/9 the same;
-        // the dart family 0x163430/0x163570/0x163700 case 8/9 the same, tranq-gun]. msg 6 (punch): no
-        // case in the stun-grenade family or the TASER/Recover/dart-IMPACT/RECOVER states (dropped);
-        // DSTATE_Stunned 0x162eb0 case 6 → PainTalk + SetState(0x42 KnockedOut_Anim) and
-        // DSTATE_StunDartLoop 0x163570 case 6 → the same (tranq-gun: punching a sleeper puts him out
-        // for good).
+        // the dart family 0x163430/0x163570/0x163700 case 8/9 the same, tranq-gun]. msg 6 (punch):
+        // the DOWN states carry case 6 → PainTalk + SetState(0x42 KnockedOut_Anim) with no damage —
+        // DSTATE_Stunned 0x162eb0, DSTATE_StunGrenadeLoop 0x1631c0 and DSTATE_StunDartLoop 0x163570
+        // [M each case 6]; the Surrender pair 0x1626a0 / 0x162950 the same [M case 6]. The falls and
+        // get-ups (Taser 0x4a, Stunned_Recover 0x4c, StunGrenadeImpact 0x4d / Recover 0x4f,
+        // StunDartImpact 0x50 / Recover 0x52) have no case 6, and the unhandled punch reaches
+        // DSTATE_Global 0x15b830, which handles only 0/1/10/0x1d — dropped [M]. (The old arm
+        // returned false here, so the port's GLOBAL punch arm damaged the downed guard instead.)
         if matches!(s, state::STUN_GRENADE_IMPACT | state::STUN_GRENADE_LOOP | state::STUN_GRENADE_RECOVER
                 | state::TASER | state::STUNNED | state::STUNNED_RECOVER
                 | state::STUN_DART_IMPACT | state::STUN_DART_LOOP | state::STUN_DART_RECOVER) {
             if punch {
-                if s == state::STUNNED || s == state::STUN_DART_LOOP { self.pain_talk(d, rng, frame); self.set_state(state::KNOCKED_OUT_ANIM); }
-                return false;
+                if matches!(s, state::STUNNED | state::STUN_GRENADE_LOOP | state::STUN_DART_LOOP) {
+                    self.pain_talk(d, rng, frame);
+                    self.set_state(state::KNOCKED_OUT_ANIM);
+                }
+                return true;
             }
             self.set_state(state::DEATH_ANIM);
+            return true;
+        }
+        if punch && matches!(s, state::SURRENDER_ANIM | state::SURRENDERED) {
+            // `NDrone2_DSTATE_Surrender_Anim` 0x1626a0 / `Surrendered` 0x162950 case 6: PainTalk,
+            // then SetState(0x42) — a punched surrendering guard is knocked out, no PunchImpact
+            // damage, no Death_Anim [M both case 6]. (The old route took the msg-8 resume 0x44 and
+            // played the death fall with the death line.)
+            self.pain_talk(d, rng, frame);
+            self.set_state(state::KNOCKED_OUT_ANIM);
             return true;
         }
         if s == state::KNOCKED_OUT_ANIM || s == state::KNOCKED_OUT {
@@ -4481,6 +4608,14 @@ impl Drone {
     /// deviation kept for the party-guest reactions (WORKLOG fix-guest-reactions); the cel word
     /// obj+0x20 has no port model.
     fn send_hurt_scream(&mut self, d: &Data) {
+        // The third gate: the mode byte +0xC5 (the port's `mode`) is not 2 [M 0x145e28:11-12].
+        if self.mode != 2 { self.hurt_scream(d); }
+    }
+
+    /// The scream arm shared by `DroneFunc_SendHurtMessage` 0x145e28 and `NDrone2_ExplosiveImpact`
+    /// 0x146480's inline copy [M :116-137]: prop 0x32 and the once-per-life `+0x4F8 & 8` clear →
+    /// `+0x4FC |= 2`, the msg-0x12 broadcast, `+0x4F8 |= 8`. The inline copy has no mode gate.
+    fn hurt_scream(&mut self, d: &Data) {
         if self.prop(d, 0x32) && !self.screamed {
             self.screamed = true;
             // The bit observers take the alarm from [M 0x145e28:14]: PCSX2 07000007, a punched guest's
@@ -4559,6 +4694,9 @@ impl Drone {
         let u8_ = if p3 != 0 { p3 } else { self.state };
         let p3 = if p3 == self.state { 0 } else { p3 };
         self.do_hit_effects(d, rng, frame);
+        // `DroneFunc_SendHurtMessage` [M 0x1461c8:30], after DoHitEffects and BEFORE the death
+        // test: a shot civilian screams (+0x4FC |= 2) whether the bullet kills or not.
+        self.send_hurt_scream(d);
         if self.health <= 0.0 {
             // The death selector by the mode byte +0xc5 [M NDrone2_BulletImpact 0x1461c8:40-52]:
             // 0x1e → BotDeathAnim 0xf2 (not ported — no Bot row in the port's roster), 0x1b/0x1c →
@@ -4638,7 +4776,21 @@ impl Drone {
     fn voice_busy(&mut self) -> bool {
         if self.voice.is_some() && !self.voice_finished { return true; }
         if self.voice_finished { self.voice = None; }
-        false
+        // A line requested earlier in this update that the speech pass will play: the game's
+        // `+0x4D0` already holds its handle [M 0x141b00 DIRECT: `d+0x4d0 = h` inline].
+        self.pending_line().is_some()
+    }
+
+    /// The last request of this update that will play (see `line_open`): it is the line the game's
+    /// `+0x4D0` holds by now.
+    fn pending_line(&self) -> Option<usize> {
+        self.talks.iter().rev().map(|&(i, _)| i).find(|&i| self.line_open.get(i).copied().unwrap_or(false))
+    }
+
+    /// The line playing (`+0x4D0`'s node id), for "skip if the same id is the current line" — a
+    /// line started earlier in this update counts (its sfx is the handle's id).
+    fn current_line_in(&self, d: &Data) -> Option<u32> {
+        match self.pending_line() { Some(i) => Some(Self::line_sfx(d, i)), None => self.current_line() }
     }
 
     /// The line playing (`+0x4D0`'s node id), for "skip if the same id is the current line".
@@ -4656,7 +4808,7 @@ impl Drone {
                 0x16
             }
             _ => if self.female { 0x17 } else { 0xf } };
-        if self.current_line() != Some(Self::line_sfx(d, idx)) { self.talks.push((idx, true)); }
+        if self.current_line_in(d) != Some(Self::line_sfx(d, idx)) { self.talks.push((idx, true)); }
     }
 
     /// `NDrone2_HitTalkExtra` (0x13ed38) — PainTalk's type-0x10 extra set. SP body (the game gates
@@ -4681,10 +4833,19 @@ impl Drone {
     }
 
     /// `NDrone2_DeathTalk` (0x13eff8): forced; the second call of a death sees the first's line and is skipped.
-    fn death_talk(&mut self, d: &Data) {
-        let idx = match self.voice_type { 1 => 4, 2 => 5, 3 => 3, 8 | 10 => 10, 0xc => 0xd, 0x10 => 8, 0x12 | 0x13 => 0xe, 0x14 => 2, 5 | 6 => 1,
+    /// Voice 5/6 on the powerhouse pair {0x0700000c, 0x0700000d} (`+ 0xf8fffff4 < 2` unsigned) has its
+    /// own pair [M 0x13eff8:33-52]: silent while the current line is entry 0xCD's or 0xD2's sfx (no
+    /// draw), else `Rand(2)` — non-zero → 0xCD, zero → 0xD2. Voice 5/6 elsewhere keeps line 1.
+    fn death_talk(&mut self, d: &Data, rng: &mut Rng) {
+        let idx = match self.voice_type { 1 => 4, 2 => 5, 3 => 3, 8 | 10 => 10, 0xc => 0xd, 0x10 => 8, 0x12 | 0x13 => 0xe, 0x14 => 2,
+            5 | 6 if matches!(d.level, 0x0700_000c | 0x0700_000d) => {
+                let cur = self.current_line_in(d);
+                if cur == Some(Self::line_sfx(d, 0xcd)) || cur == Some(Self::line_sfx(d, 0xd2)) { return; }
+                if rng.rand(2) != 0 { 0xcd } else { 0xd2 }
+            }
+            5 | 6 => 1,
             _ => if self.female { 9 } else { 1 } };
-        if self.current_line() != Some(Self::line_sfx(d, idx)) { self.talks.push((idx, true)); }
+        if self.current_line_in(d) != Some(Self::line_sfx(d, idx)) { self.talks.push((idx, true)); }
     }
 
     /// `+0x108 & 1`: the state-machine id's parity picks the second voice of the 14-16 sets
@@ -5297,9 +5458,11 @@ impl Drone {
             return;
         }
         self.silent_kill = false;
-        self.death_talk(d);
+        // The variant draw comes BEFORE DeathTalk [M 0x13c780:36-40]: DeathTalk's own Rand(2) (the
+        // powerhouse pair) follows it in the stream.
         let info = d.tables.info.get(self.anim.danim as usize).copied().unwrap_or([0; 24]);
         let v = if info[0x10] != 0 { rng.rand(4) as u16 } else { 0 };
+        self.death_talk(d, rng);
         self.call_anim_variant(d, anim_state::DEATH, v, next, 0);
     }
 
@@ -5369,7 +5532,7 @@ impl Drone {
                 // (bullets [M 0x13a9f8:23], blasts [M 0x13aab8:20]), so a guard killed by crossfire
                 // or a scripted blast logs neither stat.
                 if self.team == 1 && !self.knocked_out && self.hit_by_player { self.dispatched_logged = true; }
-                if !self.silent_kill { self.death_talk(d); }
+                if !self.silent_kill { self.death_talk(d, rng); }
                 self.drop_grenades(d);
                 self.death_channel_timer(d, frame);
                 self.location_death_anim(d, rng, DEAD);
@@ -5693,7 +5856,7 @@ impl Drone {
                 // player and the KO flag clear; a guard killed by a CROSSFIRE or scripted blast
                 // (any hitter stamps +0x2B4 [M 0x13a9f8:23, 0x13aab8:20]) logs neither stat.
                 if self.team == 1 && !self.knocked_out && self.hit_by_player { self.dispatched_logged = true; }
-                if !self.silent_kill { self.death_talk(d); }
+                if !self.silent_kill { self.death_talk(d, rng); }
                 self.drop_grenades(d);
                 self.death_channel_timer(d, frame);
                 let v = self.blast_variant();
@@ -6349,6 +6512,9 @@ impl Drone {
         self.explosive_pos = pos;
         self.explosive_run_dist = run_dist;
         self.flee_return = if ret != 0 { ret } else { resume }; // +0x354 == 0 → the caller state [M 0x1431c0:191-193]
+        // `+0x118 = resume` [M 0x1431c0:184-189], copied to +0x5A0 by the RunAway ENTER's FindSafety
+        // [M 0x152250:174] — the port folds the two writes into the snapshot here.
+        self.scare_resume = resume;
         self.flee_deadline = Some(deadline); // +0x324
         self.scared = true; // +0x2B [M 0x1431c0:194]
         self.set_state(state::RUN_AWAY_FROM_OBJECT);
@@ -6412,7 +6578,7 @@ impl Drone {
             // pool; audit-voice-triggers).
             (RUN_AWAY_FROM_OBJECT, msg::ENTER) => {
                 self.vision_on = true;
-                self.death_talk(d); // [M 0x168aa8:21]
+                self.death_talk(d, _rng); // [M 0x168aa8:21]
                 if !self.find_safety_from_scary_object(d) { self.set_state(RECOVER_FROM_SCARY_OBJECT); }
                 true
             }
@@ -6421,11 +6587,19 @@ impl Drone {
             // [M 0x168aa8:53-67], arrived → the return state +0x5A2 [M 0x168aa8:48-52].
             (RUN_AWAY_FROM_OBJECT, msg::UPDATE) => {
                 if self.flee_deadline.is_some_and(|t| frame > t) { self.set_state(RECOVER_FROM_SCARY_OBJECT); return Some(true); }
+                // The result switch [M 0x168aa8 case 3]: 0/1/2 run (0x1E); 9/0xC the crouch chain
+                // 0x11 → 0x19 → 0x21 by `CanDoAnimState`; 10 nothing; EVERY other result — the
+                // arrival 3 and the route failures 4/5/6/8 alike — clears +0x2B and enters the
+                // return state +0x5A2. (The old `_` arm ran on the spot until the deadline when
+                // no route away existed; the game hides at once.)
                 match self.move_to_goal(d) {
-                    0 => self.call_anim(d, 0x1e, 0, 0),
-                    3 => { let st = self.flee_return; self.set_state(if st == 0 { ATTACK } else { st }); }
-                    0x9 | 0xc => self.call_anim(d, 0x11, 0, 0),
-                    _ => self.call_anim(d, 0x1e, 0, 0),
+                    0..=2 => self.call_anim(d, 0x1e, 0, 0),
+                    0x9 | 0xc => {
+                        let a = if self.can_do(d, 0x11) { 0x11 } else if self.can_do(d, 0x19) { 0x19 } else { 0x21 };
+                        self.call_anim(d, a, 0, 0);
+                    }
+                    10 => {}
+                    _ => { self.scared = false; let st = self.flee_return; self.set_state(if st == 0 { ATTACK } else { st }); }
                 }
                 true
             }
@@ -6448,8 +6622,8 @@ impl Drone {
             // ENTER [M 0x173658 case 1]: the mission-lead MODE byte 0x0C re-anchors the mission route
             // (`NDrone2_ReFindMissionPath` 0x153a30) and returns to ALLY_LEAD_WAIT 0x20 — GO_TO_GOAL
             // 0x63 when the re-anchor fails; the other modes clear the scare latch (+0x2B) and resume
-            // ATTACK 0x56 (or the challenge 0x89 when the alert snapshot +0x5A0 holds it — the port has
-            // no RunToAlarm 0x89, so always Attack). No anim is played here. The old unconditional
+            // ATTACK 0x56 (or RunToAlarm 0x89 when the snapshot +0x5A0 holds it — `scare_resume`).
+            // No anim is played here. The old unconditional
             // ATTACK sent the escorted contact through the civilian scared chain into CIVILIAN_HIDING
             // — the escort_follow red (level-13-guards-7; the -6 corpse fix shifted the shared-RNG
             // stream so the guard-15 fight's grenade now reaches the escort's explosive scan).
@@ -6459,7 +6633,10 @@ impl Drone {
                     self.set_state(if re { ALLY_LEAD_WAIT } else { GO_TO_GOAL });
                 } else {
                     self.scared = false;
-                    self.set_state(ATTACK);
+                    // `+0x5A0 != 0x89 → Attack, else RunToAlarm 0x89` [M 0x173658:31-38]: the flee
+                    // opened by CivilianChallenge's 0x21 arm (ConsiderExplosive(…, 0x89) [M
+                    // 0x162558:54]) ends in the alarm run, not the fight.
+                    self.set_state(if self.scare_resume == crate::kiko::RUN_TO_ALARM { crate::kiko::RUN_TO_ALARM } else { ATTACK });
                 }
                 true
             }
@@ -6610,8 +6787,8 @@ impl Drone {
         // The return is the old alt state — 0xb4 (DeleteMe) → 0x56, the sniper arm 0x56
         // [M :128-131]. FirstAttack's own pass only (re-entries return 0 at
         // `+0x4F8 & 0x2000000` [M :17-19]), and only after a zero FirstSightState pick —
-        // a non-zero one returns from FirstAttack before the tail [M :41-45]. Unarmed
-        // guards take `AttackNoWeapon` instead (the weapon-≤1 arm above); `+0x135` is
+        // a non-zero one returns from FirstAttack before the tail [M :41-45]. Without an
+        // alt state the game's tail is `AttackNoWeapon` (the caller's weapon-≤1 arm); `+0x135` is
         // provably clear here — the common path just cleared it and neither
         // `DroneAlertToObject` nor `AttackTalk` writes +0x135 [M the +0x135 writer
         // census: DefaultInit/PreDroneControl/FirstAttack/SetAsAttacking only].
@@ -6806,7 +6983,7 @@ impl Drone {
             let nodes = path.map(|p| d.nav.target_nodes_in(d.world, p, goal, 0.0, goal_cel)).unwrap_or_default();
             let used: &[u16] = path.and_then(|p| self.links_used.get(p)).map_or(&[], |v| v.as_slice());
             let locked = |p: usize, n: u16| self.locked_door_nodes.contains(&(p, n));
-            match crate::nav::Route::to_position(d.nav, d.world, path, feet, goal, &nodes, used, &locked) {
+            match crate::nav::Route::to_position_cel(d.nav, d.world, path, feet, self.obj_cel, goal, &nodes, used, &locked) {
                 Ok((_, mut r)) => { r.stamp = u32::MAX; r.radius = radius; self.croute = Some(r) }
                 Err(code) => { self.croute = None; return code }
             }
@@ -7716,7 +7893,7 @@ impl Drone {
                 // 0x162d0c-0x162d40] — prop 0x32 set (`behaviour_util_getProperty(0x32, +0x4d8)`), the
                 // once-per-life bit CLEAR (+0x4F8 & 8 — the same bit the hurt scream sets,
                 // DroneFunc_SendHurtMessage 0x145e28:11-13/32, the port's `screamed`), and the active
-                // type id not 2 (`lbu 197($a0)` = +0xC5, the port's `dtype`); then +0x4FC |= 2 and the
+                // type id not 2 (`lbu 197($a0)` = +0xC5, the port's `mode`); then +0x4FC |= 2 and the
                 // msg-0x12 broadcast `NDrone2_DroneAlertToPosition(0,0,0,obj,0x12,obj+0x30,obj+0x20)`
                 // from the victim's position — the same SCREAM queue `send_hurt_scream` uses. The
                 // game's delivery: `DroneAlertToPosition` fills the alert record (source obj +4,
@@ -7731,10 +7908,9 @@ impl Drone {
                 // (MP bots) [M 0x16e060:547-563, 0x1437a0:219-231]. The port's drain (same tick,
                 // flat 20 u, guards → `enemy_alerts`, civilians → CivilianScared) is the documented
                 // deviation; obj+0x20 has no port model.
-                if self.prop(d, 0x32) && !self.screamed && self.dtype != 2 {
-                    self.screamed = true;
-                    self.pending_shout = Some((msg::SCREAM, self.pos));
-                }
+                // +0xC5 is the mode byte (`mode`; `dtype` is +0xC7), and the arm sets the scream
+                // bit +0x4FC |= 2 before the broadcast [M 0x162b98:65-66].
+                if self.mode != 2 { self.hurt_scream(d); }
                 true
             }
             (TASER, msg::TASE) => {
@@ -8586,6 +8762,9 @@ impl Drone {
                 }
             }
             (PLAY_SCRIPT, msg::ALARM) => {
+                // Not reached by the alarm broadcast: `Drone_SM_RouteMsg` 0x172128's receiver-0
+                // walk skips state 3 [M :107-142, `Drones::broadcast_reaches`]; the arm is the
+                // game's case for a directly addressed 0x1e.
                 // 0x15ba68 case 0x1e → `DroneVision_EnemyAlerts` 0x177c18 case 0x1e: the
                 // friendly/civilian modes 9 and 0x12 return 0 [M 0x177c18:113-117] — the scripted
                 // escort (dtype 10/0xb/0xd/0xe below full alertness remaps to 9, or 0x12 for the
@@ -8640,10 +8819,11 @@ impl Drone {
                 true
             }
             (SPACE_DRAKE, msg::UPDATE) => {
-                // [M 0x16dee0 case 3]: switch_channels[10] set → SetState(0xb4). Drake's wait
-                // channel IS 10 [D placement #186 p3 = 10], so the per-tick cached
-                // wait_channel_on (Drones::tick) is that channel's live value.
-                if self.wait_channel_on { self.set_state(crate::kiko::DELETE_ME); }
+                // [M 0x16dee0 case 3]: switch_channels[10] set → SetState(0xb4). The game reads the
+                // fixed channel 10 (the fight gate), not the drone's wait channel: #140 carries none,
+                // so the old `wait_channel_on` read never fired and the hub Drake stayed through
+                // the fight.
+                if self.ch10_on { self.set_state(crate::kiko::DELETE_ME); }
                 else { self.set_stand_idle(d, rng, frame, false); } // channel off → SetStandIdleAnim(1) [M 0x16dee0:28-33, :47-48]
                 true
             }
@@ -8662,11 +8842,8 @@ impl Drone {
                 self.set_stand_idle(d, rng, frame, true);
                 true
             }
-            (SPACE_DRAKE, msg::BULLET) => {
-                // [M 0x16dee0 case 8]: DroneFunc_HandleImpact only while switch_channels[10] is on.
-                if self.wait_channel_on { self.on_bullet(d, rng, frame, s); }
-                true
-            }
+            // Case 8 (bullets) is `on_impact`'s SPACE_DRAKE arm: `handle` routes msg 8 there ahead
+            // of this match.
             // `NDrone2_DSTATE_ReturnToPatrolPath` 0x172810 (state 0x15; the tranq Tower band's
             // sighted wake target — reached from the stun recovery via the +0x118 resume slot
             // [M 0x1469b8:355, 0x163700]). Case 1 [M :12-14]: `ReFindMissionPath` 0x153a30 (the
@@ -8687,6 +8864,13 @@ impl Drone {
             (INIT_PATROL, msg::ENTER) => {
                 let patrols = (self.prop(d, 0x24) || self.prop(d, 0x25)) && self.assign_path(d, 4);
                 self.set_state(if patrols { PATROL } else { IDLE });
+                true
+            }
+            // Idle ENTER's first arm [M 0x15bf18:18-24]: on 0700001b a voice-set 0x14 drone (+0xD8 —
+            // placement #140, the station's Drake [D]) goes straight to SpaceDrake 0xc2, ahead of
+            // the vision bits and the mission-path check.
+            (IDLE, msg::ENTER) if d.level == 0x0700_001b && self.voice_type == 0x14 => {
+                self.set_state(SPACE_DRAKE);
                 true
             }
             (IDLE | ALERT | PATROL, msg::ENTER) => {
@@ -8816,7 +9000,7 @@ impl Drone {
                 true
             }
             (SNIPER_AIM, msg::UPDATE) => { self.desired_yaw = self.yaw_to_opp; if self.seen { self.set_state(SNIPER_FIRE) } true }
-            // SniperFire: aim and fire (`DroneWeap_Fire`; the first shot after a 60-tick timer); empty clip → reload;
+            // SniperFire: aim and fire (`DroneWeap_Fire` from the first seen UPDATE, timer C 60 ticks); empty clip → reload;
             // out of sight 16 ticks → SniperAim; an opponent within 1.5 → AltAttack (`CanAltAttack`).
             (SNIPER_FIRE, msg::ENTER) => {
                 self.stationary = true;
@@ -8827,7 +9011,8 @@ impl Drone {
                 self.timer_c = Some(frame + 60);
                 true
             }
-            (SNIPER_FIRE, msg::TIMER_C) => { self.firing = true; true }
+            // Timer C (case 0xC) is `DroneWeap_Fire(1)` [M 0x15fd88 case 0xc → 0x15ff1c].
+            (SNIPER_FIRE, msg::TIMER_C) => { self.fire(d, rng, frame, true); true }
             (SNIPER_FIRE, msg::UPDATE) => {
                 self.attack_talk(d.level, rng);
                 self.desired_yaw = self.yaw_to_opp;
@@ -8836,6 +9021,12 @@ impl Drone {
                 if self.can_alt_attack(d, 0) { self.set_state(ALT_ATTACK); return true; }
                 if self.clip < 1 { self.set_state(SNIPER_RELOAD); }
                 else if self.unseen_ticks >= 0x10 { self.set_state(SNIPER_AIM); }
+                // Seen: a burst in flight (`+0x3C` clear with `+0x3B` set) plays on
+                // (`PlayFiringAnim`); otherwise — the request off, or the burst done —
+                // `DroneWeap_Fire(1)` [M-dis 0x15fed0-0x15ff20: `+0x3C != 0 || +0x3B == 0` →
+                // 0x15ff1c]. The ENTER clears `+0x3B`, so the first UPDATE after the entry
+                // already starts the shot schedule; the 1 s timer C is not the first shot's gate.
+                else if self.burst_done || !self.firing { self.fire(d, rng, frame, true); }
                 true
             }
             (SNIPER_FIRE, msg::EXIT) => { self.firing = false; true }
@@ -9026,9 +9217,7 @@ impl Drone {
             // consult draws nothing and consumes nothing: a later consult is neutralised by the
             // receiver's own +0x4FC markers (EndInterogateAssist's 0x10 among them) — the game's
             // own mechanism. *Ordering*: the game consults this before the FirstSightState / tail
-            // branches; the port's unarmed guard arm (weapon ≤ 1 → DrawWeapon) sits below, so an
-            // unarmed forced-attack recipient would draw his weapon first — no 07000005 guard is
-            // unarmed ([L] weapon 10 for every guard), and the armed path is exact.
+            // branches, as here (the unarmed DrawWeapon pick runs after FirstAttack in the arm below).
             (ATTACK, msg::ENTER) if !self.first_attack_done && !self.own_sight
                 && self.alert_pending != 0 && Self::first_alert_state(self.alert_bits, d.level) != 0 => {
                 self.set_state(state::INTEROGATE_ASSIST);
@@ -9090,16 +9279,6 @@ impl Drone {
                 self.set_state(SURRENDER_ANIM);
                 true
             }
-            // Attack without a gun (weapon byte ≤ 1, after a surrender): `DroneFunc_AttackNoWeapon`
-            // (0x14af80) RETURNS the next state — CivilianScared (0x12) unless the placement gave a
-            // drawable swap id (`+0x45` > 1 → DrawWeapon 0x66; [L] 10 for every 07000005 guard; the
-            // 02 bathhouse girls carry 1 [D census #464-466] → scared, never armed).
-            (ATTACK, msg::ENTER) if (self.weapon as u8) <= 1 => {
-                self.first_attack_done = true;
-                self.alert = 1.0;
-                if self.weapon_swap > 1 { self.set_state(DRAW_WEAPON); } else { self.set_state(CIVILIAN_SCARED); }
-                true
-            }
             (ATTACK, msg::ENTER) => {
                 // `NDrone2_DSTATE_Attack` 0x164210 case 1: `DroneFunc_FirstAttack` 0x148010 first; a
                 // non-zero pick is the next state. FirstAttack runs its body ONCE per drone —
@@ -9107,11 +9286,26 @@ impl Drone {
                 // so every re-entry goes straight to Attack's own fallback below.
                 let first = self.first_attack(d, rng, frame);
                 if first != 0 { self.set_state(first); return true; }
+                // Attack without a gun (weapon byte ≤ 1 — a 07 door / civilian guard turning
+                // hostile, or a guard after a surrender): `DroneFunc_AttackNoWeapon` (0x14af80)
+                // RETURNS the next state — CivilianScared (0x12) unless the placement gave a
+                // drawable swap id (`+0x45` > 1 → DrawWeapon 0x66; the 02 bathhouse girls carry 1
+                // [D census #464-466] → scared, never armed). It runs AFTER FirstAttack's body —
+                // FirstAttack's own tail [M 0x148010:99-100] on the first pass, Attack's fallback
+                // [M 0x164210:27-30] on a re-entry — so the first-sight stamps, the sight widening,
+                // SeenPlayerTalk / AttackTalk, the combat-move pick and the alt-state tail (the
+                // second property block) all run for an unarmed guard too. The old arm bailed to
+                // DrawWeapon ahead of `first_attack` and skipped all of them.
+                if (self.weapon as u8) <= 1 {
+                    self.alert = 1.0;
+                    if self.weapon_swap > 1 { self.set_state(DRAW_WEAPON); } else { self.set_state(CIVILIAN_SCARED); }
+                    return true;
+                }
                 // attack-reentry-choice (913): Attack's own fallback when FirstAttack returned 0
                 // [M 0x164210:24-90] — on the first entry with no pick AND on every re-entry:
                 // `+0x50C = 1.0` (alertness) and `Drone_AlertStatusSet(1)` (the status byte +0x51C
-                // only — no port reader [M 0x13a8d8]); `DroneFunc_AttackNoWeapon` (the port's
-                // weapon-≤1 arm above takes the unarmed drone first; an armed one gets 0); a captain
+                // only — no port reader [M 0x13a8d8]); `DroneFunc_AttackNoWeapon` (the weapon-≤1 arm just
+                // above; an armed one gets 0); a captain
                 // (+0x19) holding weapon 0x19 swaps to 0x18 [M :31-52]; `+0x4F8 |= 0x400000` (the
                 // `deaf` bit — hearing off from here on). Then non-snipers (mode +0xC5 ∉ {2, 0x19}): vision on (`+0x4F8 |=
                 // 0x10000`), `NDrone2_InvalidateAttackRoute` 0x155020 (+0x854 = 0, the goal route
@@ -10423,6 +10617,13 @@ impl Drone {
             // Civilian (0x15d118) ENTER: stand idle; the scare radius `+0xCF8` = 10 on 07000007, else 20.
             // UPDATE: armed person within it → CivilianScared.
             (CIVILIAN, msg::ENTER) => {
+                // [M 0x15d118 case 1]: voice set 0xd (the party guests) → PartyGirl 0x2f, voice
+                // set 0xf → TruckDriverIdle 0x34, before any of the stand-idle setup. A 07000007
+                // mission walker (PartyGirlInit → CivilianMission, voice 0xd) reaches Civilian on
+                // arrival [M 0x15d860 case 3 → 0x11] and so goes back to PartyGirl: its scare then
+                // carries prop 0x52's mission-fail reason 0xb [M 0x160140 case 3].
+                if self.voice_type == 0xd { self.set_state(PARTY_GIRL); return true; }
+                if self.voice_type == 0xf { self.set_state(TRUCK_DRIVER_IDLE); return true; }
                 self.vision_on = true;
                 self.scared_radius = if d.level == 0x0700_0007 { 10.0 } else { 20.0 };
                 if !matches!(self.voice_type, 0xd | 0xf) {
@@ -10724,8 +10925,12 @@ impl Drone {
                 true
             }
             (ALLY_LEAD_INIT, msg::UPDATE) => {
-                // Bond within 3.0 → AllyLeadWait [M 0x15e4f0 case 3]
-                if self.dist < 3.0 { self.set_state(ALLY_LEAD_WAIT); }
+                // Bond within 3.0 (`Vec_Dist2D` drone ↔ player) → AllyLeadWait, but only with a
+                // mission route: `+0x9F2 == 0` returns and the escort stays in the init state for
+                // good [M 0x15e4f0 case 3]. The route-less type-0x0c actors (07000002 #463,
+                // 07000016 #287 [D placement census]) stand idle there; the old ungated arm walked
+                // them into Wait → Lead (anim 0x1e) and they ran off their spot when Bond came near.
+                if self.route.is_some() && crate::nav::dist2d(self.pos, self.player_pos) < 3.0 { self.set_state(ALLY_LEAD_WAIT); }
                 true
             }
             (ALLY_LEAD, msg::ENTER) => { self.vision_on = true; self.call_anim(d, anim_state::RUN, 0, 0); true } // [M 0x15e698 case 1: 0x1e; the bit 0x15e698:21]
@@ -11627,7 +11832,9 @@ impl Drone {
                 self.vision_on = true; // `+0x4F8 |= 0x10000` [M 0x169940:18]
                 self.call_anim(d, 2, 0, 0);
                 self.air = true;
-                self.hang_rand = 0;
+                // `(int)Rand_FRand(1.0)` [M 0x169940:22-23]: a shared-stream draw whose value
+                // truncates to 0 (FRand(1.0) < 1.0), drawn after the CallAnim, before the Fire.
+                self.hang_rand = rng.frand(1.0) as i32;
                 self.descend_speed = 0.0;
                 self.fire(d, rng, frame, true);
                 true
@@ -12303,7 +12510,8 @@ impl Drone {
 
     /// `NDrone2_MoveToObject(radius, opponent, follow)` (0x151618): verify / compute the combat route to the player's
     /// feet, then 3 when the route is shorter than 2.0, else follow it (move target, desired yaw). Results as the game:
-    /// 0 moving, 2 direct, 3 there, 4/5/6/8 failures, 0xC blocked. The radius (target node search) is fixed at 6 in
+    /// 0 moving, 2 direct, 3 there, 4/5/6/8 failures; a blocked follow (9, `follow::BLOCKED`) maps to 0 as the game's
+    /// `uVar8 > 3 && uVar8 != 0xc → 0` [M 0x151618 tail], so the chaser keeps moving. The radius (target node search) is fixed at 6 in
     /// `Drones::tick`.
     fn move_to_object(&mut self, d: &Data, _radius: f32, follow: bool) -> u8 {
         let feet = self.feet();
@@ -12313,7 +12521,7 @@ impl Drone {
             let goal = path.and_then(|p| self.target.nodes.get(p).copied()).unwrap_or_default();
             let used: &[u16] = path.and_then(|p| self.links_used.get(p)).map_or(&[], |v| v.as_slice());
             let locked = |p: usize, n: u16| self.locked_door_nodes.contains(&(p, n));
-            match crate::nav::Route::to_position(d.nav, d.world, path, feet, self.target.pos, &goal, used, &locked) {
+            match crate::nav::Route::to_position_cel(d.nav, d.world, path, feet, self.obj_cel, self.target.pos, &goal, used, &locked) {
                 Ok((_, mut r)) => { r.stamp = self.target.stamp; self.croute = Some(r) }
                 Err(code) => { self.croute = None; return code }
             }
@@ -12372,6 +12580,9 @@ impl Drone {
         // 0x13cfb0:35-39, FIRST: a drone directly ahead (`DroneMove_NoBunching`'s +0x31C bit 2)
         // parks the mover in `DSTATE_CombatDroneAhead` (0x5E) instead of a move anim.
         if self.no_bunching & 2 != 0 { self.set_state(state::COMBAT_WAIT); return; }
+        // 0x13cfb0:46-56: a drone `NDrone2_DoAnimation` refuses (not drawn) gets the plain run and
+        // nothing else: no strafe, no back-off, no aimed run, and the fire request is not touched.
+        if !self.animates(d) { self.call_anim(d, RUN, 0, 0); return; }
         let Some(route) = self.croute.as_ref() else { self.call_anim(d, RUN, 0, 0); return };
         let t = route.target;
         let next = route.next_node_turn(d.nav, self.feet());
@@ -12976,6 +13187,41 @@ impl Drone {
     /// standing case; the +0.2 and the no-head arms land with the class table].
     pub fn head(&self) -> V3 { [self.pos[0], self.pos[1] + 0.6, self.pos[2]] }
 
+    /// `NDrone2_GetHeadPosOld` 0x141150: the head bone's world translation when the level is not
+    /// 0x0700001B and the animated object is live [M :37-49; the `+0x4f8 & 0x100000` drone flag
+    /// read set on the 0700000d rifle guards, L PCSX2 2026-12-01: head − obj = +0.52 up and 0.21
+    /// forward in the standing fire anim 50, +0.44 and 0.35 in the low fire anim 15]; else the
+    /// move-state fold `head()` keeps.
+    pub fn head_bone(&self, d: &Data) -> V3 {
+        // The bone arm needs `+0x4f8 & 0x100000`: `Drone_Control` 0x139268 sets it on a tick the
+        // drone animated and clears it on a tick `NDrone2_DoAnimation` refused [M :70-94].
+        if d.level != 0x0700_001b && self.animates(d) {
+            if let Some(m) = self.palette(d).and_then(|p| p.get(5).copied()) { return [m[3][0], m[3][1], m[3][2]]; }
+        }
+        // The move-state arm [M 0x141150:57-86]: the object's position plus 0.2 for the anim
+        // classes 3 and 5, nothing for 4 and 0x1a (the function returns before the add), else
+        // 0.6. The game's object rides the hip (`Drone+0xA0`, the port's `draw_y`).
+        let info = d.tables.info.get(self.anim.danim as usize).copied().unwrap_or([0; 24]);
+        let up = match info[0x10] { 3 | 5 => 0.2, 4 | 0x1a => 0.0, _ => 0.6 };
+        match self.object_pose(d) {
+            Some((_, hip)) => [self.pos[0], self.draw_y(hip) + up, self.pos[2]],
+            None => self.head(),
+        }
+    }
+
+    /// `NDrone2_DoAnimation` 0x149f88 as `update_anim` reads it: false for a drone that was not
+    /// drawn, playing a danim with info flag 4 and no blend running. Such a drone slides instead
+    /// of animating [M Drone_Control 0x139268:70-89].
+    pub fn animates(&self, d: &Data) -> bool {
+        let info = d.tables.info.get(self.anim.danim as usize).copied().unwrap_or([0; 24]);
+        !(!self.drawn && info[0] & 4 != 0 && self.anim.blend_wait == 0)
+    }
+
+    /// The sight ray's eye: `NDrone2_GetHeadPos` 0x149aa8:16-25 returns the stored `+0x390`
+    /// point for a drone; `NDrone2_CanSeeObject` 0x1785e0:36-40 clamps it into the drone's own
+    /// 0.4 cylinder (`DroneFunc_ClampPosToCollisionCylinder`, single player).
+    pub fn sight_eye(&self) -> V3 { clamp_to_cylinder(self.pos, self.eye.unwrap_or_else(|| self.head())) }
+
     /// `DroneVision_SeekOpponentLOS` 0x175cb8's ray for a drone the round robin reached with
     /// visibility ≥ 0.7 — which of Bond's seven `Drone_View_Bones` it tests this tick [M]:
     /// - `+0x228` bit 2 (the last call's result, the port's `los`) moves to bit 0x40 and clears
@@ -13043,7 +13289,7 @@ impl Drone {
     /// `DAT_00299092` bump [M 0x176f18:65-72]. A player snapshot without `obj_cel` (no body model:
     /// the harness players) keeps the ray alone [S].
     pub fn sight_probe(&self, d: &Data, player: &Player, bones: Option<&[V3; 7]>, body: &dyn Fn(V3, V3) -> bool, i: usize) -> (bool, bool) {
-        let eye = self.head();
+        let eye = self.sight_eye();
         let from = match bones { Some(b) => clamp_to_cylinder(player.pos, b[i]), None => player.target };
         let cels_ok = match (player.obj_cel, self.obj_cel) {
             (None, _) => true,
@@ -14511,6 +14757,9 @@ pub struct Drones {
     pub mp_pro_spawn: Option<u16>,
     /// The grapple points (placement 0x3A, `Grapple_Create` 0x198298; fix-gadgets).
     pub grapple_points: Vec<crate::gadget::GrapplePoint>,
+    /// qclaw-bolt: the claw bolt's stop on a hook this tick (`bullet+0xC0` — what `Bullet_Delete`
+    /// 0x12e660:55 hands `Player_SetGrapplePoint`), taken by the Sim's latch.
+    pub claw_latch: Option<V3>,
     /// The animated SimpleScripts (`SS_Create` 0x1a9c58 / `SS_Update` 0x1a9948; map-tower2): the
     /// 07000012 lift screens, shutters and lift doors swap on their switch channels.
     pub sss: crate::ss::SsList,
@@ -15056,6 +15305,13 @@ fn comms_scan(drones: impl Iterator<Item = CommsDrone>) -> (bool, bool) {
 }
 
 impl Drones {
+    /// `Drone_SM_RouteMsg` 0x172128's broadcast walk (a message with receiver 0): every drone of
+    /// the list EXCEPT those whose state is WaitSwitch 1, PlayScript 3, HostageDead 0xf, Dead
+    /// 0x47 or Fade 0x48 [M 0x172128:107-142; the MP-slot arm :178-199 also skips 0x49].
+    pub fn broadcast_reaches(state: u8) -> bool {
+        !matches!(state, state::WAIT_SWITCH | state::PLAY_SCRIPT | state::HOSTAGE_DEAD | state::DEAD | state::FADE)
+    }
+
     pub fn new(mut list: Vec<Drone>, rng: Rng) -> Drones {
         // (`Drone_LevelReset` 0x13a5a8 — from `ResetMap_GameInit` 0x1d5080 [M caller grep] —
         // zeroes NPCGlobals (0x1D10 bytes incl. the target registry), sets `NPCGlobals = 1`, the
@@ -15080,7 +15336,7 @@ impl Drones {
             pickups: Vec::new(), inventory: crate::pickup::Inventory::level_start(0x73, 34), taken: Vec::new(), scripts: Default::default(), player_events: Vec::new(), npc_enabled: true, hold_npcs: false, hold_active: false,
             npc_system_disabled: false,
             bond_door_skip: false, // the boot value latches at the Mission_Init site (Player_Init 0x1910f8's write)
-            spawn_counter: 0, audio: Default::default(), script_sounds: Vec::new(), map_sounds: Default::default(), music: Default::default(), attack_gate: Default::default(), alarm_music: [0; 3], voice_last: Vec::new(), patrol_cooldown: 0, saw_opp_this_frame: false, saw_opp_last_frame: false, searchlights: Default::default(), doors: Default::default(), fuseboxes: Vec::new(), wire_geo: Default::default(), wire_lod: Default::default(), sss: Default::default(), trigger_walls: Vec::new(), bullet_paths: Vec::new(), script_round_damage: Vec::new(), script_round_hits: Vec::new(), sl_shots: Vec::new(), sl_round_shots: Vec::new(), props: Default::default(), break_kills: Vec::new(), guard_break_kills: Vec::new(), breaks: Default::default(), monitors: Default::default(), mission: crate::mission::Mission::new(), mission_carry: None, mission_inited: false, mission_events: Vec::new(), useobjs: Default::default(), use_picks: Default::default(), ai_points: Vec::new(), bullet_path_weapons: Vec::new(), copters: Vec::new(), copter_paths: Vec::new(), locks: Vec::new(), grapple_points: Vec::new(), prev_event2: 0,
+            spawn_counter: 0, audio: Default::default(), script_sounds: Vec::new(), map_sounds: Default::default(), music: Default::default(), attack_gate: Default::default(), alarm_music: [0; 3], voice_last: Vec::new(), patrol_cooldown: 0, saw_opp_this_frame: false, saw_opp_last_frame: false, searchlights: Default::default(), doors: Default::default(), fuseboxes: Vec::new(), wire_geo: Default::default(), wire_lod: Default::default(), sss: Default::default(), trigger_walls: Vec::new(), bullet_paths: Vec::new(), script_round_damage: Vec::new(), script_round_hits: Vec::new(), sl_shots: Vec::new(), sl_round_shots: Vec::new(), props: Default::default(), break_kills: Vec::new(), guard_break_kills: Vec::new(), breaks: Default::default(), monitors: Default::default(), mission: crate::mission::Mission::new(), mission_carry: None, mission_inited: false, mission_events: Vec::new(), useobjs: Default::default(), use_picks: Default::default(), ai_points: Vec::new(), bullet_path_weapons: Vec::new(), copters: Vec::new(), copter_paths: Vec::new(), locks: Vec::new(), grapple_points: Vec::new(), claw_latch: None, prev_event2: 0,
             bullet_contacts_now: Vec::new(),
             bullet_contacts_prev: Vec::new(),
             prev_player_touchers: None,
@@ -17462,6 +17718,43 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                     if best.is_none_or(|(_, _, bt)| t < bt) { best = Some((i, part, t)); }
                 }
             }
+            // qclaw-bolt: the Q-Claw's bolt (`weapon_data+0x70 & 0x40` [L 0x50/0x51]) flies as a
+            // plain round (0.6667/1.3333 a tick, the first tick's `(Rand_FRand(0.5)+0.5)` step
+            // above [M Bullet_update 0x12e7b0:116-120]) and its pick segment meets a hook (class 'Q',
+            // `Grapple_Create` 0x198298) by the hook's own sphere [M Collide_PickObj 0x1eae80:91-107
+            // — `gadget::claw_hook_contact`]. The sorted list's first solid node takes the bolt [M
+            // Collide_Update 0x1ea398:216-229]: a wall or a guard nearer than the hook means no
+            // latch. On the hook the bolt stops in state 2 [M Bullet_CollisionHandler
+            // 0x12ce80:163-179] where this tick's move left it (`obj+0x30 += dir·step` ran before the
+            // collide [M 0x12e7b0:470-475]), and `Bullet_Delete` 0x12e660:50-55 plays 0x28D there and
+            // hands that position to `Player_SetGrapplePoint` — the claw_latch the Sim applies.
+            // The bolt's world stop is the CLAW's own contact rule (`segment_claw_scoped`): the
+            // handler skips the surface-byte pass for the bases 0x50/0x51 [M 0x12ce80:145-160], so a
+            // pass-surface grating every other round flies through stops the claw. On any stop the
+            // bolt has already made this tick's move [M 0x12e7b0:470-475 before the collide]: the
+            // live 07000014 trench shot's BL+0x140 (the bolt's rope end) read 0.633, 1.009, 1.676,
+            // 2.342 and held 2.342 [L PCSX2 2026-11-29, live-1129-qclaw run.txt] — the 2.342 tick's
+            // segment [1.676, 2.676] met the grating.
+            if crate::gadget::is_claw_bolt(d.weapons, b.weapon) {
+                let claw_tw = d.world.segment_claw_scoped(d.world.find_cel(b.pos), b.pos, end, flight_glass);
+                let moved = [b.pos[0] + b.dir[0] * step, b.pos[1] + b.dir[1] * step, b.pos[2] + b.dir[2] * step];
+                if let Some((_, u)) = crate::gadget::claw_hook_contact(&self.grapple_points, b.pos, end) {
+                    let frac = u / l;
+                    if claw_tw.is_none_or(|w| frac <= w) && best.is_none_or(|(_, _, dt)| frac <= dt) {
+                        b.dead = true;
+                        b.pos = moved;
+                        self.claw_latch = Some(moved);
+                        continue;
+                    }
+                }
+                if claw_tw.is_some() {
+                    // A wall, floor, ceiling or grating first: state 2 on a non-hook contact, no
+                    // latch [M Bullet_Delete 0x12e660:42-49 — the contact's class is not 'Q'].
+                    b.dead = true;
+                    b.pos = moved;
+                    continue;
+                }
+            }
             if !net_world {
                 // The round's world stop rides the game's cel-scoped pick [M Collide_Pick 0x1eb320:125
                 // candidate nodes from Collide_StraddleCels 0x1eac98 only; Bullet_update re-feeds
@@ -17684,15 +17977,15 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             // = the damage (EXPLODEINFO+0x28; zeroed when r < 0.5), the 200s are u8 args, not damage
             // [M-dis 0x17cc1c-0x17cd60]. The damage is the game's 0.5 (Explode_Create stores its
             // third float, f14, at EXPLODEINFO+0x28 [M 0x17cbd0:79 `+0x28 = param_3`] — the same
-            // slot the mine's param 0 and the grenade's weapon_data+0x0C fill). The port used
-            // 200.0 here, 400 times the game's: a console blast took up to 80 of Bond's health on
-            // Agent. The blast sits at the destroyed monitor's own position (obj+0x80), not the
-            // first state-3 monitor in the list. The radius and scale keep the 3.0 stand-in —
-            // `Monitors` stores no per-monitor r (obj+0x8C) yet [D monitor.rs], so the exact
-            // (r, 0.5, r·6) triple still awaits the radius plumbing at creation.
+            // slot the mine's param 0 and the grenade's weapon_data+0x0C fill). The blast sits at
+            // the destroyed monitor's own world sphere centre (obj+0x80) with its own r: the
+            // consoles' glist radii are 0.25-0.58 [D every level's 0x30 placements], so most
+            // console blasts fall under Explode_Create's 0.5 gate (no damage, no shake
+            // [M 0x17cbd0:60-65]). The old 3.0 stand-in radius shook the view and hurt anyone
+            // within 3 u of a shot-out screen.
             if !net_world {
-                if let Some(p) = self.monitors.bullet_hit(b.pos, end, b.damage) {
-                    self.pending_blasts.push((p, 3.0, 0.5, usize::MAX, 0, 0x0600_0027, 3.0, 0));
+                if let Some(mb) = self.monitors.bullet_hit(b.pos, end, b.damage) {
+                    self.pending_blasts.push((mb.pos, mb.radius, mb.damage, usize::MAX, 0, crate::monitor::BLAST_SCRIPT, mb.scale, 0));
                 }
             }
             // The 0x54 camera-subject detector rides the same pass (a shot marker, not a solid
@@ -18768,13 +19061,14 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         let mut best = if qclaw { rec_f32(0x1c).unwrap_or(t.Autoaim_Range) } else { t.Autoaim_Range };
         // weapon-handling [M Player_AutoAim 0x1a7c98:63-78]: the Q-Claw scans ONLY the class-'Q' objects
         // (the grapple points, `Grapple_Create` 0x198298), never the drones; the object position
-        // (`obj+0x30` for a class other than 2/3 [M :113-120]); the port's point is the placement plus its
-        // object's sphere centre [S, the centre offset, not obj+0x30]. Grapple points carry an index past
+        // (`obj+0x30` for a class other than 2/3 [M :113-120]) — the placement translation, not the
+        // world-sphere centre (qclaw-bolt; the old [S] read the centre). Grapple points carry an index past
         // `GRAPPLE_AIM` in `aim_target`.
         const GRAPPLE_AIM: usize = 1 << 20;
         let mut cands: Vec<(usize, V3)> = Vec::new();
         if qclaw {
-            for (gi, g) in self.grapple_points.iter().enumerate() { cands.push((GRAPPLE_AIM + gi, g.pos)); }
+            // obj+0x30, the placement translation [M 0x1a7c98:113-120; L the live 14 bolt — GrapplePoint::origin].
+            for (gi, g) in self.grapple_points.iter().enumerate() { cands.push((GRAPPLE_AIM + gi, g.origin)); }
         } else {
             for (i, dr) in self.list.iter().enumerate() {
                 // `Check_AutoAim` (0x1a73f8): skip drawn==0 (`obj+0xFC`), dead (`+0xAC <= 0`), voice set 0xB
@@ -18854,6 +19148,20 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             let h = match d.sfx { Some(t) => self.play_sound_handle(pos, t.get(l.sfx)), None => self.audio.play3d(l.sfx, pos, None) };
             self.list[index].voice = (h != 0).then_some((h, l.sfx));
         }
+    }
+
+    /// `Drone::line_open` for this tick: the per-line half of `speech()`'s gates (the post-load 30
+    /// frames, the global repeat delay, sfx ≠ 0, a loaded facial script keeps the line off DIRECT) —
+    /// the same tests in the same order, read from the table as it stands at the walk head.
+    fn fill_line_open(d: &Data, voice_last: &[Option<u32>], frame: u32, out: &mut Vec<bool>) {
+        out.clear();
+        let Some(lines) = d.voices else { return };
+        out.extend(lines.iter().enumerate().map(|(i, l)| {
+            frame >= 30
+                && !voice_last.get(i).copied().flatten().is_some_and(|t| frame < t + l.repeat)
+                && l.sfx != 0
+                && !(l.facial != 0 && d.scripts.contains_key(&l.facial))
+        }));
     }
 
     /// `NDrone2_PlaySFX` (0x141848) for the foley lines (scale 1.0, delay enforced — the door line 0x27, the
@@ -20763,7 +21071,9 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             // 0x1edf50 with GT_Track's own 0x72f filter [M 0x17f9c8:258] through the static
             // world — a candidate behind geometry is not trackable.
             let mut cands: Vec<crate::gt::TrackCand> = Vec::new();
-            if self.health.health > 0.0 {
+            // `GT_Track`'s player block also needs `BL+0x94a != 0` [M 0x17f9c8:124]: a
+            // disabled player (a script holding him, the keypad page open) is no target.
+            if self.health.health > 0.0 && !player.disabled {
                 cands.push(crate::gt::TrackCand { obj: u32::MAX, pos: player.pos, copter: false, los_ok: true });
             }
             for (i, dr) in self.list.iter().enumerate() {
@@ -21425,6 +21735,21 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             // — its opponent is the drone-list walk's pick (docs/systems/ally-heard-noise.md §1).
             let (team2_picks, team2_cursors) = self.team2_opponent_picks(d);
             let view_bones = self.bond_view_bones;
+            // `+0x22C` per drone [M 0x1390c0:44-91]: the walk reads the opponent pointer `+0x170`
+            // as the PREVIOUS control pass left it (FindOpponent runs after InitComms). Bond →
+            // his factor (with the crouch ×0.75); any other opponent (a team-2 drone's guard or
+            // copter pick) → the product of the zone-0 boxes holding THAT object's obj+0x30, no
+            // crouch term (the class-2 `+0x52C` copy at :50-52 is always overwritten by the
+            // :59-82 arm); no opponent → `+0x22C` is not written (the stale value stands). The old
+            // port gave every drone Bond's factor, so an ally's view of a guard in a shadow box
+            // followed where Bond stood.
+            let opp_light: Vec<Option<f32>> = self.list.iter().map(|x| {
+                if let Some(o) = x.opp_drone {
+                    self.list.get(o).map(|t| crate::aivolume::visibility_factor(d.volumes, t.pos, false))
+                } else if let Some(k) = x.opp_copter {
+                    self.copters.iter().find(|c| c.placement == k).map(|c| crate::aivolume::visibility_factor(d.volumes, c.pos(), false))
+                } else if x.team == 2 { None } else { Some(light) }
+            }).collect();
             for (i, dr) in self.list.iter_mut().enumerate().filter(|(_, x)| x.present) {
                 // `Drone_GetOpponentInfo` 0x138f68:16-18 returns at once unless `+0x4F8 & 0x100`
                 // (the port's `enabled`; `NDrone2_Enable` 0x149dd0 clears it with the 0xffe7fe5f
@@ -21433,7 +21758,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                 // the stale distance in its engage-range pick (0x58 vs 0x67). The aim point stays
                 // live (the `opp_target` fold is SetOpponentAimPos', not this function's).
                 if dr.enabled { dr.opponent_info(player); dr.set_opponent_aim_pos(player, view_bones.as_ref()); } else { dr.opp_target = player.target; }
-                dr.light = light; dr.player_pos = player.pos; if vision_open { dr.seen = false; } dr.bond_armed = armed; dr.stat_ok = stat_ok;
+                if let Some(l) = opp_light[i] { dr.light = l; } dr.player_pos = player.pos; if vision_open { dr.seen = false; } dr.bond_armed = armed; dr.stat_ok = stat_ok;
                 // A disabled team-2 drone ran no `FindOpponent` (ControlSTANDARD 0x1490f0:140-143)
                 // and no `GetOpponentInfo` (0x138f68:16-18): pick, cursor, distance and bearing
                 // all keep their last values.
@@ -21669,6 +21994,10 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                 // 0x176a28:191-200]; the port drops its stale sight bit here (the game's bit 2 waits
                 // for the next SeekOpponentLOS) [S].
                 if !eligible(dr) { if !(dr.present && !dr.corpse && dr.vision_on) { dr.visibility = 0.0; dr.los = false; } continue; }
+                // The stored eye point: the game refreshes it for every live drone before the
+                // vision-bit test [M 0x176a28:76-97]; its only readers here are this pass's sight
+                // rays, which run for eligible drones alone, so the port poses those.
+                dr.eye = Some(dr.head_bone(d));
                 // `DroneVision_OpponentVisibility` 0x175af0:24-33: under 2 u with a sight range the
                 // head-bone probe runs first; seen = 1.0, else the range/cone formula.
                 // Team 2's opponent is its pick (`opp_drone` / `opp_copter`), never Bond: the close
@@ -22075,6 +22404,10 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                 dr.sound_share = mul(dr.loudness, 0.01);
                 dr.alert = add_noguard(dr.alert, dr.sound_share, true);
                 if let Some(snd) = loudest {
+                    // `build_FindCel(loudest+0x10, glb_world)` must place the loudest sound in a
+                    // room cel before the investigate [M 0x148a30:63-64]; the alertness share
+                    // above is kept either way [M :60-62]. The cel is stored at +0xb00 [M :72].
+                    if d.world.has_scope() && d.world.find_cel(snd.pos).is_none() { continue; }
                     if frame > dr.heard_frame + 60 || peak > dr.heard_peak {
                         dr.sound_pos = snd.pos;
                         dr.heard_frame = frame;
@@ -22088,7 +22421,14 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         if self.channels.on(0x96) && self.last_alarm.is_none_or(|t| frame > t + 30) && (d.level != 0x0700_0014 || !self.alarm_sent) {
             self.alarm_sent = true;
             self.last_alarm = Some(frame);
-            for dr in self.list.iter_mut().filter(|x| x.present && x.enabled) { dr.send(d, &mut self.rng, frame, msg::ALARM); }
+            // `Drone_Message(0, 0x1e, 0, 0)` [M 0x139520:258] → `Drone_SM_BroadcastMsg` 0x175aa8
+            // (receiver 0, no delay) → `Drone_SM_RouteMsg` 0x172128's broadcast walk, which skips
+            // every drone whose state (+0x10c) is WaitSwitch 1, PlayScript 3, HostageDead 0xf,
+            // Dead 0x47 or Fade 0x48 [M 0x172128:107-142]: a guard playing a script keeps playing
+            // it through the alarm and takes the next 30-frame rebroadcast once the script ends.
+            for dr in self.list.iter_mut().filter(|x| x.present && x.enabled && Self::broadcast_reaches(x.state)) {
+                dr.send(d, &mut self.rng, frame, msg::ALARM);
+            }
         }
         // The scream/shout broadcasts queued by the punch/scare paths this tick
         // (`Drone_SM_BroadcastMsg` 0x145e28:56 — the alert source's position rides the alert; the
@@ -22968,6 +23308,9 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         // (a spawned guard whose per-drone pass runs before its spawner's would otherwise read fresh).
         let drawn_prev: Vec<bool> = self.list.iter().map(|d| d.drawn).collect();
         // `Drone_SM_SendMsg`'s delayed messages that fall due this tick (`SendDelayedMsgs` 0x1759a0).
+        // The busy test's view of this tick's playable lines (`Drone::line_open`): the table as it
+        // stands before any of this tick's requests — the speech pass stamps it after the walk.
+        for dr in self.list.iter_mut() { Self::fill_line_open(d, &self.voice_last, frame, &mut dr.line_open); }
         let due: Vec<(usize, u8)> = self.delayed_msgs.iter().filter(|x| x.2 <= frame).map(|x| (x.0, x.1)).collect();
         self.delayed_msgs.retain(|x| x.2 > frame);
         for (t, m) in due {
@@ -23396,6 +23739,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             // The chat pair's listen channel (+0x13D), cached for the 0x36 UPDATE the same way [M
             // 0x1612e0:40 reads switch_channels[+0x13D] every tick].
             dr.chat_channel_on = dr.chat_channel != 0 && self.channels.on(dr.chat_channel as u32);
+            dr.ch10_on = self.channels.on(10);
             { let _p = crate::prof::scope("drone: drawn gate");
               // level-0a-civilian-slide-cels — the game's own gate: the drone's linked cel
               // (`obj_cel`, obj+0x20, relinked every tick like `control_handle_cel_change`
@@ -24092,6 +24436,12 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             }
             drop(_pa);
             let _pt = crate::prof::scope("drone: anim events + sounds");
+            // The body scripts' op-1 sounds: one `Rand_Rand(500)` pitch draw each, at command time
+            // [M 0x1c1b38 case 1]; the pitch itself is not applied (the EE sound layer stores it and never
+            // forwards it — sound.rs header), the same as the facial and cutscene-script paths. *Deviation
+            // (order)*: drawn here after the whole sweep, so a grenade event fired in the same tick by an
+            // earlier command draws after these rather than between them.
+            for _ in 0..std::mem::take(&mut dr.anim_sound_draws) { let _pitch = rng.rand(500); }
             // `DroneAnim_EventFunc` datum 1 (the grenade-throw release): `DroneWeap_ThrowGrenade` creates a
             // projectile (WORKLOG 0080). rocket-sound-leak: the 0x5EF this used to play here is a LOOPED
             // id ([L ACTION.ELF SFXOutputData entry 0x5ef: looped 1, weight 0]) entered fire-and-forget —
@@ -25370,7 +25720,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                             g.state = 2; // the object is destroyed by the blast
                             break;
                         }
-                        if let Some(t) = d.sfx {
+                        if d.sfx.is_some() {
                             // The bounce sound's gate [M Bullet_CollisionHandler 0x12ce80 — the block at
                             // LAB_0012d4bc]: the flash (`+0x70 & 0x2000`) plays 0x15 and the smoke
                             // (`& 0x20000`) plays 0x13 on the FIRST bounce only (counter == 0); every
@@ -25388,7 +25738,10 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                                 else if flags70b & 0x20000 != 0 { (n == 0).then_some(0x13) }
                                 else if n & 1 == 0 && n < 0xf { Some(0x51c) }
                                 else { None };
-                            if let Some(sid) = id { let h = t.get(sid); self.audio.play3d(h.id, p, None); }
+                            // Heard: `Bullet_CollisionHandler` plays these through the default
+                            // `Sound_Play3D` arm with no `Sound_SetAlertness` after it [M 0x12ce80:412-413,
+                            // :430-432] (0x15/0x13/0x51c: weight 50, outer 15/15/20 [D SFXOutputData]).
+                            if let Some(sid) = id { Self::play_impact_on(&mut self.audio, &mut self.sounds, d, sid, p); }
                         }
                         // `DroneFunc_HandleExplosives` (0x1435f0): the kind-2 explosive entries — a guard with the
                         // fear props within the entry's radius that sees the object sends itself msg 0x21
@@ -25443,7 +25796,11 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                             self.health.flashbang = 600.0 * f;
                             self.health.flash_total = 600.0 * f;
                             self.health.flash_alpha = f;
-                            if let Some(t) = d.sfx { let h = t.get(0x16); self.audio.play3d(h.id, pos, None); }
+                            // `Sound_Play3D(100, -1, -1, 0x16, blast, 0, 0, 0)` [M 0x12d890:292]: the default
+                            // arm takes the bank's weight (100, outer 45 [D SFXOutputData]) and no
+                            // `Sound_SetAlertness` follows, so the guards hear the bang (`Sound_Alertness`
+                            // 0x1ddc48) beyond the 20 u flash broadcast below. The port played it unheard.
+                            Self::play_impact_on(&mut self.audio, &mut self.sounds, d, 0x16, pos);
                             self.lights.create(10.0, 5.0, pos, [0xff, 0xff, 0xff], 0, 10, 1, 0, &mut self.rng);
                             // The flashbang's own gas puff [M Bullet_DoTrails 0x12d890 decompile :288-290,
                             // disasm 0x12dd60-0x12ddb8]: Gas_Init(0.5, 1.68, cel, blast pos, quat obj+0x50,
@@ -25491,7 +25848,9 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                                 g.smoke_popped = true;
                                 g.state = 1;
                                 g.range += rearm;
-                                if let Some(t) = d.sfx { let h = t.get(0x14); self.audio.play3d(h.id, pos, None); }
+                                // Heard: the default `Sound_Play3D` arm, no `Sound_SetAlertness` after it [M
+                                // 0x12d890:411] (0x14: weight 75, outer 30 [D SFXOutputData]).
+                                Self::play_impact_on(&mut self.audio, &mut self.sounds, d, 0x14, pos);
                                 // `Occlude_Create(pos, rearm, 1)` [M 0x12e114-0x12e1b4]: the cloud visual —
                                 // mesh 0x2000273, the re-arm tick countdown (Occlude_Update 0x17eba0).
                                 // fix-grenade-throw: the port played the pop but spawned no cloud.
@@ -25749,8 +26108,10 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         // on the 0x40 -> 1 transition [M 0x1a9948:86-89] — 07000006's barrel traps #353/#354/#389/#390
         // carry sample 0x11b [D census]. Same routing as the lock's pending_sounds.
         if !self.sss.pending_sounds.is_empty() {
-            for (id, pos) in self.sss.pending_sounds.drain(..) {
-                self.audio.play3d(id as u32, pos, None);
+            // Heard too: the default `Sound_Play3D` arm with no `Sound_SetAlertness` after it [M
+            // 0x1a9948:86-88] (0x11b: weight 100, outer 40 [D SFXOutputData]).
+            for (id, pos) in std::mem::take(&mut self.sss.pending_sounds) {
+                Self::play_impact_on(&mut self.audio, &mut self.sounds, d, id as u32, pos);
             }
         }
         // The sound triggers (`SoundTrigger_Update` 0x1b2790 — the object walk's per-frame pass;
@@ -26389,7 +26750,7 @@ mod tests {
             body_glow: None,
             gun_through_wall: false,
             view_bone: 0,
-            obj_cel: None, obj_cel_pos: None,
+            obj_cel: None, obj_cel_pos: None, eye: None,
             dist_to_player: [100000.0; 4],
             props: [0; 3], alert_props: None, sight_range: 0.0, half_fov: 0.0, engage_range: 0.0, combat_range: 0.0,
             accuracy: 0, aggression: 0, reaction: 0, recover: 0, los: false, seen: false, ever_seen: false, ever_seen_3c: false, bond_alive: true, visibility: 0.0,
@@ -26434,7 +26795,7 @@ mod tests {
             // copy: a fresh team != 2 drone holds the player, team 2 holds none — `type_setup`
             // refines it the moment the team byte resolves.
             opp_bond: true,
-            corpse: false, death_pending: false, hit_by_player: false, hit_by_drone: None, fail_reason: None, alert_status: 0, alert_status_prev: 0, alert_status_frame: 0, interro_armed: false, interro_min_dist: 0.0, interro_step: 0, interro_latch: None, assist_src: None, assist_ended: false, armed_peer_dist: f32::MAX, wait_channel: 0, wait_channel_on: false, route_blocked: false, chat_channel: 0, chat_channel_on: false, death_channel: 0, special_death: 0, special_spot: pos, special_yaw: 0.0,
+            corpse: false, death_pending: false, hit_by_player: false, hit_by_drone: None, fail_reason: None, alert_status: 0, alert_status_prev: 0, alert_status_frame: 0, interro_armed: false, interro_min_dist: 0.0, interro_step: 0, interro_latch: None, assist_src: None, assist_ended: false, armed_peer_dist: f32::MAX, wait_channel: 0, wait_channel_on: false, route_blocked: false, chat_channel: 0, chat_channel_on: false, ch10_on: false, death_channel: 0, special_death: 0, special_spot: pos, special_yaw: 0.0,
             alert_pending: 0,
             armed_peer_exit_dist: f32::MAX, lead_hide_latch: false,
             peer_latch: u32::MAX,
@@ -26462,12 +26823,12 @@ mod tests {
             // ninja-melee: the melee band +0xEC and the +0x2C8 attack-hold counter (defaults).
             melee_min_dist: 4.0, attack_hold: 0,
             captain: false, snap: 0.0, event_20: false, event_21: false, holstered: false, sword_back: false, anim_sounds: Vec::new(),
-            no_impact: false, voice_type: 0, female: false, voice: None, voice_finished: true, talks: Vec::new(), patrol_cooldown: 0,
+            no_impact: false, voice_type: 0, female: false, voice: None, voice_finished: true, talks: Vec::new(), line_open: Vec::new(), patrol_cooldown: 0,
             talk_step: 0, hostage_voice: 0, hostage_voice_clear: false, hostage_alive: false,
             // obj+0xFE bit 0 (delete-me; docs/fields/obj-tag.md:44) — see the field.
             delete_me: false,
             talk_script: 0, talk_cooldown: 0,
-            last_voice: 0, bond_talk_count: 0, bond_talk_cooldown: 0, bond_talk_done: 0, saw_opp_last_frame: false, footstep_ops: Vec::new(), body_ops: 0, anim_stops: Vec::new(), drops: Vec::new(),
+            last_voice: 0, bond_talk_count: 0, bond_talk_cooldown: 0, bond_talk_done: 0, saw_opp_last_frame: false, footstep_ops: Vec::new(), body_ops: 0, anim_stops: Vec::new(), anim_sound_draws: 0, drops: Vec::new(),
             play_script_talk_gate: 0, script_impact_resume: 0,
             facial_talk: None, facial_talk_start: 0, facial_talk_fired: 0, facial_talk_pending: None, facial_played: Vec::new(), talk_line: None, talk_track: false, talk_track_until: 0, facial_last_stamp: None,
             free_root: false, bounded: true, dtype: 0, mode_normal: 0, mode_alert: 0, mode: 0, alt_mode: 0, team: 1, alt_state: 0, scared_radius: 20.0, screamed: false, scare_shouted: false, pending_shout: None, alert_block: 0.0,
@@ -26499,7 +26860,7 @@ mod tests {
             elevator_scan: false,
             elevator_latch: false,
             // fix-cover-remainder: the scary-object flee family.
-            scared: false, deaf: false, flee_return: 0, flee_deadline: None, explosive_msg: None,
+            scared: false, deaf: false, flee_return: 0, scare_resume: 0, flee_deadline: None, explosive_msg: None,
             scripted_move: false,
             blocked_reach: 0.0,
             pane_pressed: 0.0,
@@ -27201,6 +27562,64 @@ mod abseil_tests {
         assert_eq!(dr.state, state::COMBAT, "the flush's 0x56 re-enters Attack, whose fallback lands in Combat [M 0x148db0:82 + 0x164210:69-88]");
     }
 
+    /// `NDrone2_DSTATE_AbseilHang` 0x169940 ENTER draws `Rand_FRand(1.0)` once from the shared
+    /// stream and stores its truncation (always 0) at DCVars+0x1c [M 0x169940:22-23]. The
+    /// guard already fires, so `DroneWeap_Fire` reschedules nothing [M 0x17a8c0:9-14].
+    #[test]
+    fn abseil_hang_enter_draws_one_frand() {
+        empty_data!(0x0700_0011, d_keep, d);
+        for seed in [1u32, 7, 0x5eed, 99] {
+            let mut dr = drone_at([0.0, 10.0, 0.0]);
+            dr.state = state::ABSEIL_HANG;
+            dr.firing = true;
+            dr.hang_rand = 5;
+            let mut rng = Rng::new(seed);
+            let mut twin = rng.clone();
+            dr.send(&d, &mut rng, 1, msg::ENTER);
+            assert_eq!(rng.draws, 1, "one Rand_FRand(1.0) [M 0x169940:22]");
+            twin.frand(1.0);
+            assert_eq!((rng.x, rng.y), (twin.x, twin.y), "the draw is an FRand step (x then y)");
+            assert_eq!(dr.hang_rand, 0, "(int) of FRand(1.0) is 0");
+        }
+    }
+
+    /// `NDrone2_DSTATE_Attack` 0x164210 case 1 runs `DroneFunc_FirstAttack` 0x148010 FIRST for an
+    /// unarmed guard too: `AttackNoWeapon` (→ DrawWeapon 0x66 with a swap id) is FirstAttack's own
+    /// tail [M 0x148010:99-100] / Attack's fallback [M 0x164210:27-30], after the first-attack
+    /// stamps (`+0x4F8 |= 0x4000000`, `+0x524`), the sight widening (`+0xE8 = max(+0xE8, +0xFC)`,
+    /// `+0xE4 = 0` [M :42-56]) and the alt-state tail (the second block [M :118-128]). The 07 door
+    /// and civilian guards (weapon 1, swap 10, alt 0xB4 [D census]) take this path when they turn
+    /// hostile. Sister: the re-entry still draws (FirstAttack returns 0, the fallback's AttackNoWeapon).
+    #[test]
+    fn unarmed_attack_runs_first_attack_before_drawing() {
+        empty_data!(0x0700_0007, d_keep, d);
+        let mut rng = Rng::new(0x5eed);
+        let mut dr = drone_at([10.0, 0.0, 10.0]);
+        dr.health = 10.0;
+        dr.weapon = 1;
+        dr.weapon_swap = 10;
+        dr.own_sight = true;
+        dr.sight_range = 10.0;
+        dr.combat_range = 50.0;
+        dr.half_fov = 1.0;
+        dr.alt_state = crate::kiko::DELETE_ME; // the door guards' +0x5A4 = 0xB4
+        dr.alert_props = Some([0xAA, 0xBB, 0xCC]);
+        dr.props = [0x11, 0x22, 0x33];
+        dr.state = state::ATTACK;
+        dr.send(&d, &mut rng, 100, msg::ENTER);
+        assert!(dr.first_attack_done && dr.sighted, "the first-attack stamps ran [M 0x148010:62-65]");
+        assert_eq!(dr.attack_frame, 100, "+0x524 stamped [M 0x148010:63-65]");
+        assert_eq!((dr.sight_range, dr.half_fov), (50.0, 0.0), "the combat sight widening [M 0x148010:42-56]");
+        assert_eq!(dr.alt_state, 0, "the alt-state tail ran [M 0x148010:123]");
+        assert_eq!(dr.props, [0xAA, 0xBB, 0xCC], "the second block came in [M 0x148010:124-127]");
+        assert_eq!(dr.state, state::DRAW_WEAPON, "then AttackNoWeapon: swap id > 1 → DrawWeapon 0x66 [M 0x14af80:28-31]");
+        // Sister: a re-entry (FirstAttack latched) still draws.
+        dr.state = state::ATTACK;
+        dr.send(&d, &mut rng, 200, msg::ENTER);
+        assert_eq!(dr.state, state::DRAW_WEAPON, "the re-entry's fallback AttackNoWeapon [M 0x164210:27-30]");
+        assert_eq!(dr.attack_frame, 100, "no second stamp [M 0x148010:17-19]");
+    }
+
     /// G-055 (drone-block-swaps): `DroneFunc_FirstAttack`'s alternate-state tail
     /// [M 0x148010:100-131] — an armed guard whose first attack finds `+0x5A4` ≠ 0 runs the
     /// `ChangeToAttackMode` flush inline: `+0x5A2 = 0x56` [M :102], the mode swap, and with
@@ -27319,8 +27738,158 @@ mod abseil_tests {
         // [L speech.md §3] the second call matches and stays silent).
         dr.talks.clear();
         dr.voice = Some((1, 0)); // the played handle; its line id (0 here) == line_sfx(5) with no table
-        dr.death_talk(&d);
+        dr.death_talk(&d, &mut Rng::new(1));
         assert!(dr.talks.is_empty(), "the same-line dedupe holds on a second call");
+    }
+
+    /// `NDrone2_DSTATE_SniperFire` 0x15fd88: the ENTER clears the fire request (`+0x3B = 0`) and arms
+    /// timer C for 1 s, but the seen UPDATE calls `DroneWeap_Fire(1)` whenever the request is off or
+    /// the burst is done [M-dis 0x15fed0-0x15ff20], so the shot schedule starts on the first UPDATE
+    /// after the entry, not on the timer. Sister: out of sight 16 ticks → SniperAim 0x2a, no fire.
+    #[test]
+    fn sniper_fire_starts_firing_on_the_first_seen_update() {
+        empty_data!(0x0700_0001, d_keep, d);
+        let mut rng = Rng::new(0x5eed);
+        let mut dr = drone_at([0.0, 0.0, 0.0]);
+        dr.health = 10.0;
+        dr.mode = 2;
+        dr.clip = 5;
+        dr.clip_max = 5;
+        dr.state = state::SNIPER_FIRE;
+        dr.send(&d, &mut rng, 100, msg::ENTER);
+        assert!(!dr.firing, "the ENTER clears +0x3B [M 0x15fd88 case 1]");
+        dr.unseen_ticks = 0;
+        dr.send(&d, &mut rng, 101, msg::UPDATE);
+        assert_eq!(dr.state, state::SNIPER_FIRE);
+        assert!(dr.firing, "the first seen UPDATE fires (`+0x3B == 0` → DroneWeap_Fire) [M-dis 0x15fefc-0x15ff1c]");
+        let mut gone = drone_at([0.0, 0.0, 0.0]);
+        gone.health = 10.0;
+        gone.mode = 2;
+        gone.clip = 5;
+        gone.clip_max = 5;
+        gone.state = state::SNIPER_FIRE;
+        gone.send(&d, &mut rng, 100, msg::ENTER);
+        gone.unseen_ticks = 16;
+        gone.send(&d, &mut rng, 101, msg::UPDATE);
+        assert!(!gone.firing, "out of sight: no fire");
+        assert_eq!(gone.state, state::SNIPER_AIM, "+0x274 >= 0x10 → SniperAim 0x2a [M-dis 0x15fed0-0x15fee0]");
+    }
+
+    /// A stand-in `Drone_SfxInfo`: every line distinct (sfx = 1000 + index), repeat 0, no facial.
+    fn bark_lines() -> Vec<nf_formats::sfx::VoiceLine> {
+        (0..0x160u32).map(|i| nf_formats::sfx::VoiceLine { sfx: if i == 0 { 0 } else { 1000 + i }, facial: 0, repeat: 0 }).collect()
+    }
+
+    /// `NDrone2_DeathTalk` 0x13eff8 case 5/6 on the powerhouse pair [M :33-52]: one `Rand(2)` picks
+    /// 0xCD (non-zero) or 0xD2 (zero); a drone already saying either stays silent and draws nothing.
+    /// Off the pair the set keeps line 1 with no draw.
+    #[test]
+    fn death_talk_powerhouse_pair_draws_its_own_lines() {
+        empty_data!(0x0700_000c, d_keep, d0);
+        let lines = bark_lines();
+        let d = Data { voices: Some(&lines), ..d0 };
+        for lv in [0x0700_000c, 0x0700_000d] {
+            let d = Data { level: lv, ..d };
+            for seed in [1u32, 2, 3, 0x5eed, 0xbeef] {
+                let mut dr = drone_at([0.0; 3]);
+                dr.voice_type = 6;
+                let mut rng = Rng::new(seed);
+                let mut want = Rng::new(seed);
+                let line = if want.rand(2) != 0 { 0xcd } else { 0xd2 };
+                dr.death_talk(&d, &mut rng);
+                assert_eq!(dr.talks, vec![(line, true)], "level {lv:#x}: Rand(2) → 0xcd / 0xd2, forced [M 0x13eff8:48-51]");
+                assert_eq!(rng.rand(1000), want.rand(1000), "exactly one draw [M 0x13eff8:48]");
+            }
+            // Already saying 0xD2: return before the draw [M 0x13eff8:42-45].
+            let mut dr = drone_at([0.0; 3]);
+            dr.voice_type = 5;
+            dr.voice = Some((7, 1000 + 0xd2));
+            let mut rng = Rng::new(9);
+            let mut want = Rng::new(9);
+            dr.death_talk(&d, &mut rng);
+            assert!(dr.talks.is_empty(), "the current 0xd2 line silences the pair [M :42-45]");
+            assert_eq!(rng.rand(1000), want.rand(1000), "no draw on the silent arm");
+        }
+        // Voice 6 on another level: line 1, no draw [M 0x13eff8:33-35 — iVar5 = 1 before the level test].
+        let d = Data { level: 0x0700_0014, ..d };
+        let mut dr = drone_at([0.0; 3]);
+        dr.voice_type = 6;
+        let mut rng = Rng::new(4);
+        let mut want = Rng::new(4);
+        dr.death_talk(&d, &mut rng);
+        assert_eq!(dr.talks, vec![(1, true)]);
+        assert_eq!(rng.rand(1000), want.rand(1000));
+    }
+
+    /// A punch on a surrendered guard (`DSTATE_Surrender_Anim` 0x1626a0 / `DSTATE_Surrendered`
+    /// 0x162950 case 6) or a flashed one (`DSTATE_StunGrenadeLoop` 0x1631c0 case 6): PainTalk and
+    /// KnockedOut_Anim 0x42, no punch damage — the states never call HandleImpact for msg 6
+    /// [M 0x1626a0:48-52; 0x162950:41-45; 0x1631c0:33-37]. Stunned 0x162eb0 returns 1 the same way,
+    /// so the punch does not reach the base impact arm on top [M 0x162eb0:65-68].
+    #[test]
+    fn punch_on_surrendered_or_flashed_guard_knocks_out_with_a_pain_line() {
+        empty_data!(0x0700_0005, d_keep, d0);
+        let lines = bark_lines();
+        let d = Data { voices: Some(&lines), ..d0 };
+        for s0 in [state::SURRENDER_ANIM, state::SURRENDERED, state::STUN_GRENADE_LOOP, state::STUNNED] {
+            let mut dr = drone_at([0.0; 3]);
+            dr.voice_type = 2; // PainTalk line 0x13 [M 0x13eeb8 case 2]
+            dr.team = 1;
+            dr.health = 10.0;
+            dr.max_health = 10.0;
+            dr.state = s0;
+            dr.hit = Some(Hit { part: 0x1e, ray: [0.0, 0.0, 1.0], point: [0.0; 3], damage: 3.5, weapon: 1 });
+            dr.send(&d, &mut Rng::new(0x5eed), 100, msg::PUNCH);
+            assert_eq!(dr.state, state::KNOCKED_OUT_ANIM, "state {s0:#x}: the punch knocks out [M case 6 → SetState(0x42)]");
+            assert_eq!(dr.hits_taken, 0, "state {s0:#x}: no punch hit effects — case 6 skips HandleImpact");
+            assert_eq!(dr.talks.iter().filter(|t| t.0 == 0x13).count(), 1, "state {s0:#x}: one forced pain line");
+        }
+    }
+
+    /// The busy test sees a line this update already started: `NDrone2_SpeechSFX` stores `+0x4D0`
+    /// inline [M 0x141b00 DIRECT], so after a spoken PainTalk the AttackTalk of the same update
+    /// returns at its busy test, before `Rand(9)` [M 0x13eac0:20-33], and a second PainTalk sees its
+    /// own line as current and stays silent [M 0x13eeb8:62-69]. A request the line table refuses
+    /// (sfx 0 — SeenPlayerTalk's 0x21) does not make the drone busy.
+    #[test]
+    fn a_line_started_this_update_makes_the_drone_busy() {
+        empty_data!(0x0700_0005, d_keep, d0);
+        let lines = bark_lines();
+        let d = Data { voices: Some(&lines), ..d0 };
+        let mut dr = drone_at([0.0; 3]);
+        dr.voice_type = 2;
+        dr.health = 10.0;
+        Drones::fill_line_open(&d, &[], 100, &mut dr.line_open);
+        let mut rng = Rng::new(0x5eed);
+        let mut want = Rng::new(0x5eed);
+        dr.pain_talk(&d, &mut rng, 100);
+        dr.pain_talk(&d, &mut rng, 100);
+        assert_eq!(dr.talks, vec![(0x13, true)], "the second PainTalk sees its own line [M 0x13eeb8:62-69]");
+        dr.attack_talk(d.level, &mut rng);
+        assert_eq!(dr.talks.len(), 1, "AttackTalk is busy");
+        assert_eq!(rng.rand(1000), want.rand(1000), "and draws nothing [M 0x13eac0:20-33]");
+        // An sfx-0 line never plays: not busy.
+        let mut zero = bark_lines();
+        zero[0x21].sfx = 0;
+        let d = Data { voices: Some(&zero), ..d };
+        let mut dr = drone_at([0.0; 3]);
+        dr.voice_type = 2;
+        dr.health = 10.0;
+        Drones::fill_line_open(&d, &[], 100, &mut dr.line_open);
+        dr.talks.push((0x21, false));
+        assert!(!dr.voice_busy(), "a refused line leaves +0x4D0 clear [M 0x141b00 DIRECT: sfx 0 → return 0]");
+        // The repeat gate: a line still inside its delay is refused, so not busy either.
+        let mut rep = bark_lines();
+        rep[0x37].repeat = 180;
+        let d = Data { voices: Some(&rep), ..d };
+        let mut last = vec![None; rep.len()];
+        last[0x37] = Some(50);
+        let mut dr = drone_at([0.0; 3]);
+        Drones::fill_line_open(&d, &last, 100, &mut dr.line_open);
+        dr.talks.push((0x37, false));
+        assert!(!dr.voice_busy(), "inside the global repeat delay the line is refused [M 0x141b00:38-41]");
+        Drones::fill_line_open(&d, &last, 230, &mut dr.line_open);
+        assert!(dr.voice_busy(), "past it the line plays");
     }
 
     /// `NDrone2_DSTATE_UnderCoverFire` 0x16a3e0 case 1: `|= 0x10000`, `DroneWeap_Fire(1)`, then
@@ -27838,7 +28407,9 @@ mod abseil_tests {
         dr2.send(&d, &mut rng, 100, msg::SOUND);
         assert!(dr2.log.iter().any(|&(f, n)| f == 100 && n == state::ATTACK),
             "the unconditional SetState(0x56) holds below the share [M 0x16b0e0 case 0x14]; log {:?}", dr2.log);
-        assert!(!dr2.sighted, "no 0x4000000 below the 0.1 share [M 0x16b0e0 case 0x14]");
+        // (No `sighted` check here: the SetState(0x56) runs Attack's ENTER inside this send, and
+        // its `DroneFunc_FirstAttack` stamps 0x4000000 on the first pass for every drone, the
+        // unarmed one included [M 0x148010:36, 62-65].)
         assert!(dr2.alert_pending & 0x1000_0000 == 0, "no 0x10000000 below the 0.1 share [M 0x16b0e0 case 0x14]");
     }
 
@@ -27896,6 +28467,129 @@ mod abseil_tests {
         dr2.send(&d16, &mut rng, 100, msg::SOUND);
         assert_eq!(dr2.state, crate::kiko::KIKO_MISSION, "the 0x07000016 gate ignores the family [M 0x15df28:60-62]");
         assert!(!dr2.log.iter().any(|&(f, _)| f == 100), "no transition on the gate level [M 0x15df28:60-62]; log {:?}", dr2.log);
+    }
+
+    // ---- guard-react-1129: the reaction states' own message arms -----------------------------
+
+    fn punch_hit() -> Hit { Hit { part: 0, ray: [0.0, 0.0, 1.0], point: [10.0, 0.5, 10.0], damage: 2.0, weapon: 1 } }
+
+    /// `NDrone2_DSTATE_Surrender_Anim` 0x1626a0 / `Surrendered` 0x162950 case 6: PainTalk, then
+    /// SetState(0x42) — the punched surrendering guard is knocked out with no PunchImpact damage
+    /// and never takes the Death_Anim route [M both case 6].
+    #[test]
+    fn a_punched_surrendered_guard_is_knocked_out_not_killed() {
+        empty_data!(0x0700_0005, keep, d);
+        for s in [state::SURRENDER_ANIM, state::SURRENDERED] {
+            let mut dr = drone_at([10.0, 0.0, 10.0]);
+            dr.team = 1;
+            dr.health = 10.0;
+            dr.hit = Some(punch_hit());
+            dr.state = s;
+            dr.send(&d, &mut Rng::new(7), 100, msg::PUNCH);
+            assert_eq!(dr.state, state::KNOCKED_OUT_ANIM, "state {s:#x}: case 6 → 0x42 [M]; log {:?}", dr.log);
+            assert!(dr.knocked_out, "state {s:#x}: the KO flag (+0x4F8 0x1000000) [M 0x172a30]");
+            assert_eq!(dr.hits_taken, 0, "state {s:#x}: no DoHitEffects on this arm [M case 6]");
+            assert!(!dr.log.iter().any(|&(_, n)| n == state::DEATH_ANIM), "state {s:#x}: no Death_Anim; log {:?}", dr.log);
+        }
+    }
+
+    /// The stun family's msg 6: the DOWN states (Stunned 0x162eb0, StunGrenadeLoop 0x1631c0,
+    /// StunDartLoop 0x163570) knock the guard out [M each case 6]; the falls and get-ups have no
+    /// case 6 and DSTATE_Global drops it [M 0x15b830] — no damage, no state change.
+    #[test]
+    fn punches_on_stunned_guards_follow_the_states_own_arms() {
+        empty_data!(0x0700_0005, keep, d);
+        for s in [state::STUNNED, state::STUN_GRENADE_LOOP, state::STUN_DART_LOOP] {
+            let mut dr = drone_at([10.0, 0.0, 10.0]);
+            dr.team = 1;
+            dr.health = 10.0;
+            dr.hit = Some(punch_hit());
+            dr.state = s;
+            dr.send(&d, &mut Rng::new(7), 100, msg::PUNCH);
+            assert_eq!(dr.state, state::KNOCKED_OUT_ANIM, "state {s:#x}: case 6 → PainTalk + 0x42 [M]");
+            assert_eq!(dr.hits_taken, 0, "state {s:#x}: the KO arm deals no punch damage [M case 6]");
+        }
+        for s in [state::TASER, state::STUNNED_RECOVER, state::STUN_GRENADE_IMPACT, state::STUN_GRENADE_RECOVER,
+                state::STUN_DART_IMPACT, state::STUN_DART_RECOVER] {
+            let mut dr = drone_at([10.0, 0.0, 10.0]);
+            dr.team = 1;
+            dr.health = 10.0;
+            dr.hit = Some(punch_hit());
+            dr.state = s;
+            dr.send(&d, &mut Rng::new(7), 100, msg::PUNCH);
+            assert_eq!(dr.state, s, "state {s:#x}: no case 6 → Global drops the punch [M 0x15b830]");
+            assert_eq!(dr.hits_taken, 0, "state {s:#x}: the dropped punch never reaches DoHitEffects");
+            assert_eq!(dr.health, 10.0, "state {s:#x}: health untouched");
+        }
+    }
+
+    /// The Surrender pair has no case 0x17 and DSTATE_Global drops it [M 0x1626a0 / 0x162950 /
+    /// 0x15b830]: a guard with his hands up stays put in a smoke cloud.
+    #[test]
+    fn a_surrendered_guard_does_not_cough_in_smoke() {
+        empty_data!(0x0700_0005, keep, d);
+        for s in [state::SURRENDER_ANIM, state::SURRENDERED] {
+            let mut dr = drone_at([10.0, 0.0, 10.0]);
+            dr.team = 1;
+            dr.health = 10.0;
+            dr.state = s;
+            dr.send(&d, &mut Rng::new(7), 100, msg::SMOKE);
+            assert_eq!(dr.state, s, "state {s:#x}: smoke dropped; log {:?}", dr.log);
+            assert_ne!(dr.impact_resume, state::DEATH_ANIM, "state {s:#x}: no Death_Anim resume stamped");
+        }
+    }
+
+    /// `NDrone2_DSTATE_RunAwayFromObject` 0x168aa8 case 3: a MoveToGoalPosition result outside
+    /// {0, 1, 2, 9, 0xC, 10} — the route failures as much as the arrival — enters the return state
+    /// +0x5A2 at once [M 0x168aa8 case 3, the `default` arm]. With no route away (an empty network)
+    /// the guard goes to his hide state instead of running on the spot until the deadline.
+    #[test]
+    fn a_fleeing_guard_with_no_route_away_hides_at_once() {
+        empty_data!(0x0700_0005, keep, d);
+        let mut dr = drone_at([10.0, 0.0, 10.0]);
+        dr.team = 1;
+        dr.health = 10.0;
+        dr.state = state::RUN_AWAY_FROM_OBJECT;
+        dr.scared = true;
+        dr.flee_return = state::HIDE_FROM_SCARY_OBJECT;
+        dr.flee_deadline = Some(1000);
+        dr.goal = Some([30.0, 0.0, 10.0]);
+        dr.croute = None;
+        dr.send(&d, &mut Rng::new(7), 100, msg::UPDATE);
+        assert_eq!(dr.state, state::HIDE_FROM_SCARY_OBJECT, "no route → +0x5A2 at once [M 0x168aa8 case 3]; log {:?}", dr.log);
+    }
+
+    /// `NDrone2_DSTATE_RecoverFromScaryObject` 0x173658: `+0x5A0 == 0x89` → RunToAlarm, else Attack
+    /// [M 0x173658:31-38]. +0x5A0 is the `SMI+0x10` copy FindSafety makes [M 0x152250:174] of the
+    /// resume ConsiderExplosive stamped [M 0x1431c0:184-189] — 0x89 from CivilianChallenge's 0x21
+    /// arm [M 0x162558:54]. The real delivery: msg 0x21 in CivilianChallenge, then the deadline.
+    #[test]
+    fn a_challenging_guard_who_fled_a_grenade_runs_for_the_alarm() {
+        empty_data!(0x0700_0009, keep, d0);
+        // Prop 0x3A (the explosive-fear gate [M 0x1431c0:22-30]) on word 0 bit 0.
+        let mut descs = vec![[0u8, 0u8]; 0x60];
+        descs[0x3a] = [0, 1];
+        let props = nf_formats::drone::PropertyTables { descs, masks: vec![0, 1], types: Vec::new() };
+        let d = Data { props: &props, ..d0 };
+        let run = |s: u8| {
+            let mut dr = drone_at([10.0, 0.0, 10.0]);
+            dr.team = 1;
+            dr.health = 10.0;
+            dr.props = [1, 0, 0];
+            dr.state = s;
+            dr.explosive_msg = Some(([12.0, 0.0, 10.0], 10.0, 0, 200));
+            dr.send(&d, &mut Rng::new(7), 100, msg::EXPLOSIVE);
+            assert!(dr.log.iter().any(|&(_, n)| n == state::RUN_AWAY_FROM_OBJECT), "state {s:#x}: the flee opened; log {:?}", dr.log);
+            dr.send(&d, &mut Rng::new(7), 300, msg::UPDATE); // past the deadline → Recover 0x88
+            dr
+        };
+        let dr = run(state::CIVILIAN_CHALLENGE);
+        assert!(dr.log.iter().any(|&(_, n)| n == crate::kiko::RUN_TO_ALARM), "the challenger runs for the alarm [M 0x173658]; log {:?}", dr.log);
+        assert!(!dr.log.iter().any(|&(_, n)| n == state::ATTACK), "not the fight; log {:?}", dr.log);
+        // Sister: a guard whose flee opened from Idle (resume 0x56 [M 0x15bf18:134]) recovers into Attack.
+        let dr = run(state::IDLE);
+        assert!(dr.log.iter().any(|&(_, n)| n == state::ATTACK), "the Idle flee recovers into Attack; log {:?}", dr.log);
+        assert!(!dr.log.iter().any(|&(_, n)| n == crate::kiko::RUN_TO_ALARM), "no alarm run; log {:?}", dr.log);
     }
 }
 
@@ -28258,6 +28952,61 @@ mod drone_gaps_b_tests {
         assert_eq!(dr.impact_resume, state::ATTACK, "the stamped resume is +0xCD8");
     }
 
+    /// AmbushWait 0x161560 case 8 → `HandleImpact(0x56, 0)` and case 9 → `(0x56, 1)` [M
+    /// 0x161560:46-59]. On the old code the state had no impact arm: the shot fell to GLOBAL's
+    /// resume 0 (the crouched ambusher took the damage and kept waiting) and the blast was
+    /// dropped (GLOBAL has no case 9).
+    #[test]
+    fn a_shot_or_blast_wakes_a_crouched_ambusher() {
+        empty_data!(0x0700_0014, d_keep, d);
+        let mut rng = Rng::new(0x5eed);
+        let mut dr = drone_at([0.0, 1.0, 0.0]);
+        dr.health = 100.0;
+        dr.max_health = 100.0;
+        dr.state = state::AMBUSH_WAIT;
+        dr.hit = Some(Hit { part: 4, ray: [0.0; 3], point: [0.0; 3], damage: 1.0, weapon: 2 });
+        dr.send(&d, &mut rng, 2, msg::BULLET);
+        assert!(dr.log.iter().any(|&(_, n)| n == state::ATTACK), "a surviving ambusher attacks (resume 0x56) — log {:?}", dr.log);
+        let mut bl = drone_at([0.0, 1.0, 0.0]);
+        bl.health = 100.0;
+        bl.max_health = 100.0;
+        bl.state = state::AMBUSH_WAIT;
+        bl.last_damage = 5.0;
+        bl.send(&d, &mut rng, 2, msg::EXPLOSION);
+        assert!(bl.log.iter().any(|&(_, n)| n == state::EXPLOSIVE_IMPACT), "allow 1: the stagger state 0x54 — log {:?}", bl.log);
+        assert_eq!(bl.impact_resume, state::ATTACK, "the stamped resume is 0x56");
+    }
+
+    /// AstronautCombatMove 0x174550 case 8/9 → `HandleImpact(0xBE, 0)` — allow 0 [M :38-42;
+    /// a3 reaches BulletImpact untouched, M-dis 0x1469bc-0x146ca8]. A surviving bullet or blast
+    /// goes straight to AstronautHit 0xBE. On the old code (allow 1) the bullet took the location
+    /// flinch (the shared 2 s flinch stamps) and the blast entered 0x54, whose mode-0x1D gate
+    /// returns before any anim — the astronaut stayed frozen in 0x54.
+    #[test]
+    fn a_strafing_astronaut_takes_hits_into_astronaut_hit() {
+        empty_data!(0x0700_001b, d_keep, d);
+        let mut rng = Rng::new(0x5eed);
+        let mut dr = drone_at([0.0, 1.0, 0.0]);
+        dr.mode = 0x1d;
+        dr.health = 100.0;
+        dr.max_health = 100.0;
+        dr.state = state::ASTRONAUT_COMBAT_MOVE;
+        dr.hit = Some(Hit { part: 4, ray: [0.0; 3], point: [0.0; 3], damage: 1.0, weapon: 2 });
+        dr.send(&d, &mut rng, 2, msg::BULLET);
+        assert_eq!(dr.state, state::ASTRONAUT_HIT, "bullet → 0xBE — log {:?}", dr.log);
+        assert!(!dr.log.iter().any(|&(_, n)| n == state::BULLET_IMPACT), "no BulletImpact 0x55 detour");
+        assert_eq!(dr.global_flinch, None, "allow 0 stamps no flinch [M 0x1461c8:51-84]");
+        let mut bl = drone_at([0.0, 1.0, 0.0]);
+        bl.mode = 0x1d;
+        bl.health = 100.0;
+        bl.max_health = 100.0;
+        bl.state = state::ASTRONAUT_COMBAT_MOVE;
+        bl.last_damage = 5.0;
+        bl.send(&d, &mut rng, 2, msg::EXPLOSION);
+        assert_eq!(bl.state, state::ASTRONAUT_HIT, "blast → ExplosiveImpact(0xBE, 0) → 0xBE — log {:?}", bl.log);
+        assert!(!bl.log.iter().any(|&(_, n)| n == state::EXPLOSIVE_IMPACT), "no 0x54 entry");
+    }
+
     /// AimStandFire 0x166328's ENTER [M :21-38]: AlertStatusSet(1); mode 2 → SniperFire 0x2b; a
     /// guard that stays put (`+0x4F8 & 0x10` / prop 0x40) → CombatNoMove 0x59. On the old code
     /// the stationary guard stayed in 0x68 silent, and the status byte was not set.
@@ -28458,6 +29207,43 @@ mod timer_units_tests {
         dr.send(&d, &mut rng, NOW, msg::ENTER);
         assert_eq!(dr.timer_c, Some(NOW + 30));
     }
+    /// `NDrone2_DSTATE_AllyLeadInit` 0x15e4f0 case 3: Bond within 3.0 (2D) moves the escort to
+    /// AllyLeadWait 0x20 only when it holds a mission route (`+0x9F2 != 0`); without one it stays
+    /// in the init state [M :41-51].
+    #[test]
+    fn ally_lead_init_without_a_route_stays_put() {
+        empty_data!(0x0700_0002, k, d);
+        let mut rng = Rng::new(1);
+        let mut dr = in_state(state::ALLY_LEAD_INIT);
+        dr.route = None;
+        dr.player_pos = [1.0, 0.0, 1.0];
+        dr.dist = 1.4;
+        dr.send(&d, &mut rng, NOW, msg::UPDATE);
+        assert_eq!(dr.state, state::ALLY_LEAD_INIT, "no route: case 3 returns 1 [M 0x15e4f0:47-49]");
+        dr.route = Some(crate::nav::Route {
+            path: 0, mode: crate::nav::RouteMode::OneWay, nodes: Vec::new(), links: Vec::new(), index: 0,
+            start: [0.0; 3], dest: [0.0; 3], target: [0.0; 3], remaining: 0.0, radius: 2.0, lookahead: 2.0,
+            creep: crate::nav::Creep::default(), stamp: 0, dest_cel: None, flags: 0,
+        });
+        dr.send(&d, &mut rng, NOW + 1, msg::UPDATE);
+        assert_eq!(dr.state, state::ALLY_LEAD_WAIT, "with a route: SetState(0x20) [M 0x15e4f0:50]");
+    }
+
+    /// `NDrone2_DSTATE_Civilian` 0x15d118 case 1: voice set 0xd → PartyGirl 0x2f, voice set 0xf →
+    /// TruckDriverIdle 0x34; any other voice stays in Civilian [M :19-27].
+    #[test]
+    fn civilian_enter_sends_party_voices_back_to_party_girl() {
+        empty_data!(0x0700_0007, k, d);
+        let mut rng = Rng::new(1);
+        for (voice, want) in [(0xdu16, state::PARTY_GIRL), (0xf, state::TRUCK_DRIVER_IDLE), (0xe, state::CIVILIAN)] {
+            let mut dr = in_state(state::CIVILIAN_MISSION);
+            dr.voice_type = voice;
+            dr.set_state(state::CIVILIAN);
+            dr.send(&d, &mut rng, NOW, msg::UPDATE);
+            assert_eq!(dr.state, want, "voice {voice:#x} [M 0x15d118 case 1]");
+        }
+    }
+
     /// `NDrone2_DSTATE_AllyLeadHide` 0x15ec08: the exit latch `+0xCD8` (cleared in case 1, set
     /// with the arm in case 3, and case 3 returns at once while it is set). A timer C that
     /// `ReFindMissionPath` answers with 0 and no state change (no route: the player-goal arm
@@ -28682,5 +29468,176 @@ mod hit_effects_mode_tests {
             ds.player_bullets.iter().map(|b| b.damage).collect::<Vec<_>>()
         });
         assert_eq!(dmg, vec![1.0, 3.5], "the rocket's contact is 1.0 [M 0x12e7b0:399], the P2K keeps +0x0C");
+    }
+}
+
+#[cfg(test)]
+mod guard_idle_tests {
+    //! The non-combat guard states (Idle / SpaceDrake / the search and noise states / GoToGoal /
+    //! StandFiddle) against `NDrone2_StateFuncs` 0x29b300's DSTATE bodies [M each test].
+    use super::tests::drone_at;
+    use super::*;
+
+    macro_rules! empty_data {
+        ($level:expr, $keep:ident, $dname:ident) => {
+            empty_data!($level, $keep, $dname, nf_formats::drone::PropertyTables { descs: Vec::new(), masks: Vec::new(), types: Vec::new() });
+        };
+        ($level:expr, $keep:ident, $dname:ident, $props:expr) => {
+            let $keep = (
+                CollisionWorld::empty(),
+                nf_formats::drone::DroneAnimData { states: Vec::new(), info: Vec::new(), tables: Vec::new() },
+                $props,
+                std::collections::HashMap::<u32, nf_formats::anim::Script>::new(),
+                nf_formats::weapon::WeaponData { records: Vec::new(), ammo_cap: Vec::new(), ammo_raw: Vec::new() },
+                nf_formats::tuning::Tuning::default(),
+                std::collections::HashMap::<u32, nf_formats::anim::Sequence>::new(),
+                std::collections::HashMap::<u32, nf_formats::character::Skin>::new(),
+                std::collections::HashMap::<u8, nf_formats::character::Skeleton>::new(),
+                crate::nav::Network::default(),
+                Vec::<crate::cover::CoverNode>::new(),
+                nf_formats::hitbox::CollisionBones { human: Vec::new(), astronaut: Vec::new() },
+                Vec::<crate::aivolume::AiVolume>::new(),
+                std::collections::HashMap::<u32, crate::pickup::Model>::new(),
+                Vec::<crate::aipoint::AiPoint>::new(),
+            );
+            let $dname = Data { tables: &$keep.1, props: &$keep.2, scripts: &$keep.3, weapons: &$keep.4, world: &$keep.0, level: $level,
+                sequences: &$keep.6, skins: &$keep.7, skeletons: &$keep.8, nav: &$keep.9, covers: &$keep.10, tuning: &$keep.5,
+                hitboxes: &$keep.11, volumes: &$keep.12, sfx: None, models: &$keep.13, surfaces: None, voices: None,
+                difficulty: 2, ai_points: &$keep.14 };
+        };
+    }
+
+    /// `NDrone2_DSTATE_Idle` 0x15bf18 ENTER: on 0700001b a voice-set 0x14 drone (the station hub's
+    /// Drake, placement #140) goes to SpaceDrake 0xc2 [M :18-24]. SpaceDrake 0x16dee0: ENTER sets
+    /// health 10.0 [M :17]; bullets do nothing while switch_channels[10] is down [M :50-56];
+    /// UPDATE with channel 10 up → DeleteMe 0xb4 [M :29-33]. On the old code Idle never left for
+    /// 0xc2: the hub Drake ran a guard's Idle (sight, attack) and stayed through the fight.
+    #[test]
+    fn the_station_drake_waits_in_space_drake_and_leaves_on_the_fight_gate() {
+        empty_data!(0x0700_001b, keep, d);
+        let mut rng = Rng::new(0x5eed);
+        let mut dr = drone_at([0.0, 1.0, 0.0]);
+        dr.health = 100.0;
+        dr.voice_type = 0x14;
+        dr.state = state::IDLE;
+        dr.send(&d, &mut rng, 1, msg::ENTER);
+        assert_eq!(dr.state, state::SPACE_DRAKE, "Idle ENTER → 0xc2 on 0700001b for +0xD8 == 0x14 [M 0x15bf18:19-24]");
+        assert_eq!(dr.health, 10.0, "SpaceDrake ENTER: +0xAC = 10.0 [M 0x16dee0:17]");
+        dr.last_damage = 5.0;
+        dr.send(&d, &mut rng, 2, msg::BULLET);
+        assert_eq!(dr.health, 10.0, "channel 10 down: the bullet is swallowed [M 0x16dee0:51-56]");
+        assert_eq!(dr.state, state::SPACE_DRAKE);
+        dr.send(&d, &mut rng, 3, msg::UPDATE);
+        assert_eq!(dr.state, state::SPACE_DRAKE, "channel 10 down: he stays");
+        dr.ch10_on = true;
+        dr.send(&d, &mut rng, 4, msg::UPDATE);
+        assert!(dr.delete_me && !dr.present, "channel 10 up → DeleteMe 0xb4 [M 0x16dee0:30-31]");
+
+        // Sisters: another voice set on 0700001b, and voice 0x14 on another level, stay Idle.
+        let mut g = drone_at([0.0, 1.0, 0.0]);
+        g.health = 100.0;
+        g.voice_type = 0x18;
+        g.state = state::IDLE;
+        g.send(&d, &mut rng, 1, msg::ENTER);
+        assert_eq!(g.state, state::IDLE, "voice 0x18 (the astronauts) keeps Idle");
+        empty_data!(0x0700_0001, keep2, d2);
+        let mut h = drone_at([0.0, 1.0, 0.0]);
+        h.health = 100.0;
+        h.voice_type = 0x14;
+        h.state = state::IDLE;
+        h.send(&d2, &mut rng, 1, msg::ENTER);
+        assert_eq!(h.state, state::IDLE, "the redirect is 0700001b only [M 0x15bf18:19]");
+    }
+
+    /// The search / noise / return-to-post states pass allow = 1 for a blast (case 9): a guard
+    /// who survives it staggers (ExplosiveImpact 0x54) before going on [M SearchArea 0x165bf0:38-52,
+    /// HeardNoiseAware 0x16af20:37-51, HeardNoiseSuspect 0x16b0e0:91-104 + :162, HeardNoiseAlert
+    /// 0x16b540:62-76, GoToGoalPosition 0x165640:159-177]. On the old code these took the allow-0
+    /// arm: hostile at once (or, GoToGoal, nothing but the damage), never the stagger.
+    #[test]
+    fn a_blast_staggers_searching_and_returning_guards() {
+        empty_data!(0x0700_0005, keep, d);
+        for (s, resume) in [(state::SEARCH_AREA, state::ATTACK), (state::HEARD_NOISE_AWARE, state::ATTACK),
+                (state::HEARD_NOISE_SUSPECT, state::ATTACK), (state::HEARD_NOISE_ALERT, state::ATTACK),
+                (state::GO_TO_GOAL, state::GO_TO_GOAL)] {
+            let mut rng = Rng::new(0x5eed);
+            let mut dr = drone_at([0.0, 1.0, 0.0]);
+            dr.health = 100.0;
+            dr.state = s;
+            dr.last_damage = 5.0;
+            dr.send(&d, &mut rng, 2, msg::EXPLOSION);
+            assert_eq!(dr.state, state::EXPLOSIVE_IMPACT, "state {s:#x}: the blast staggers (0x54)");
+            assert_eq!(dr.impact_resume, resume, "state {s:#x}: the stamped resume");
+        }
+    }
+
+    /// `NDrone2_DSTATE_StandFiddle` 0x1687c0 cases 6-9/0x17-0x19 → HandleImpact(SM+4, allow) [M
+    /// :31-49]: a blast staggers the fiddling guard, who then resumes the fiddle. On the old code
+    /// the state had no impact arm and the blast fell to GLOBAL (no case 9): no damage at all.
+    #[test]
+    fn a_blast_hits_a_fiddling_guard() {
+        empty_data!(0x0700_0005, keep, d);
+        let mut rng = Rng::new(0x5eed);
+        let mut dr = drone_at([0.0, 1.0, 0.0]);
+        dr.health = 100.0;
+        dr.state = state::STAND_FIDDLE;
+        dr.last_damage = 5.0;
+        dr.send(&d, &mut rng, 2, msg::EXPLOSION);
+        assert_eq!(dr.state, state::EXPLOSIVE_IMPACT, "the blast staggers the fiddler [M 0x1687c0:39-49]");
+        assert_eq!(dr.impact_resume, state::STAND_FIDDLE, "resume = SM+4, the fiddle [M 0x1687c0:47-48]");
+    }
+}
+
+#[cfg(test)]
+mod ai_volume_opponent_tests {
+    use super::tests::drone_at;
+    use super::*;
+
+    /// `Drone_ProcessOpponents` 0x1390c0:44-91: a drone whose opponent is another drone gets the
+    /// zone-0 factor at THAT drone's position (the :59-82 walk over `+0x170`'s obj+0x30), not
+    /// Bond's. An ally aiming at a guard who stands in a 0.5 shadow box reads 0.5 while Bond stands
+    /// in the open (the old code wrote Bond's 1.0), and keeps 0.5 when Bond steps into a 0.25 box
+    /// (the old code wrote 0.25). A guard on Bond reads Bond's factor in both.
+    #[test]
+    fn an_ally_reads_its_target_guards_shadow_box_not_bonds() {
+        let world = CollisionWorld::empty();
+        let tables = nf_formats::drone::DroneAnimData { states: Vec::new(), info: Vec::new(), tables: Vec::new() };
+        let props = nf_formats::drone::PropertyTables { descs: Vec::new(), masks: Vec::new(), types: Vec::new() };
+        let scripts = std::collections::HashMap::new();
+        let weapons = nf_formats::weapon::WeaponData { records: Vec::new(), ammo_cap: Vec::new(), ammo_raw: Vec::new() };
+        let seqs = std::collections::HashMap::new();
+        let skins = std::collections::HashMap::new();
+        let skeletons = std::collections::HashMap::new();
+        let nav = crate::nav::Network::default();
+        let covers = Vec::new();
+        let mut tuning = nf_formats::tuning::Tuning::default();
+        crate::tuning::read_tuning_vars(&mut tuning, 0x0700_0016);
+        let hitboxes = nf_formats::hitbox::CollisionBones { human: Vec::new(), astronaut: Vec::new() };
+        let bx = |c: V3, f: f32| crate::aivolume::AiVolume { m: crate::aivolume::matrix([0.0; 3], c), half: [2.0; 3], factor: f, kind: 0, placement: 0, src: None };
+        let volumes = vec![bx([20.0, 0.0, 20.0], 0.5), bx([-40.0, 0.0, -40.0], 0.25)];
+        let models = std::collections::HashMap::new();
+        let ai_points = Vec::new();
+        let d = Data { tables: &tables, props: &props, scripts: &scripts, weapons: &weapons, world: &world, level: 0x0700_0016,
+            sequences: &seqs, skins: &skins, skeletons: &skeletons, nav: &nav, covers: &covers, tuning: &tuning,
+            hitboxes: &hitboxes, volumes: &volumes, sfx: None, models: &models, surfaces: None, voices: None,
+            difficulty: 2, ai_points: &ai_points };
+        let mut ally = drone_at([0.0, 0.0, 0.0]);
+        ally.present = true;
+        ally.team = 2;
+        ally.opp_drone = Some(1);
+        let mut guard = drone_at([20.0, 0.0, 20.0]);
+        guard.present = true;
+        let mut drones = Drones::new(vec![ally, guard], Rng::new(0x5eed));
+        let mut player = Player::default();
+        player.pos = [-80.0, 0.0, -80.0];
+        drones.list[0].opp_drone = Some(1);
+        drones.tick_inner(&d, &player);
+        assert_eq!(drones.list[0].light, 0.5, "the target guard's box [M 0x1390c0:59-82]");
+        assert_eq!(drones.list[1].light, 1.0, "the guard on Bond: Bond in the open");
+        player.pos = [-40.0, 0.0, -40.0];
+        drones.list[0].opp_drone = Some(1);
+        drones.tick_inner(&d, &player);
+        assert_eq!(drones.list[0].light, 0.5, "Bond's box does not reach the ally's view of the guard");
+        assert_eq!(drones.list[1].light, 0.25, "the guard on Bond reads Bond's box [M 0x1390c0:19-39, :55-57]");
     }
 }

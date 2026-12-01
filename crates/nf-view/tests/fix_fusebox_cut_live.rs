@@ -39,7 +39,15 @@ fn take_burning_stance(sim: &mut nf_view::scene::Sim, box_pos: [f32; 3], wire: [
             Some(f) if (f - (box_pos[1] - 2.4)).abs() < 3.0 => {}
             _ => { eprintln!("[stance] candidate {c:?} skipped (floor {floor:?} not at box height)"); continue; }
         }
-        sim.bond.pos = spot;
+        {
+            // Root at least 1.1 above the floor under the stand: a placement whose spine crosses
+            // the floor plane gets the zero push [M Intersect_CylGeom 0x109da0 `fVar30 == 0.0`;
+            // L PCSX2 07000008 frame trace: DeltaP 0 every frame at the bolt-135 placement] and stays
+            // sunk, where the old round-to-nearest push lifted it to the rest height.
+            let at = spot;
+            let floor = sim.world.segment([at[0], at[1] + 0.5, at[2]], [at[0], at[1] - 2.0, at[2]]).map(|t| at[1] + 0.5 - 2.5 * t);
+            sim.bond.pos = match floor { Some(f) if at[1] - f < 1.1 => [at[0], f + 1.1, at[2]], _ => at };
+        }
         for _ in 0..60 { sim.step_bond(Input::default(), false, false, false); }
         // Slide horizontally toward the wire while the vertical gap allows it.
         for _ in 0..4 {

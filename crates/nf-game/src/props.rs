@@ -233,7 +233,7 @@ impl ScriptDestroy {
 /// is against the placed glist), in placement order. Objects whose gfx bounds are unset (anim-only
 /// meshes: min/max stay at the parser's ±1e7 sentinel) fall back to their collision triangles.
 /// The placement object's glist sphere radius (0 when it has no object).
-fn object_radius(level: &Level, m: usize, p: &nf_formats::placement::Placement) -> f32 {
+pub(crate) fn object_radius(level: &Level, m: usize, p: &nf_formats::placement::Placement) -> f32 {
     let obj = if p.by_hash() { level.by_hash.get(&p.hashcode).map(|&(map, object)| &level.maps[map].objects[object]) }
         else { level.maps[m].objects.get(p.index as usize) };
     obj.map_or(0.0, |o| if o.radius.is_finite() && o.radius > 0.0 { o.radius } else { 0.0 })
@@ -241,7 +241,7 @@ fn object_radius(level: &Level, m: usize, p: &nf_formats::placement::Placement) 
 
 /// The placement object's glist sphere centre through the object matrix — obj+0x80
 /// [M Control_BuildWorldSph 0x133070:19-29]; the same matrix `bounds` places the box with.
-fn object_centre(level: &Level, m: usize, p: &nf_formats::placement::Placement) -> V3 {
+pub(crate) fn object_centre(level: &Level, m: usize, p: &nf_formats::placement::Placement) -> V3 {
     let obj = if p.by_hash() { level.by_hash.get(&p.hashcode).map(|&(map, object)| &level.maps[map].objects[object]) }
         else { level.maps[m].objects.get(p.index as usize) };
     let Some(o) = obj else { return p.translation };

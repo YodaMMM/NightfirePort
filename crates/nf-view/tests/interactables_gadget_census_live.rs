@@ -200,7 +200,8 @@ fn census(archive: &str) -> Tally {
             }
             if sim.bond.icon_ctx != 2 { tried.push(format!("({:.1},{:.1},{:.1}) ctx {} (icon on-channel {on_ch:#x} {})", c[0], c[1], c[2], sim.bond.icon_ctx, sim.drones.channels.on(on_ch as u32))); continue; }
             if sim.bond.grapple.is_some() { t.broken.push(format!("{name}: grapple on before the fire (sister)")); break; }
-            let fire = |sim: &mut Sim| for _ in 0..30 {
+            // qclaw-bolt: the +0x44 = 20 release frame and the bolt's 0.6667-a-tick flight before the latch.
+            let fire = |sim: &mut Sim| for _ in 0..150 {
                 aim(sim, gp);
                 sim.step_bond(Default::default(), true, false, false);
                 if sim.bond.grapple.is_some() { break; }
@@ -222,7 +223,20 @@ fn census(archive: &str) -> Tally {
             match sim.bond.grapple.as_ref() {
                 Some(g) if len(sub(g.point, gp)) < 3.0 => { ok = true; break; }
                 Some(g) => tried.push(format!("({:.1},{:.1},{:.1}) latched another point ({:.1},{:.1},{:.1})", c[0], c[1], c[2], g.point[0], g.point[1], g.point[2])),
-                None => tried.push(format!("({:.1},{:.1},{:.1}) no latch", c[0], c[1], c[2])),
+                None => {
+                    // qclaw-bolt: a stance whose line to the point meets SOLID geometry (the kind every
+                    // round stops on — the flight trace's non-pass hit [M Collide_Update 0x1ea398:216-229])
+                    // short of the hook is not a claw spot at all: no aim from there reaches the point.
+                    // 0700000c point 0 (61.1, 12.3, -143.5): both arms see a down-facing cel-77
+                    // ceiling (surface 6) at y 8.65 under the hook.
+                    let h = sim.bond.head();
+                    let solid = sim.world.segment_flight_scoped(sim.world.find_cel(h), h, gp, true)
+                        .filter(|&t| t * len(sub(gp, h)) < len(sub(gp, h)) - 0.7);
+                    match solid {
+                        Some(t) => tried.push(format!("({:.1},{:.1},{:.1}) solid world at y {:.2} between: not a claw spot", c[0], c[1], c[2], h[1] + t * (gp[1] - h[1]))),
+                        None => tried.push(format!("({:.1},{:.1},{:.1}) no latch", c[0], c[1], c[2])),
+                    }
+                }
             }
             sim.bond.grapple = None;
             sim.bond.substate = nf_game::player::SS_WALK;

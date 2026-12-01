@@ -88,7 +88,7 @@ impl Fixture {
     }
 }
 
-fn bond_away() -> Player { Player { yaw: 0.0, pos: [0.0, -500.0, 0.0], target: [0.0, -499.5, 0.0], eye: [0.0, -499.0, 0.0], aim: [-1.0, 0.0, 0.0], sph: [0.0, -500.0, 0.0], capsule: ([0.0, -498.9, 0.0], [0.0, -500.0, 0.0]), hanging: false, body: Default::default(), cel: None, obj_cel: None, move_local: [0.0; 2], riding: false, crouched: false } }
+fn bond_away() -> Player { Player { yaw: 0.0, pos: [0.0, -500.0, 0.0], target: [0.0, -499.5, 0.0], eye: [0.0, -499.0, 0.0], aim: [-1.0, 0.0, 0.0], sph: [0.0, -500.0, 0.0], capsule: ([0.0, -498.9, 0.0], [0.0, -500.0, 0.0]), hanging: false, body: Default::default(), cel: None, obj_cel: None, move_local: [0.0; 2], riding: false, crouched: false, disabled: false } }
 
 /// The frame of the first op-4 kind-2 command with the given event arg in `hash`.
 fn event_frame(d: &Data, hash: u32, arg: u16) -> Option<(u32, u32)> {
@@ -414,4 +414,108 @@ fn tertiary_event_throws_the_grenade() {
     assert_eq!(sim.grenades.len(), 1, "PlaceTertiary = ThrowGrenade");
     assert_eq!(sim.list[gi].grenade_count, 1, "the throw spent one grenade");
     assert_eq!(sim.grenades[0].owner, gi);
+}
+
+/// A frame of `hash` that carries no command at all, at least `min` and below the script's end.
+fn quiet_frame(d: &Data, hash: u32, min: u32) -> u32 {
+    let s = d.scripts.get(&hash).expect("script on the level");
+    (min.max(2)..s.length as u32 - 1).find(|f| !s.commands.iter().any(|c| c.op != 0 && c.args.first().map(|a| *a as u32) == Some(*f)))
+        .expect("a quiet frame")
+}
+
+/// The first script of the level whose only kind-2 event in `(f - 1, f]` is `arg`, with no other
+/// command at that frame: `(hash, f)`.
+fn lone_event(d: &Data, arg: u16) -> Option<(u32, u32)> {
+    let mut hs: Vec<_> = d.scripts.keys().copied().collect();
+    hs.sort();
+    hs.into_iter().find_map(|h| {
+        let s = &d.scripts[&h];
+        s.commands.iter().find_map(|c| match (c.op, c.args.as_slice()) {
+            (4, [f, 2, a, ..]) if *a == arg && *f >= 3 && (*f as u32) + 1 < s.length as u32 => Some(*f as u32),
+            _ => None,
+        }).filter(|f| s.commands.iter().filter(|c| c.op != 0 && c.args.first().map(|a| *a as u32) == Some(*f)).count() == 1).map(|f| (h, f))
+    })
+}
+
+/// A drone ready for a forced-script tick (the fixtures above) whose playing script sits on a quiet
+/// frame of 060002b9, plus one script fading out of a blend (`AnimScriptAppendBlend`) whose next
+/// tick crosses `frame`.
+fn fading(l: &Fixture, d: &Data, fade: u32, frame: u32) -> (Drones, usize) {
+    let mut sim = l.sim(l.level_drones());
+    sim.tick(d, &bond_away());
+    let gi = sim.list.iter().position(|dr| dr.health > 0.0 && !dr.corpse).unwrap();
+    let g = &mut sim.list[gi];
+    g.state = state::SURRENDERED;
+    g.health = 100.0;
+    let q = quiet_frame(d, 0x0600_02b9, 12);
+    play_frame(g, 0x0600_02b9, q);
+    let looping = d.scripts[&fade].looping;
+    // Outgoing time is the float script time; the next tick's window is (frame − 1, frame].
+    g.anim.outgoing = vec![nf_game::anim::Outgoing { script: fade, time: (frame - 1) as f32, speed: 1.0, looping, clock: 10.0, length: 10.0, unyaw: 0.0 }];
+    g.anim.blend_out = true;
+    (sim, gi)
+}
+
+/// A script fading out of a blend keeps running its commands: `AnimObjectUpdate` 0x1befd8:137-153
+/// ticks every script in the object's list through `AnimScriptTick` → `AnimProcessScriptCmds`, and
+/// `DroneAnim_SetHTAnim` 0x13b1c8:84-88 leaves the replaced script's OnEvent = `DroneAnim_EventFunc`
+/// [M]. The fire-flag clear 0x10 has no `+0x530` gate, so a fading fire anim still clears
+/// `+0x20` / `+0x21` [M 0x13b750 case 0x10]; the punch (10) is gated on `script == +0x530` and does
+/// not fire from the fading script [M 0x13b750 cases 5 / 10].
+#[test]
+fn fading_script_runs_its_ungated_events_only() {
+    let Some(l) = Fixture::load("07000005.bin", 0x0700_0005) else { eprintln!("skip: NF_ISO not set"); return };
+    let d = l.data();
+    let (hash, f) = lone_event(&d, 0x10).expect("a script with a lone 0x10 event");
+    let (mut sim, gi) = fading(&l, &d, hash, f);
+    sim.list[gi].event_20 = true;
+    sim.list[gi].event_21 = true;
+    sim.tick(&d, &bond_away());
+    assert!(!sim.list[gi].event_20 && !sim.list[gi].event_21, "the fading {hash:08x}'s frame-{f} 0x10 clears both fire flags");
+
+    // The punch from the fading 060002ba (arg 10 at its frame): Bond in range and in front, no hit.
+    let Some((pf, _)) = event_frame(&d, 0x0600_02ba, 10) else { panic!("060002ba carries no arg-10 event") };
+    let (mut sim, gi) = fading(&l, &d, 0x0600_02ba, pf);
+    let gpos = sim.list[gi].pos;
+    sim.list[gi].yaw = 0.0;
+    sim.list[gi].weapon = 1;
+    let mut player = bond_away();
+    player.pos = [gpos[0], gpos[1], gpos[2] + 1.5];
+    player.target = [player.pos[0], player.pos[1] + 0.5, player.pos[2]];
+    player.eye = [player.pos[0], player.pos[1] + 1.0, player.pos[2]];
+    player.sph = player.pos;
+    player.capsule = ([player.pos[0], player.pos[1] + 1.086, player.pos[2]], player.pos);
+    for _ in 0..3 { sim.tick(&d, &player); }
+    assert!(sim.player_hits.is_empty(), "a fading script's punch event is gated off: {:?}", sim.player_hits);
+}
+
+/// Every fired op-1 sound of a guard's body script draws `Rand_Rand(500)` for its pitch
+/// (`AnimProcessScriptCmds` 0x1c1b38 case 1 [M]), from the playing script and from a fading one.
+/// 060002ba (07000005) plays sound 322 at its op-1 frame: the tick crossing it makes exactly one
+/// draw more than the same tick on a quiet frame.
+#[test]
+fn body_script_sounds_draw_the_pitch_rand() {
+    let Some(l) = Fixture::load("07000005.bin", 0x0700_0005) else { eprintln!("skip: NF_ISO not set"); return };
+    let d = l.data();
+    let s = &d.scripts[&0x0600_02ba];
+    let sf = s.commands.iter().find_map(|c| (c.op == 1).then(|| c.args[0] as u32)).expect("060002ba plays a sound");
+    let quiet = quiet_frame(&d, 0x0600_02ba, sf + 3);
+    let draws = |frame: u32, fade: bool| -> u64 {
+        let (mut sim, gi) = if fade { fading(&l, &d, 0x0600_02ba, frame) } else {
+            let mut sim = l.sim(l.level_drones());
+            sim.tick(&d, &bond_away());
+            let gi = sim.list.iter().position(|dr| dr.health > 0.0 && !dr.corpse).unwrap();
+            let g = &mut sim.list[gi];
+            g.state = state::SURRENDERED;
+            g.health = 100.0;
+            play_frame(g, 0x0600_02ba, frame);
+            (sim, gi)
+        };
+        let _ = gi;
+        let before = sim.rng.draws;
+        sim.tick(&d, &bond_away());
+        sim.rng.draws - before
+    };
+    assert_eq!(draws(sf, false), draws(quiet, false) + 1, "the playing script's sound at frame {sf} draws once");
+    assert_eq!(draws(sf, true), draws(quiet, true) + 1, "the fading script's sound at frame {sf} draws once");
 }

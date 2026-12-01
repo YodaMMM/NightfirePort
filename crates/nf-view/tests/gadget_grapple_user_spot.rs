@@ -84,17 +84,20 @@ fn the_q_claw_holds_while_held_and_releases_on_the_button_up() {
     }
     // HOLD the fire through latch + reel + hang: it must never detach while held.
     let mut hung = false;
+    let mut latched = false;
     for _ in 0..1200 {
         let (turn, look) = aim_inputs(&scene, target);
         scene.sim.as_mut().unwrap().step_bond(Input { turn, look, ..Default::default() }, true, false, false);
         let sim = scene.sim.as_ref().unwrap();
-        if sim.bond.grapple.as_ref().map(|g| g.phase) == Some(2) {
-            let d = dist(sim.bond.pos, target);
-            if d < 2.5 { hung = true; break; }
+        // qclaw-bolt: the latch waits for the bolt's flight [M Bullet_Delete 0x12e660:50-55].
+        latched |= sim.bond.grapple.is_some();
+        if let Some(g) = sim.bond.grapple.as_ref() {
+            // Bond hangs within 2.0 of the bolt's stop on the hook [M 0x192860:92-93].
+            if g.phase == 2 && dist(sim.bond.pos, g.point) < 2.0 { hung = true; break; }
         }
         assert!(sim.bond.substate == nf_game::player::SS_GRAPPLE || sim.bond.substate == nf_game::player::SS_WALK,
             "the grapple never leaves the substate while the fire is held");
-        if sim.bond.substate == nf_game::player::SS_WALK && sim.bond.grapple.is_none() {
+        if latched && sim.bond.substate == nf_game::player::SS_WALK && sim.bond.grapple.is_none() {
             panic!("the grapple detached while the fire was HELD (the pre-fix polarity)");
         }
     }

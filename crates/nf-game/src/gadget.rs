@@ -410,14 +410,22 @@ mod tests {
         assert_eq!(pick_decryptor_lock([8.5, 0.0, 0.0], [1.0, 0.0, 0.0], [8.5, 0.0, 0.0], &laser_locks, &world, 4.0), None);
     }
 }
-// ---- the Q-Claw grapple (0x4A/0x4C, substate 2) ----------------------------------------------------
+// ---- the Q-Claw grapple (0x50/0x51, substate 2) ----------------------------------------------------
 
 /// A grapple point (placement 0x3A, `Grapple_Create` 0x198298 — the class-0x51 object, the world
 /// sphere like the ladders [M Control_BuildWorldSph 0x133070]).
 #[derive(Clone, Debug)]
 pub struct GrapplePoint {
+    /// The world-sphere centre obj+0x80: the glist sphere centre (glist+0x10) through the object
+    /// matrix obj+0x90 [M Control_BuildWorldSph 0x133070:24-35] — the window the bolt's pick tests.
     pub pos: V3,
+    /// obj+0x8C: glist+0x1C × |obj+0xE8| (1.0 — `Grapple_Create` sets no scale) [M 0x133070:36].
     pub radius: f32,
+    /// obj+0x30: the placement translation — the point the claw's auto-aim steers the shot at
+    /// (`Player_AutoAim` reads obj+0x30 for a class other than 2/3 [M 0x1a7c98:113-120]); the live
+    /// 07000014 bolt flew along spawn → #626's translation, not its sphere centre [L PCSX2
+    /// 2026-11-29, live-1129-qclaw: dir (0.0138, 0.9993, −0.0141) vs (0.0134, 0.9998, −0.0138)].
+    pub origin: V3,
 }
 
 impl GrapplePoint {
@@ -426,10 +434,14 @@ impl GrapplePoint {
         let mut out = Vec::new();
         for p in placements.iter() {
             if p.flags & 0xff != 0x3a { continue; }
-            let (centre, radius) = object(p).unwrap_or((p.translation, 1.0));
+            let (centre, radius) = object(p).unwrap_or(([0.0; 3], 1.0));
+            // `control_create_object(0, pos, rot, 0)`'s quaternion-0 arm builds obj+0x90 with
+            // View_RotTransMatrix [M Grapple_Create 0x198298:6; 0x1344e0:26-29].
+            let mx = nf_formats::placement::view_rot_trans_matrix(p.rotation, p.translation);
             out.push(GrapplePoint {
-                pos: [p.translation[0] + centre[0], p.translation[1] + centre[1], p.translation[2] + centre[2]],
+                pos: nf_formats::placement::transform(&mx, centre),
                 radius,
+                origin: p.translation,
             });
         }
         out
@@ -445,36 +457,83 @@ impl GrapplePoint {
 /// the rope mesh is render-side (bldata.md:56/59 flag +0x140/+0x158 as the not-ported fields).
 #[derive(Clone, Debug)]
 pub struct GrappleState {
-    /// The point Bond hangs from (`+0x14C`'s object position + `+0xC0`'s offset [M 0x192860 tail]).
+    /// The point Bond hangs from: `BL+0x140`, the claw BOLT's own position when it stopped on the
+    /// hook (`bullet+0xC0`, handed over by `Bullet_Delete` 0x12e660:55 → `Player_SetGrapplePoint`
+    /// 0x195da0:16-20), not the hook's centre.
     pub point: V3,
-    /// `+0x15C`: 1 = reeling, 2 = hanging.
+    /// `+0x15C`: 1 = reeling, 2 = hanging, 4 = leaving (the walk next tick).
     pub phase: u8,
     /// `+0x150`: the reel speed accumulator (0.05/tick up to 1.5 single-player [M 0x192860:96-104]).
     pub pull: f32,
+    /// The match is multiplayer (`MPSettings+0x180 != 0`, the word `Player_SSGrapple` reads for its
+    /// reel cap and its line-of-sight drop [M 0x192860:85-100]): the pull caps at 0.5 instead of
+    /// 1.5 and a blocked line to the point ends the reel.
+    pub mp: bool,
+    /// `BL+0x15E`: the reel's grounded-exit hold. `Player_SetGrapplePoint` 0x195da0 stores 15;
+    /// `Player_SSGrapple` counts it down by one at the top of every tick while non-zero
+    /// [M 0x192860:51-52]. The feet exit waits for it to reach 0 [M :89].
+    pub timer: u16,
+    /// The feet flag (`AnimObj+0x60 & 8`) the collision pass left for the next reel tick:
+    /// `Player_CollisionHandler` 0x1949a8 runs `Player_FeetOnPoint` for every substate but the
+    /// climb [M 0x1949a8:33/75-77], so a reeling Bond's feet are probed each tick.
+    pub feet: bool,
 }
 
-/// The fire-time point selection: the nearest point whose sphere the aim ray touches within
-/// `max_dist`. The game's test is a physical one: the claw's bolt (a flying bullet whose object
-/// radius is 1.0 [M Bullet_init 0x12c5a0:92 — `obj+0xe8 = 1.0`, never overridden]) sweeps the ray
-/// and its death check is the travelled-distance cap `weapon_data+0x1c` [M Bullet_update
-/// 0x12e7b0:158], so the acceptance window is the point's sphere grown by the bolt's radius.
-/// The latch happens only where the bolt DIES on the class-0x51 object [M Bullet_Delete
-/// 0x12e660:50-55], so anything solid short of that contact takes the bolt first: `clear` is the
-/// bullet ray from the fire point to where the bolt would first touch the point's sphere.
-/// The callers pass the DYNAMIC half of that ray (0700000a's closed store-room lid under #785, a
-/// shut door): the static half and the context-2 fire gate [M Player_WeaponFiring 0x1a5460:515-526]
-/// wait on 07000014's walk, whose only proven crossing fires from under the east duct's roof.
+impl GrappleState {
+    /// The state `Player_SetGrapplePoint` 0x195da0 leaves: the point, phase 1 (`+0x15C = 1`), the
+    /// hold 15 (`+0x15E = 0xF`), the pull 0 (`+0x150 = 0`) [M 0x195da0:13-24].
+    pub fn latch(point: V3) -> GrappleState {
+        GrappleState { point, phase: 1, pull: 0.0, mp: false, timer: 15, feet: false }
+    }
+}
+
+/// The reel's pull cap: `fVar10 = MPSettings+0x180 == 0 ? 1.5 : 0.5` [M Player_SSGrapple
+/// 0x192860:96-100] — a multiplayer reel tops out at a third of the single-player speed.
+pub fn grapple_pull_cap(mp: bool) -> f32 {
+    if mp { 0.5 } else { 1.5 }
+}
+
+/// Whether a weapon record's bullet is the claw bolt: `weapon_data+0x70 & 0x40`, the bit
+/// `Bullet_Delete` 0x12e660:33 branches on (the latch and the BL+0x160 clear) [M; L the claw
+/// records 0x50/0x51 carry +0x70 = 0x40].
+pub fn is_claw_bolt(wd: &nf_formats::weapon::WeaponData, w: u16) -> bool {
+    wd.records.get(w as usize).is_some_and(|r| u32::from_le_bytes(r[0x70..0x74].try_into().unwrap()) & 0x40 != 0)
+}
+
+/// The claw bolt's hook contact on one flight tick: `Collide_PickObj` 0x1eae80's 0x200/0x201 arm
+/// [M :91-107] — the closest point of the tick's pick segment `a → b` to the object's world-sphere
+/// centre (obj+0x80) hits when it lies inside the sphere's own radius (obj+0x8C). No bolt radius
+/// grows the window. Returns the nearest such hook (its index) and the closest point's distance
+/// along the segment, in units from `a`.
+pub fn claw_hook_contact(points: &[GrapplePoint], a: V3, b: V3) -> Option<(usize, f32)> {
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    let len = ab2.sqrt();
+    let mut best: Option<(usize, f32)> = None;
+    for (i, p) in points.iter().enumerate() {
+        let ap = [p.pos[0] - a[0], p.pos[1] - a[1], p.pos[2] - a[2]];
+        let t = if ab2 < 1e-12 { 0.0 } else { ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / ab2).clamp(0.0, 1.0) };
+        let c = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t];
+        let d2 = (c[0] - p.pos[0]).powi(2) + (c[1] - p.pos[1]).powi(2) + (c[2] - p.pos[2]).powi(2);
+        if d2 >= p.radius * p.radius { continue; } // [M 0x1eae80:105 — `r² <= d²` returns]
+        let u = t * len;
+        if best.is_none_or(|(_, bu)| u < bu) { best = Some((i, u)); }
+    }
+    best
+}
+
+/// The aim pre-check (no flight, no world): the nearest hook whose own sphere the aim ray from
+/// `from` along `dir` passes through within `max_dist` — the window the bolt's segments test
+/// [M Collide_PickObj 0x1eae80:91-107], so an aim this misses never latches. `clear` vets the ray
+/// from `from` to the hook's sphere entry (callers pass a world or door test).
 pub fn pick_grapple_point(points: &[GrapplePoint], from: V3, dir: V3, max_dist: f32, clear: impl Fn(V3, V3) -> bool) -> Option<V3> {
-    const BOLT_RADIUS: f32 = 1.0; // [M 0x12c5a0:92]
     let mut best: Option<(f32, V3)> = None;
     for p in points {
         let Some(t) = ray_closest_t(from, dir, p.pos, max_dist) else { continue };
         let closest = [from[0] + dir[0] * t, from[1] + dir[1] * t, from[2] + dir[2] * t];
         let d2 = (closest[0] - p.pos[0]).powi(2) + (closest[1] - p.pos[1]).powi(2) + (closest[2] - p.pos[2]).powi(2);
-        let reach = p.radius + BOLT_RADIUS;
-        if d2 > reach * reach { continue; }
-        // The bolt's first contact with the grown sphere, along the (unit) aim.
-        let touch = (t - (reach * reach - d2).sqrt()).max(0.0);
+        if d2 >= p.radius * p.radius { continue; }
+        let touch = (t - (p.radius * p.radius - d2).sqrt()).max(0.0);
         let stop = [from[0] + dir[0] * touch, from[1] + dir[1] * touch, from[2] + dir[2] * touch];
         if !clear(from, stop) { continue; }
         if best.is_none_or(|(bt, _)| t < bt) { best = Some((t, p.pos)); }
@@ -482,49 +541,9 @@ pub fn pick_grapple_point(points: &[GrapplePoint], from: V3, dir: V3, max_dist: 
     best.map(|(_, pos)| pos)
 }
 
-/// The claw bolt's latch with the world in the way. The bolt is a straight-flying round (the claw
-/// records carry no gravity bit, `+0x6c & 8` [L ee_start_05.bin: 0x50's +0x6c = 0x4000]) whose
-/// collision pass stops it on the FIRST non-pass contact along its path: the contacts are sorted
-/// by distance [M Collide_Update 0x1ea398 — the hit list's `QuickSort`] and
-/// `Bullet_CollisionHandler` 0x12ce80 ends the flight (state 2) on the first contact whose pass
-/// bit is clear [M 0x12ce80:117-179]. The claw latches only when that contact is the class-'Q'
-/// grapple object [M Bullet_Delete 0x12e660:42-55 — state 2 and the head contact's +0x58 class
-/// 'Q']; a wall, floor or ceiling first means no latch. The pass contacts are the ones every
-/// flying round passes — the hit's +0x51 bit 1 (a glist node flagged 0x40, or a surface byte with
-/// 0x40 or 0x80 [M Collide_Intersect 0x1ebaa8:93-97, :143-144, :304-310]) and glass (surface
-/// 0x10) for a record with `+0x6c & 0x800` clear [M 0x12ce80:136-139] — exactly the player
-/// rounds' `segment_flight_scoped` trace. (The surface 0x40/0x80 re-test that the handler skips
-/// for the claw ids 0x50/0x51 [M 0x12ce80:145-160] changes nothing: those surfaces already carry
-/// the bit-1 pass.)
-///
-/// `world_stop` is that trace's first stop in units along `dir` from `from` (None = clear). A
-/// point is entered where the bolt's path meets its sphere grown by the bolt radius (the window
-/// `pick_grapple_point` accepts); the bolt latches the point it enters first, when it enters it
-/// before the world stop.
-pub fn pick_grapple_point_walled(points: &[GrapplePoint], from: V3, dir: V3, max_dist: f32, world_stop: Option<f32>) -> Option<V3> {
-    const BOLT_RADIUS: f32 = 1.0; // [M 0x12c5a0:92] — the window pick_grapple_point uses
-    let ab2 = dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2];
-    if ab2 < 1e-9 { return None; }
-    let len = ab2.sqrt();
-    let mut best: Option<(f32, V3)> = None;
-    for p in points {
-        let Some(t) = ray_closest_t(from, dir, p.pos, max_dist) else { continue };
-        let closest = [from[0] + dir[0] * t, from[1] + dir[1] * t, from[2] + dir[2] * t];
-        let d2 = (closest[0] - p.pos[0]).powi(2) + (closest[1] - p.pos[1]).powi(2) + (closest[2] - p.pos[2]).powi(2);
-        let reach = p.radius + BOLT_RADIUS;
-        if d2 > reach * reach { continue; }
-        // The entry along the path, in units (the start may already sit inside the window).
-        let enter = (t * len - (reach * reach - d2).sqrt()).max(0.0);
-        if best.is_none_or(|(bt, _)| enter < bt) { best = Some((enter, p.pos)); }
-    }
-    let (enter, pos) = best?;
-    if world_stop.is_some_and(|w| w < enter) { return None; }
-    Some(pos)
-}
-
 /// The claw bolt's world stop along `from → from + dir·range`: the flying round's own trace
 /// (`CollisionWorld::segment_flight_scoped` from the start cel, the glass pass on for a record
-/// with `+0x6c & 0x800` clear), in units. See [`pick_grapple_point_walled`].
+/// with `+0x6c & 0x800` clear), in units.
 pub fn grapple_bolt_world_stop(world: &crate::world::CollisionWorld, cell: Option<usize>, from: V3, dir: V3, range: f32, glass: bool) -> Option<f32> {
     let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
     if len < 1e-6 || range <= 0.0 { return None; }
@@ -556,34 +575,42 @@ fn ray_closest_t(a: V3, dir: V3, p: V3, max_dist: f32) -> Option<f32> {
 }
 
 /// One tick of the grapple substate [M Player_SSGrapple 0x192860]. The fire polarity is the game's
-/// own and it is the opposite of a press-to-release model: phase 1 (the reel) reads NO fire input
-/// at all [M 0x192860:79-121 — the exits are the MP line-of-sight miss, the rope-fire anim done
-/// with the 15-tick timer expired, and the arrival < 2.0]; the pull accumulates 0.05/tick up to
-/// **1.5 single-player** [M 0x192860:96-104 — `fVar10 = 1.5` when `MPSettings == 0`], and the
-/// arrival < 2.0 hangs [M 0x192860:91-94]. Phase 2 (the hang) holds while the fire is HELD and
-/// detaches the tick it is RELEASED [M 0x192860:56-66 — `Input_Action(9,1)` non-zero commits the
-/// wish velocity +0x10..0x1F → +0x20..0x2F and stays; zero → phase 4]. Returns whether the grapple
-/// detached this tick.
-pub fn grapple_tick(pos: &mut V3, state: &mut GrappleState, fire: bool) -> bool {
+/// own: phase 1 (the reel) reads NO fire input [M 0x192860:79-121]; the pull accumulates 0.05/tick
+/// up to **1.5 single-player** [M 0x192860:96-104], and the arrival < 2.0 hangs [M :92-93].
+/// Phase 2 (the hang) holds while the fire is HELD and detaches the tick it is RELEASED
+/// [M 0x192860:56-66]. Returns whether the grapple detached this tick.
+///
+/// The reel's feet exit [M 0x192860:85-90 → :65 phase 4, then :68-72 the next tick's
+/// `Player_ChangeSubState(0)`]: the feet flag (`AnimObj+0x60 & 8`, last tick's
+/// `Player_FeetOnPoint` — `state.feet`) with the 15-tick hold `+0x15E` run out. The hold counts
+/// down first, every tick [M :51-52]. The same test's multiplayer half: in a multiplayer match,
+/// `Collide_LineOfSight(obj+0x30, point, …, 8)` failing (`los_clear(pos, point)` false — the
+/// caller's ray) ends the reel too [M :85-88]; single-player never casts it (the `||`
+/// short-circuit on the MP word). The pull caps at 0.5 in a match [M :96-104].
+pub fn grapple_tick(pos: &mut V3, state: &mut GrappleState, fire: bool, los_clear: impl FnOnce(V3, V3) -> bool) -> bool {
+    if state.timer != 0 { state.timer -= 1; } // [M 0x192860:51-52]
     match state.phase {
         1 => {
-            // The reel: no fire test [M 0x192860:79-121]; the pull cap is 1.5 single-player.
-            state.pull = (state.pull + 0.05).min(1.5);
+            if (state.mp && !los_clear(*pos, state.point)) || (state.feet && state.timer == 0) {
+                state.phase = 4; // [M :65]
+                return false;
+            }
+            state.pull = (state.pull + 0.05).min(grapple_pull_cap(state.mp));
             let d = [state.point[0] - pos[0], state.point[1] - pos[1], state.point[2] - pos[2]];
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
             if len < 2.0 {
-                state.phase = 2; // the hang [M 0x192860:91-94]
+                state.phase = 2; // the hang [M 0x192860:92-93]
             } else {
                 let step = state.pull / len;
                 for k in 0..3 { pos[k] += d[k] * step; }
             }
             false
         }
-        2 => {
-            // The hang: HELD fire stays (the velocity commit [M 0x192860:57-62]); the RELEASE
-            // detaches [M 0x192860:64-66 — phase 4]. The return is the detach.
-            !fire
-        }
+        // The hang: HELD fire stays (the velocity commit [M 0x192860:57-62]); the RELEASE
+        // detaches [M 0x192860:64-66 — phase 4]. The return is the detach.
+        2 => !fire,
+        // Phase 4: back to the walk substate [M 0x192860:68-72].
+        4 => true,
         _ => false,
     }
 }
@@ -594,84 +621,154 @@ mod grapple_tests {
 
     #[test]
     fn grapple_reels_bond_to_the_point_and_hangs_while_the_fire_is_held() {
-        let points = vec![GrapplePoint { pos: [10.0, 20.0, 0.0], radius: 2.0 }];
-        let Some(point) = pick_grapple_point(&points, [0.0, 12.0, 0.0], [1.0, 1.0, 0.0].map(|v| v / 2f32.sqrt().powi(2) * 2f32.sqrt()), 100.0, |_, _| true) else {
-            panic!("the aim ray through the point's sphere picks it");
-        };
-        let mut state = GrappleState { point, phase: 1, pull: 0.0 };
+        let point = [10.0f32, 20.0, 0.0];
+        let mut state = GrappleState::latch(point);
         let mut pos = [0.0f32, 12.0, 0.0];
         let mut ticks = 0;
-        // The reel runs with the fire HELD (phase 1 reads no fire input [M 0x192860:79-121]).
         while state.phase == 1 && ticks < 600 {
-            grapple_tick(&mut pos, &mut state, true);
+            grapple_tick(&mut pos, &mut state, true, |_, _| true);
             ticks += 1;
         }
-        assert_eq!(state.phase, 2, "the reel arrives (the distance < 2.0 [M 0x192860:91-94])");
+        assert_eq!(state.phase, 2, "the reel arrives (the distance < 2.0 [M 0x192860:92-93])");
         let d = ((pos[0] - point[0]).powi(2) + (pos[1] - point[1]).powi(2) + (pos[2] - point[2]).powi(2)).sqrt();
         assert!(d < 2.5, "Bond hangs within reach of the point (got {d:.2})");
-        // The hang holds while the fire stays held [M 0x192860:57-62].
-        for _ in 0..30 { assert!(!grapple_tick(&mut pos, &mut state, true), "held fire must NOT detach"); }
-        // The RELEASE detaches [M 0x192860:64-66].
-        assert!(grapple_tick(&mut pos, &mut state, false), "the fire release detaches");
+        for _ in 0..30 { assert!(!grapple_tick(&mut pos, &mut state, true, |_, _| true), "held fire must NOT detach"); }
+        assert!(grapple_tick(&mut pos, &mut state, false, |_, _| true), "the fire release detaches");
     }
 
     #[test]
-    fn grapple_acceptance_is_the_bolt_sweep_and_the_range_is_weapon_data() {
-        // The bolt's radius grows the window: a ray passing 1.2 from a radius-0.64 point misses a
-        // bare ray but the game's bolt (radius 1.0 [M 0x12c5a0:92]) hits.
-        let points = vec![GrapplePoint { pos: [10.0, 0.0, 0.0], radius: 0.64 }];
-        let dir = [10.0f32, 1.2, 0.0].map(|v| v / (10.0f32 * 10.0 + 1.2 * 1.2).sqrt());
-        assert!(pick_grapple_point(&points, [0.0, 0.0, 0.0], dir, 100.0, |_, _| true).is_some(),
-            "the bolt sweep (radius 1.0) accepts a 1.2-unit pass");
-        // The range is the record's own weapon_data+0x1c [M 0x12e7b0:158; L ee_start_05.bin]:
-        // 50.0 for the claw (0x50), 100.0 for the upgrade (0x51).
+    fn the_reel_ends_on_grounded_feet_only_after_the_hold() {
+        // [M Player_SSGrapple 0x192860:51-52, :85-90 → :65, :68-72; Player_SetGrapplePoint
+        // 0x195da0:23 — the hold 15]. Feet down from the first tick: the exit waits for the hold.
+        let mut state = GrappleState::latch([100.0, 0.0, 0.0]);
+        let mut pos = [0.0f32; 3];
+        for t in 1..=14 {
+            state.feet = true;
+            assert!(!grapple_tick(&mut pos, &mut state, true, |_, _| true));
+            assert_eq!(state.phase, 1, "tick {t}: the hold is still up");
+        }
+        state.feet = true;
+        assert!(!grapple_tick(&mut pos, &mut state, true, |_, _| true));
+        assert_eq!(state.phase, 4, "tick 15: hold out + feet down → phase 4");
+        assert!(grapple_tick(&mut pos, &mut state, true, |_, _| true), "phase 4 detaches the next tick");
+        let mut state = GrappleState::latch([100.0, 0.0, 0.0]);
+        for _ in 0..40 { grapple_tick(&mut pos, &mut state, true, |_, _| true); }
+        assert_eq!(state.phase, 1, "feet up: no exit");
+    }
+
+    #[test]
+    fn the_reel_drops_on_a_blocked_line_only_in_a_match() {
+        // [M Player_SSGrapple 0x192860:85-88]: single-player never casts the line (the `||`
+        // short-circuit on MPSettings+0x180); in a match a blocked line ends the reel at once.
+        let mut pos = [0.0f32; 3];
+        let mut state = GrappleState::latch([100.0, 0.0, 0.0]);
+        grapple_tick(&mut pos, &mut state, true, |_, _| panic!("single-player casts no line"));
+        assert_eq!(state.phase, 1);
+        let mut state = GrappleState { mp: true, ..GrappleState::latch([100.0, 0.0, 0.0]) };
+        grapple_tick(&mut pos, &mut state, true, |_, _| true);
+        assert_eq!(state.phase, 1, "MP: a clear line keeps reeling");
+        grapple_tick(&mut pos, &mut state, true, |_, _| false);
+        assert_eq!(state.phase, 4, "MP: a blocked line -> phase 4");
+    }
+
+    #[test]
+    fn a_multiplayer_reel_caps_its_pull_at_half_a_unit_per_tick() {
+        // [M Player_SSGrapple 0x192860:96-104]: pull += 0.05 per reel tick, capped at 1.5 when
+        // MPSettings+0x180 == 0 and at 0.5 in a multiplayer match. A point 100 units straight up.
+        for (mp, cap) in [(false, 1.5f32), (true, 0.5f32)] {
+            let mut state = GrappleState { mp, ..GrappleState::latch([0.0, 100.0, 0.0]) };
+            let mut pos = [0.0f32, 0.0, 0.0];
+            for _ in 0..40 { grapple_tick(&mut pos, &mut state, true, |_, _| true); }
+            assert!((state.pull - cap).abs() < 1e-5, "mp {mp}: the pull settles at {cap}, got {}", state.pull);
+            let y0 = pos[1];
+            grapple_tick(&mut pos, &mut state, true, |_, _| true);
+            assert!((pos[1] - y0 - cap).abs() < 1e-4, "mp {mp}: a capped reel tick moves {cap}, got {}", pos[1] - y0);
+        }
+    }
+
+    #[test]
+    fn the_hook_contact_is_the_hooks_own_sphere_on_the_tick_segment() {
+        // [M Collide_PickObj 0x1eae80:91-107]: closest point of the segment inside obj+0x8C.
+        let points = vec![GrapplePoint { pos: [10.0, 0.0, 0.0], radius: 0.64, origin: [10.0, -0.3, 0.0] }];
+        let (i, u) = claw_hook_contact(&points, [0.0, 0.0, 0.0], [20.0, 0.0, 0.0]).expect("through the centre");
+        assert_eq!(i, 0);
+        assert!((u - 10.0).abs() < 1e-4);
+        // A pass 1.2 off the centre: inside the old grown window (0.64 + 1.0), outside the hook.
+        assert!(claw_hook_contact(&points, [0.0, 1.2, 0.0], [20.0, 1.2, 0.0]).is_none(),
+            "no bolt radius: a 1.2 skim misses a 0.64 hook");
+        assert!(claw_hook_contact(&points, [0.0, 0.0, 0.0], [9.0, 0.0, 0.0]).is_none(), "stops short");
+        let (_, u) = claw_hook_contact(&points, [8.5, 0.0, 0.0], [9.5, 0.0, 0.0]).expect("the end sits inside");
+        assert!((u - 1.0).abs() < 1e-4);
+        assert!(pick_grapple_point(&points, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 50.0, |_, _| true).is_some());
+        let skim = [10.0f32, 1.2, 0.0].map(|v| v / (100.0f32 + 1.44).sqrt());
+        assert!(pick_grapple_point(&points, [0.0, 0.0, 0.0], skim, 50.0, |_, _| true).is_none());
+    }
+
+    #[test]
+    fn grapple_range_is_weapon_data() {
         let mut records = vec![[0u8; 0x10c]; 0x60];
         for (i, rng) in [(0x4ausize, 5.0f32), (0x4c, 10.0), (0x50, 50.0), (0x51, 100.0)] {
             records[i][0x1c..0x20].copy_from_slice(&rng.to_le_bytes());
         }
+        records[0x50][0x70..0x74].copy_from_slice(&0x40u32.to_le_bytes());
         let wd = nf_formats::weapon::WeaponData { records, ammo_cap: Vec::new(), ammo_raw: Vec::new() };
         assert_eq!(grapple_range(&wd, 0x50), 50.0);
         assert_eq!(grapple_range(&wd, 0x51), 100.0);
-        assert_eq!(grapple_range(&wd, 0x4a), 5.0, "the Stunner's own range — the old claw claim");
-        // Beyond the range the bolt dies mid-flight — no pick.
-        let far = [10.0f32, 0.0, 0.0];
-        let far_dir = [1.0f32, 0.0, 0.0];
-        assert!(pick_grapple_point(&points, [0.0, 0.0, 0.0], far_dir, grapple_range(&wd, 0x50), |_, _| true).is_none()
-            || (far[0] - 0.0) <= grapple_range(&wd, 0x50), "the point within the range still picks");
-    }
-
-    #[test]
-    fn the_bolt_latches_only_when_it_enters_the_point_before_the_world_stop() {
-        // A point 10 out on +x, radius 0.5: the window (0.5 + the bolt's 1.0) is entered at 8.5.
-        let points = vec![GrapplePoint { pos: [10.0, 0.0, 0.0], radius: 0.5 }];
-        let (from, dir) = ([0.0f32, 0.0, 0.0], [1.0f32, 0.0, 0.0]);
-        assert!(pick_grapple_point_walled(&points, from, dir, 50.0, None).is_some(), "a clear path latches");
-        assert!(pick_grapple_point_walled(&points, from, dir, 50.0, Some(9.0)).is_some(),
-            "a wall behind the entry (the point's mount) does not stop the latch");
-        assert!(pick_grapple_point_walled(&points, from, dir, 50.0, Some(4.0)).is_none(),
-            "a wall before the point takes the bolt [M Bullet_CollisionHandler 0x12ce80 state 2]");
-        // Two points on the path: the one entered first takes the bolt.
-        let two = vec![GrapplePoint { pos: [20.0, 0.0, 0.0], radius: 0.5 }, GrapplePoint { pos: [10.0, 0.0, 0.0], radius: 0.5 }];
-        assert_eq!(pick_grapple_point_walled(&two, from, dir, 50.0, None), Some([10.0, 0.0, 0.0]));
-        assert_eq!(pick_grapple_point_walled(&two, from, dir, 50.0, Some(12.0)), Some([10.0, 0.0, 0.0]));
+        assert!(is_claw_bolt(&wd, 0x50));
+        assert!(!is_claw_bolt(&wd, 0x4a));
     }
 
     #[test]
     fn the_bolt_world_stop_is_the_flight_trace_in_units() {
-        // A wall at x = 5 in both windings: exactly one faces the bolt (the one-sided ray test).
         let a = crate::world::CollisionWorld::from_triangles(vec![[[5.0f32, -5.0, -5.0], [5.0, 5.0, -5.0], [5.0, -5.0, 5.0]]]);
         let b = crate::world::CollisionWorld::from_triangles(vec![[[5.0f32, -5.0, -5.0], [5.0, -5.0, 5.0], [5.0, 5.0, -5.0]]]);
         let sa = grapple_bolt_world_stop(&a, None, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 50.0, true);
         let sb = grapple_bolt_world_stop(&b, None, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 50.0, true);
-        assert!(sa.is_none() != sb.is_none(), "one winding stops the bolt, the back face does not [M Intersect_RayGeom 0x10a8c8:168]");
+        assert!(sa.is_none() != sb.is_none(), "one winding stops the bolt [M Intersect_RayGeom 0x10a8c8:168]");
         let s = sa.or(sb).unwrap();
         assert!((s - 5.0).abs() < 1e-3, "the stop is in units, got {s}");
     }
 
     #[test]
+    fn a_pass_surface_grating_stops_the_claw_but_not_a_bullet() {
+        // [M Bullet_CollisionHandler 0x12ce80:145-160 — the claw bases skip the surface-byte pass;
+        // Collide_Intersect 0x1ebaa8:304-310 — the surface byte never reaches HITDATA+0x51]. A
+        // horizontal grating at y 2.4 (facing down, toward a bolt fired up), three ways: surface
+        // 0x46 (the 0x40 pass bit), the node pass flag, and glass (0x10).
+        let grate = |mat: u8, node_pass: bool| crate::world::CollisionWorld::from_triangles_flags(vec![
+            ([[-5.0f32, 2.4, -5.0], [5.0, 2.4, -5.0], [-5.0, 2.4, 5.0]], mat, node_pass),
+            ([[5.0f32, 2.4, -5.0], [5.0, 2.4, 5.0], [-5.0, 2.4, 5.0]], mat, node_pass),
+        ]);
+        let (a, b) = ([0.5f32, 1.676, 0.5], [0.5f32, 2.676, 0.5]); // the live tick's segment [L run.txt]
+        let surf = grate(0x46, false);
+        let t = surf.segment_claw_scoped(None, a, b, true).expect("the claw stops on the 0x40 surface");
+        assert!((a[1] + t - 2.4).abs() < 1e-3, "the stop is the grating, t {t}");
+        assert!(surf.segment_flight_scoped(None, a, b, true).is_none(), "sister: a bullet flies through it");
+        // The node pass flag (HITDATA+0x51 bit 1) passes the claw too.
+        assert!(grate(0x06, true).segment_claw_scoped(None, a, b, true).is_none(), "the node pass lets the claw by");
+        // Glass passes a record with +0x6c & 0x800 clear [M 0x12ce80:136-139].
+        assert!(grate(0x10, false).segment_claw_scoped(None, a, b, true).is_none(), "glass passes the claw");
+        assert!(grate(0x10, false).segment_claw_scoped(None, a, b, false).is_some(), "no glass pass, a stop");
+    }
+
+    #[test]
+    fn the_claw_bolt_steps_match_the_live_trench_shot() {
+        // [L PCSX2 2026-11-29, live-1129-qclaw run.txt]: BL+0x140 (the bolt's rope end) read y 0.6332,
+        // 1.0091, 1.6756, 2.3421 on the bolt's frames — a first step of 0.3759 = (FRand + 0.5)·0.6667
+        // [M Bullet_update 0x12e7b0:116-120] with FRand = 0.0639 ∈ [0, 0.5), then the record's 0.6667
+        // a frame [L record 0x50 +0x20]; the stop is the third move's end.
+        let speed = 2.0f32 / 3.0;
+        let ys = [0.6332f32, 1.0091, 1.6756, 2.3421];
+        let first = ys[1] - ys[0];
+        let f = first / speed - 0.5;
+        assert!((0.0..0.5).contains(&f), "the first step is (FRand(0.5) + 0.5)·speed, FRand {f}");
+        // The bolt flew straight up: the vertical steps are the record speed times the dir's y (0.9993).
+        for k in 1..3 { assert!(((ys[k + 1] - ys[k]) - speed * 0.9993).abs() < 2e-3, "step {k}: {}", ys[k + 1] - ys[k]); }
+    }
+
+    #[test]
     fn grapple_ignores_points_off_the_ray() {
-        let points = vec![GrapplePoint { pos: [10.0, 0.0, 0.0], radius: 2.0 }];
-        assert!(pick_grapple_point(&points, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 100.0, |_, _| true).is_none(),
-            "the ray pointing up misses the point on the +x axis");
+        let points = vec![GrapplePoint { pos: [10.0, 0.0, 0.0], radius: 2.0, origin: [10.0, 0.0, 0.0] }];
+        assert!(pick_grapple_point(&points, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 100.0, |_, _| true).is_none());
     }
 }

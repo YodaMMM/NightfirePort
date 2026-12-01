@@ -10206,14 +10206,38 @@ mod headless_app_harness {
             // the stance interactables_07000014_live latches from.
             {
                 let sim = h.app.scene.sim.as_mut().unwrap();
-                sim.bond.pos = [44.37, 0.45, 62.84];
+                sim.bond.pos = [45.27, 0.45, 62.94]; // under the icon, the stand qclaw_icon_gate_live latches from (the bolt needs a clear shaft)
                 sim.bond.pre_collide = sim.bond.pos;
                 sim.bond.vel = [0.0; 3];
                 sim.bond.crouched = false;
             }
             h.frames((30.0 * frames_per_tick) as u32);
+            // The trench's route lid SP #328 lies across the shaft at y 2.37 and stops the claw bolt
+            // (the claw skips the surface pass [M Bullet_CollisionHandler 0x12ce80:145-160]; the live
+            // bolt stopped at y 2.342 under the same lid kind [L live-1129-qclaw]). Open it with the
+            // use key first, as qclaw_icon_gate_live does.
+            {
+                let sim = h.app.scene.sim.as_mut().unwrap();
+                if let Some(spi) = sim.drones.scripts.players.iter().position(|p| p.placement == 328) {
+                    let lid = [45.28291f32, 2.3715038, 62.940994];
+                    for k in 0..90 {
+                        let hd = sim.bond.head();
+                        let (dx, dy, dz) = (lid[0] - hd[0], lid[1] - hd[1], lid[2] - hd[2]);
+                        sim.bond.yaw = dx.atan2(dz);
+                        sim.bond.pitch = dy.atan2((dx * dx + dz * dz).sqrt()) / std::f32::consts::FRAC_PI_2;
+                        sim.step_bond(Default::default(), false, false, k % 6 == 0);
+                        if sim.drones.scripts.players[spi].state != 1 { break; }
+                    }
+                    assert!(sim.drones.scripts.players[spi].state != 1, "{label}: the use key opens the lid SP #328 [M SP_Activate 0x1dc338]");
+                    for _ in 0..90 { sim.step_bond(Default::default(), false, false, false); }
+                }
+            }
             // The Q-Claw (0x50) through the real switch lane [L gadget is_grapple: 0x50/0x51].
-            let point = [45.2888f32, 5.0961, 62.9362]; // [D placement; the port's resolution]
+            let point0 = [45.2888f32, 5.0961, 62.9362]; // [D placement; the port's resolution]
+            // Aim at the hook's own world sphere (the bolt's window is the hook radius, no bolt radius
+            // [M Collide_PickObj 0x1eae80:91-107]): the nearest grapple point's centre.
+            let point = { let sim = h.app.scene.sim.as_ref().unwrap(); sim.drones.grapple_points.iter().map(|g| g.pos).min_by(|a, b| { let d = |p: &[f32; 3]| (p[0] - point0[0]).powi(2) + (p[1] - point0[1]).powi(2) + (p[2] - point0[2]).powi(2); d(a).total_cmp(&d(b)) }).expect("a grapple point") };
+            eprintln!("[harness] hook centre {point:?} (old {point0:?})");
             let mut switched = false;
             for _ in 0..200 {
                 h.app.weapon_switch_to = Some(0x50);
@@ -10230,6 +10254,7 @@ mod headless_app_harness {
             let wrap = |a: f32| a - std::f32::consts::TAU * ((a + std::f32::consts::PI) / std::f32::consts::TAU).round();
             let mut latched = false;
             let mut w_down = false;
+            let (mut fired, mut bolt_live) = (false, false);
             for _ in 0..900 {
                 {
                     let s = h.app.scene.sim.as_ref().unwrap();
@@ -10242,9 +10267,21 @@ mod headless_app_harness {
                     let k = step * 60.0; // the same per-tick steer rate at either frame step
                     h.app.turn += dyaw.clamp(-0.08, 0.08) * k;
                     h.app.look += dlook.clamp(-0.08, 0.08) * k;
-                    h.app.trigger = w_down || (dyaw.abs() < 0.05 && dlook.abs() < 0.03 && s.gun.switch_state == 0);
+                    // The bolt's window is the hook's own radius (no bolt radius), so the aim must be tight
+                    // before the press; the true angle off the hook, not the yaw error (ill-conditioned
+                    // looking straight up).
+                    let lk = b.look();
+                    let dl = (dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]).sqrt().max(1e-4);
+                    let cosang = (lk[0] * dv[0] + lk[1] * dv[1] + lk[2] * dv[2]) / dl;
+                    h.app.trigger = fired || (cosang > 0.9995 && s.gun.switch_state == 0);
+                    bolt_live = s.claw_bolt_live();
                 }
-                if h.app.trigger && !w_down { h.key(KeyCode::KeyW); w_down = true; }
+                if h.app.trigger { fired = true; }
+                // W goes down once the bolt flies: the fire script releases the bolt some frames after
+                // the press, and a W held through that walk carries Bond off the aim. In flight the game
+                // zeroes the walk lanes (BL+0x160 [M Player_Move 0x191dd0:78-83]) and they come back live
+                // at the latch, which is the shape the regression needs.
+                if bolt_live && !w_down { h.key(KeyCode::KeyW); w_down = true; }
                 h.frame(step);
                 if h.app.scene.sim.as_ref().unwrap().bond.grapple.is_some() { latched = true; break; }
             }

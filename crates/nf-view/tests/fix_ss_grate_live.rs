@@ -29,10 +29,28 @@ fn past_intro(sim: &mut nf_view::scene::Sim) {
     for _ in 0..10 { sim.step_bond(Default::default(), false, false, false); }
 }
 
+/// Load 07000002 and skip its opening scene with the game's own skip action: while a script
+/// holds Bond (`Player_Disable(player, 0)` writes BLData+0x94A = 0 [M 0x195f70:16]),
+/// `Player_Update` returns before any input arm [M 0x193600:80-87], so an E press during the
+/// scene reaches no `Player_Activate`. The scene can start some ticks after load: wait for 300
+/// free ticks in a row.
+fn load02(iso: &str) -> nf_view::scene::Scene {
+    let mut scene = nf_view::load(iso, "07000002.bin", false).expect("load");
+    let sim = scene.sim.as_mut().unwrap();
+    let mut free = 0;
+    for _ in 0..3000 {
+        if sim.disabled { sim.drones.scripts.skip_request = true; free = 0; } else { free += 1; }
+        if free >= 300 { break; }
+        sim.step_bond(Default::default(), false, false, false);
+    }
+    assert!(!sim.disabled, "the opening scene never handed Bond back");
+    scene
+}
+
 #[test]
 fn the_use_key_activates_an_ss_grate() {
     let iso = std::env::var("NF_ISO").expect("NF_ISO");
-    let mut scene = nf_view::load(&iso, "07000002.bin", false).expect("load");
+    let mut scene = load02(&iso);
     {
         let sim = scene.sim.as_mut().unwrap();
         past_intro(sim);
@@ -96,7 +114,7 @@ fn held_end_pose(sim: &nf_view::scene::Sim, ss_i: usize) {
 #[test]
 fn the_pavillion_grill_opens_on_e_and_stays_open() {
     let iso = std::env::var("NF_ISO").expect("NF_ISO");
-    let mut scene = nf_view::load(&iso, "07000002.bin", false).expect("load");
+    let mut scene = load02(&iso);
     let sim = scene.sim.as_ref().unwrap();
     let ss272 = sim.drones.sss.of_placement(272).expect("sg_grill_large SS exists [D #272]");
     drop(sim);
@@ -114,7 +132,7 @@ fn the_pavillion_grill_opens_on_e_and_stays_open() {
 #[test]
 fn the_bunker_bed_grate_opens_on_e_and_frees_the_volume() {
     let iso = std::env::var("NF_ISO").expect("NF_ISO");
-    let mut scene = nf_view::load(&iso, "07000002.bin", false).expect("load");
+    let mut scene = load02(&iso);
     let ss440 = scene.sim.as_ref().unwrap().drones.sss.of_placement(440).expect("grill1 SS exists [D #440]");
     {
         // The bed grate sits 2.63 from `secretbunker_bed` (−22.40, 0.34, 32.68) [D], 2.5 above it.
@@ -136,7 +154,7 @@ fn the_bunker_bed_grate_opens_on_e_and_frees_the_volume() {
 #[test]
 fn the_locked_twin_hatch_stays_shut() {
     let iso = std::env::var("NF_ISO").expect("NF_ISO");
-    let mut scene = nf_view::load(&iso, "07000002.bin", false).expect("load");
+    let mut scene = load02(&iso);
     let ss309 = scene.sim.as_ref().unwrap().drones.sss.of_placement(309).expect("bath_hatch1 SS exists [D #309]");
     let (p, m0, st0) = {
         let sim = scene.sim.as_ref().unwrap();

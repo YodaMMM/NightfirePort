@@ -149,6 +149,10 @@ fn shooting_a_guest_through_the_bullet_path_fails_the_mission() {
             let dir = [dir[0] / l, dir[1] / l, dir[2] / l];
             // A Data built from the sim's pieces (the `data()` accessor borrows all of `sim`).
             let d = nf_game::drone::Data { tables: &sim.tables, props: &sim.props, scripts: &sim.scripts, weapons: &sim.weapons, world: &sim.world, level: sim.level, sequences: &sim.seqs, skins: &sim.skins, skeletons: &sim.skeletons, nav: &sim.nav, covers: &sim.covers, tuning: &sim.tuning, hitboxes: &sim.hitboxes, volumes: &sim.volumes, sfx: None, models: &sim.models, surfaces: None, voices: None, difficulty: 1, ai_points: &sim.ai_points };
+            // Two rounds at once (a guest has 10, a P2K round takes 5.25): a guest who notices the
+            // drawn gun raises "Cover Lost" within a few ticks [M 0x160140:63-76, reason 0xb], and
+            // this test is about the death, so she dies before anyone reacts.
+            sim.drones.fire_player(&d, from, dir, 2, snd);
             sim.drones.fire_player(&d, from, dir, 2, snd);
         }
         for _ in 0..12 { sim.step_bond(Input::default(), false, false, false); }
@@ -731,7 +735,15 @@ fn the_07000008_safe_chain_works_in_play() {
             .or_else(|| sim.drones.locks.iter().position(|l| l.out == out)).expect("the safe bolt exists");
         let (bp, br) = { let b = &sim.drones.locks[bolt]; (b.pos, b.radius) };
         eprintln!("[safe] bolt out {out} at {bp:?} r {br}");
-        sim.bond.pos = [bp[0], bp[1] - 0.55, bp[2] + 1.5];
+        {
+            // Root at least 1.1 above the floor under the stand: a placement whose spine crosses
+            // the floor plane gets the zero push [M Intersect_CylGeom 0x109da0 `fVar30 == 0.0`;
+            // L PCSX2 07000008 frame trace: DeltaP 0 every frame at the bolt-135 placement] and stays
+            // sunk, where the old round-to-nearest push lifted it to the rest height.
+            let at = [bp[0], bp[1] - 0.55, bp[2] + 1.5];
+            let floor = sim.world.segment([at[0], at[1] + 0.5, at[2]], [at[0], at[1] - 2.0, at[2]]).map(|t| at[1] + 0.5 - 2.5 * t);
+            sim.bond.pos = match floor { Some(f) if at[1] - f < 1.1 => [at[0], f + 1.1, at[2]], _ => at };
+        }
         for _ in 0..10 { sim.step_bond(Input::default(), false, false, false); } // settle (the solid door pushes out)
         // The game refuses a press during the beam's +0xB4 release script (view state 8 is outside
         // {0, 9, 0xB} [M 0x1a2e38 case 9's 0x400 arm; 0x1a5460:631-648]) and a held trigger never

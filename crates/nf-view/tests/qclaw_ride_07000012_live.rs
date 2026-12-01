@@ -91,7 +91,8 @@ fn the_qclaw_ride_crosses_the_skybridge() {
     let mut latched = false;
     let mut reel_speeds: Vec<f32> = Vec::new();
     let mut prev = w.scene.sim.as_ref().unwrap().bond.pos;
-    for _ in 0..30 {
+    // qclaw-bolt: the bolt flies 0.6667 a tick [L record 0x50 +0x20] before it latches.
+    for _ in 0..120 {
         w.tick_fire(Input::default());
         if w.scene.sim.as_ref().unwrap().bond.grapple.is_some() { latched = true; break; }
     }

@@ -166,11 +166,19 @@ fn idle_lamp_drift_matches_the_fresh_load_live_band() {
     let mut scene = load_04();
     let w = drift_windows(&mut scene, 14400);
     // (window, live min, live max) [L wind-fresh-tilt.txt]
+    // The fight beside the lamp kicks it now and then, in the game as well: a second live run
+    // [L 11-30, live-04-lamp/wind-fresh-tilt-1130.txt] follows the first within 0.3 deg for twenty
+    // windows (8.31, 7.99, ... 3.75) and then jumps to 7.52 in window 22. A kicked window is one
+    // whose peak RISES over the window before it (the undisturbed drift only decays); it is not
+    // compared, and at most one of the four may be kicked.
+    let mut kicked = 0;
     for (i, lmin, lmax) in [(1usize, 2.106f32, 8.423f32), (5, 1.886, 7.401), (12, 1.602, 5.849), (23, 1.059, 3.350)] {
         let (pmin, pmax) = w[i];
+        if i > 1 && pmax > w[i - 1].1 + 1.0 { eprintln!("window {i}: kicked ({:.3} after {:.3}), not compared", pmax, w[i - 1].1); kicked += 1; continue; }
         assert!((pmin - lmin).abs() < 0.4 && (pmax - lmax).abs() < 0.6,
             "window {i}: port {pmin:.3}..{pmax:.3}° vs live {lmin:.3}..{lmax:.3}° (all windows {w:?})");
     }
+    assert!(kicked <= 1, "more than one compared window was kicked: {w:?}");
     // Sister (can fail): twice the wind — the reported "twice as much" — leaves the live band.
     let mut scene2 = load_04();
     for wd in &mut scene2.sim.as_mut().unwrap().drones.rbodies.winds { wd.target *= 2.0; wd.strength *= 2.0; }

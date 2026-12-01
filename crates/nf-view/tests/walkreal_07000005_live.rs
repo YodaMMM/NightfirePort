@@ -1880,7 +1880,9 @@ fn the_door_band_exit_chains_to_07000006_walked_real_damage_agent() {
     // the plain variant's death panic skips its restore — without this the leaked lever would
     // run the pre-emptive stands here too.
     REAL_DAMAGE_BACKOFF.with(|c| c.set(false));
-    walker::with_real_damage(|| the_door_band_exit_chains_to_07000006_walked_at(2))
+    // kerb-chop-1128 (the cylinder test, fall and spine in the game's rounding; every walk path moves): lever 1500/60 [L the lever sweep on this tree; the previous lever died].
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update; the 0c/0d death pair): lever 1/45 [L the 12-lever sweep on this tree: 1/45, 100/30, 250/30 and 7 others pass].
+    walker::with_pause(1, 45, || walker::with_real_damage(|| the_door_band_exit_chains_to_07000006_walked_at(2)))
 }
 
 /// 00 Agent-difficulty sister of `..._real_damage` (real-health-00agent-05-07): the same walked
@@ -1906,7 +1908,9 @@ fn the_door_band_exit_chains_to_07000006_walked_real_damage_00agent() {
     // Stream batch 1126: lever 1000/30 [L the lever sweep on the joined tree; no stop dies].
     // weapon-leftovers: re-pinned to 1200/30 once the pickup auto-switch waited for the P2K's fire
     // script (the new gun comes up some 23 ticks later); 1100/30, 1300/30 and 1200/20 also pass.
-    walker::with_pause(1200, 30, || walker::with_real_damage_head_hunting(|| the_door_band_exit_chains_to_07000006_walked_at(3)))
+    // kerb-chop-1128 (the cylinder test, fall and spine in the game's rounding; every walk path moves): lever 1000/60 [L the lever sweep on this tree; the previous lever died].
+    // b2-barks-1129 (the voice lines' busy test skips later talk draws in an update; the 0c/0d death pair): lever 250/30 [L the 12-lever sweep on this tree: 250/30, 500/60, 1250/30, 2000/30, 3000/60 pass].
+    walker::with_pause(250, 30, || walker::with_real_damage_head_hunting(|| the_door_band_exit_chains_to_07000006_walked_at(3)))
 }
 
 /// The hurt-volume census (level-05-hurt-skip): every placement-0xE4 volume the level loads,

@@ -57,7 +57,7 @@ impl Run {
         g
     }
 
-    /// `ticks` ticks with `guards` held attacking: in a combat state, not seeing Bond, last seen
+    /// `ticks` ticks with `guards` held attacking: in a combat state, blind, not seeing Bond, last seen
     /// a tick ago. Returns the jumps and whether the gate ever posted `Music_Event(2, 5)`.
     fn attack(&mut self, guards: &[usize], ticks: u32) -> (Vec<i32>, bool) {
         let (mut got, mut fired) = (Vec::new(), false);
@@ -67,6 +67,8 @@ impl Run {
                 d.state = nf_game::drone::state::COMBAT;
                 d.seen = false;
                 d.unseen_ticks = 0;
+                // Held blind: the hold must not depend on where the guard happens to look from.
+                d.vision_on = false;
             }
             got.extend(self.tick());
             let sim = self.sim();

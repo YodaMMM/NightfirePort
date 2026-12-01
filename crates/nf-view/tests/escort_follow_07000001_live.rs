@@ -41,7 +41,8 @@ fn escort_at_walking_speed_keeps_the_games_distance_and_the_exit_opens() {
     // The pickup switch wait (a picked-up gun comes up after the shot in progress) moved the
     // fights: lever 500/30 [L the 18-value sweep 11-30: 250/30, 500/30, 500/60, 1000/30, 1000/60 and
     // twelve more complete; 1500/45 and the old 4000/90 leave the contact off the plate].
-    walker::with_pause(500, 30, || {
+    // stream batch without the collision rounding [L the 13-value sweep 11-30, audits/sweep-b2nk]: lever 500/60 [L the lever sweep on the joined tree; the previous lever died].
+    walker::with_pause(500, 60, || {
         let iso = iso();
         let mut w = Walker::new(nf_view::load(&iso, "07000001.bin", false).expect("load 07000001"));
         // The intro cut-scene writes ch 0xB (the contact's enable) ~tick 2119; its tail re-places

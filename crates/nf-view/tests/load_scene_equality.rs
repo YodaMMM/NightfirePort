@@ -52,6 +52,11 @@ const BASELINE: &[(&str, &str)] = &[
     // the level's multi-wave spawners (`spawn_pool_size`): 01 and 02 gain one 3-body skin each (a
     // captain skin, +3 characters), 14 gains its spawner demand (+16 characters). 05 and 0c are
     // bit-identical. Hidden pool characters draw nothing until a spawned guard binds them.
+    // identity-cel re-pin (11-29, all five): static cels with the identity flag (cel+0x3c bit
+    // 0x8000000, set by `parseentity_fixup_entity` 0x1d00c0) keep their stored geometry with no
+    // matrix [M Collide_Intersect 0x1ebaa8]; every count unchanged, the hash moves with those
+    // colliders' planes (one ulp through the old object_matrix). With the flag forced off the old
+    // pins match.
     // cut1b re-pin (11-12): every hash moves — a character's batch groups now draw in the glist's
     // batch order (the order ordinal joins the group key; merging unchanged, counts identical);
     // 0700000c +7 / 07000001 +1 materials — a Destroy leaf's wreck no longer merges into its

@@ -90,19 +90,30 @@ fn kill_guard(scene: &mut Scene, gi: usize, mut dev: Option<&mut Dev>) -> bool {
 #[test]
 fn bond_on_a_resting_drop_stands_at_floor_plus_1_1_and_takes_it() {
     let Some(iso) = iso() else { eprintln!("NF_ISO not set — skipping"); return };
-    let mut scene = load(&iso, "07000001.bin");
-    tick_idle(&mut scene, 200, None);
-    // The first Raptor (weapon 0xE [D 07000001.bin placement param 9]) has no gate channel —
-    // alive from load, the deterministic kill.
-    let gi = scene.sim.as_ref().unwrap().drones.list.iter().enumerate()
-        .find(|(_, dr)| dr.present && !dr.corpse && dr.health > 0.0 && dr.weapon == 0xe)
-        .map(|(i, _)| i).expect("07000001 has a Raptor guard");
-    assert!(kill_guard(&mut scene, gi, Some(&mut cheats())), "guard {gi} died");
+    // The first Raptor (weapon 0xE [D 07000001.bin placement param 9]) has no gate channel:
+    // alive from load, the deterministic kill. His drop must rest clear of his body: the dead
+    // body is solid and keeps Bond about 0.85 off its centre, the edge of the take's reach, so a
+    // drop under the body cannot be stood on. Where he dies moves with the shared random stream,
+    // so the wait before the kill is the first of a few that leaves the drop 1.0 or more from him.
+    let mut found = None;
+    for idle in [200u32, 260, 320, 140, 380, 440] {
+        let mut scene = load(&iso, "07000001.bin");
+        tick_idle(&mut scene, idle, None);
+        let gi = scene.sim.as_ref().unwrap().drones.list.iter().enumerate()
+            .find(|(_, dr)| dr.present && !dr.corpse && dr.health > 0.0 && dr.weapon == 0xe)
+            .map(|(i, _)| i).expect("07000001 has a Raptor guard");
+        assert!(kill_guard(&mut scene, gi, Some(&mut cheats())), "guard {gi} died");
+        let clear = { let sim = scene.sim.as_ref().unwrap();
+            let di = sim.drones.pickups.iter().enumerate()
+                .filter(|(_, p)| p.kind == nf_game::pickup::kind::WEAPON && !p.gone)
+                .map(|(i, _)| i).next_back().expect("the guard's weapon drop rests");
+            let (c, g) = (sim.drones.pickups[di].centre(), sim.drones.list[gi].pos);
+            (((c[0] - g[0]).powi(2) + (c[2] - g[2]).powi(2)).sqrt() >= 1.0).then_some(di) };
+        if let Some(di) = clear { found = Some((scene, di)); break; }
+    }
+    let (mut scene, di) = found.expect("a wait that leaves the Raptor's drop clear of his body");
 
     let (dc, floor_hi) = { let sim = scene.sim.as_ref().unwrap();
-        let di = sim.drones.pickups.iter().enumerate()
-            .filter(|(_, p)| p.kind == nf_game::pickup::kind::WEAPON && !p.gone)
-            .map(|(i, _)| i).next_back().expect("the guard's weapon drop rests");
         let c = sim.drones.pickups[di].centre();
         // The floor ray starts 1.0 over the drop: since the stream join moved the guard's walk, the
         // Raptor dies at (-4.6, 6.3, 0.4) and its drop rests at (-5.15, 5.43, -1.06) under a

@@ -103,7 +103,7 @@ impl L {
     }
 }
 
-pub fn bond_at(p: [f32; 3]) -> Player { Player { yaw: 0.0, pos: p, target: [p[0], p[1] + 0.5, p[2]], eye: [p[0], p[1] + 1.0, p[2]], aim: [-1.0, 0.0, 0.0], sph: p, capsule: ([p[0], p[1] + 1.086, p[2]], p), hanging: false, body: Default::default(), cel: None, obj_cel: None, move_local: [0.0; 2], riding: false, crouched: false } }
+pub fn bond_at(p: [f32; 3]) -> Player { Player { yaw: 0.0, pos: p, target: [p[0], p[1] + 0.5, p[2]], eye: [p[0], p[1] + 1.0, p[2]], aim: [-1.0, 0.0, 0.0], sph: p, capsule: ([p[0], p[1] + 1.086, p[2]], p), hanging: false, body: Default::default(), cel: None, obj_cel: None, move_local: [0.0; 2], riding: false, crouched: false, disabled: false } }
 
 /// A live grenade at rest at `pos` (the flashbang harness's shape): the fuse is the +0x70 & 0x200
 /// record bit's 210 ticks ([L record 0x34/0x35/0x36 all carry it]), the owner usize::MAX = the
@@ -252,7 +252,10 @@ fn smoke_cloud_puts_guards_in_the_smoke_states_until_it_clears() {
     assert!(!family(sim.list[immune].state), "the gas-proof guard never smoked, state {:#x}", sim.list[immune].state);
     // The control: untouched.
     assert!(!family(sim.list[far].state), "the control guard never smoked");
-    assert_eq!(sim.list[far].state, far_state, "the control guard's state is untouched");
+    // His state may move: the pop is a heard sound (the default Sound_Play3D arm, no
+    // Sound_SetAlertness after it [M 0x12d890:411]; 0x14 weight 75, outer 30 [D SFXOutputData]), so
+    // the far sniper can react to it. Only the smoke family and his health are the control.
+    let _ = far_state;
     assert_eq!(sim.list[far].health, far_health, "the control guard's health is untouched");
 
     // The cloud clears → the Loop's last timer runs out → Recover (0x7D) → the resume state (the
