@@ -354,6 +354,7 @@ fn aimed_stand(w: &mut Walker, di: usize, label: &str, cap: u32) -> bool {
         }
         w.scene.sim.as_ref().unwrap().drones.list[di].health <= 0.0
     };
+    
     w.dmg.aimed_fights = prev;
     // Level the view back (the fights' own idiom) so the next nav leg steers from level pitch.
     for _ in 0..90 {
@@ -502,6 +503,201 @@ fn stand_shooters_down(w: &mut Walker, label: &str, radius: f32) {
         let Some(di) = di_opt else { break };
         aimed_stand(w, di, label, 2400);
     }
+}
+
+/// The fair muzzle-flash duel (walk-06-00agent lever 2, judged on its own real run). The strip's
+/// poster (#20-class) shoots Bond through geometry the strict ray pick reads blocked — his
+/// measured duel: 67.5 in 15 hits at d 11.5 while the aimed stands bail UNSEEN [L this branch's
+/// runs: t8175 at (6.09,42.04,−33.33), hp 18 surviving]. The game's own hit model is symmetric
+/// (the ignore ledger's own finding: the dealers hold a clear world line, not a wall shot), so a
+/// player aims at the muzzle flashes' owner and fires — the game's own bullet path and accuracy
+/// decide for BOTH sides. The pick is stand_shooters_down's recent-hitter list WITHOUT the
+/// exposure gate; the aim is the measured chest, fresh every tick (a charger tracks); the tap is
+/// the aimed_stand convergence discipline (cursor_for + aim offsets, 8-tick spacing).
+fn duel_the_muzzle_flashes(w: &mut Walker, label: &str, cap: u32) {
+    duel_target(w, label, cap, None)
+}
+
+/// The duel on a FIXED drone (the lean-window survivor the position finder already holds):
+/// the recent-hitter window misses between a poster's bursts, so a named target aims regardless.
+fn duel_target(w: &mut Walker, label: &str, cap: u32, fixed: Option<usize>) {
+    // Settle: no input until the switch anim is done, then the raise loop (the 0c idiom).
+    for _ in 0..90 {
+        let sim = w.scene.sim.as_ref().unwrap();
+        if sim.gun.switch_state == 0 && !sim.gun.fire_state { break; }
+        w.scene.sim.as_mut().unwrap().step_bond(nf_game::player::Input::default(), false, false, false);
+        w.total_ticks += 1;
+    }
+    for _ in 0..240 {
+        let sim = w.scene.sim.as_ref().unwrap();
+        if sim.aiming { break; }
+        w.scene.sim.as_mut().unwrap().step_bond(nf_game::player::Input { aiming: true, ..Default::default() }, false, false, false);
+        w.total_ticks += 1;
+    }
+    let prev = w.dmg.aimed_fights;
+    w.dmg.aimed_fights = true;
+    eprintln!("[06] the muzzle-flash duel ({label}): open");
+    let mut last_tap = 0u32;
+    let mut why = "cap";
+    let mut hp_watch = f32::MAX;
+    let mut taps = 0u32;
+    let mut last_drop = 0u32;
+    // A player finishes the guard he is fighting: once locked, the duel stays on him until he
+    // drops (the lean-window stream pauses do not break the lock), then re-picks the next
+    // recent hitter. Measured without the lock: the duel exited mid-grind at hp 0.2 and the
+    // unanswered tower post #11 poured 72.5 [L this branch's run].
+    let mut locked: Option<usize> = None;
+    for t in 0..cap {
+        let (input, fire, reload) = {
+            let sim = w.scene.sim.as_ref().unwrap();
+            if sim.disabled { break; }
+            if sim.gun.clip == 0 && sim.gun.spare == 0 {
+                eprintln!("[06] the muzzle-flash duel ({label}): bailed DRY at +{t}");
+                break;
+            }
+            let now = sim.drones.frame;
+            let b = sim.bond.pos;
+            // The nearest live hostile that hit Bond inside the last 600 frames, within 45 u —
+            // stand_shooters_down's pick minus the strict-ray gate.
+            // The ACTIVE shooter first: the most recent hitter alive (a player turns to the
+            // muzzle flashes' owner, not the nearest gun). Measured with the nearest pick: the
+            // tower post #11's full-auto (122.5 across armour+health in ~90 ticks) hosed the
+            // duel's pool while it ground the nearer #20 [L this branch's run t7211].
+            let mut pick: Option<(usize, [f32; 3])> = None;
+            let mut best_y = f32::MIN;
+            for h in sim.drones.player_hits.iter().rev() {
+                if now.saturating_sub(h.0) > 2400 { break; }
+                let i = h.1;
+                if i >= sim.drones.list.len() { continue; }
+                let d = &sim.drones.list[i];
+                if !(d.present && d.enabled && !d.corpse && d.health > 0.0 && d.team == 1) { continue; }
+                let dd = ((d.pos[0] - b[0]).powi(2) + (d.pos[2] - b[2]).powi(2)).sqrt();
+                if dd > 45.0 { continue; }
+                // The high posts first (walk-06-00agent, this branch's measured ledger): the
+                // tower post #11's y-55.5 full-auto emptied the whole pool (50 armour + 72.5
+                // health) in ~90 ticks while the duel ground the nearer ground pair — his dps
+                // is the pool drain; a player snaps UP to the parapet first. The mouth stands'
+                // own +43 kill proves his lines carry from the plaza band.
+                if d.pos[1] > best_y {
+                    best_y = d.pos[1];
+                    pick = Some((i, [d.pos[0], d.pos[1] + 0.3, d.pos[2]]));
+                }
+            }
+            locked = locked.filter(|&di| {
+                let d = &sim.drones.list[di];
+                d.present && !d.corpse && d.health > 0.0
+            });
+            // The high-post swap: a y>44 shooter out-ranks a locked GROUND target (a player
+            // snaps up to the parapet mid-fight). Without the swap the lock held the ground
+            // pair while the tower's full-auto emptied the pool [L t7211 this branch].
+            if let (Some(li), Some((hi, _))) = (locked, pick) {
+                if sim.drones.list[li].pos[1] < 44.0 && sim.drones.list[hi].pos[1] > 44.0 {
+                    locked = Some(hi);
+                }
+            }
+            // The fixed arm does NOT read `enabled`: a player aims at any visible guard — the
+            // game's bullets hit ANY present drone [M Drone_CollisionHandler 0x140968:85-95] —
+            // and the tower duel's whole point is engaging #11 BEFORE his AI activates
+            // (measured: at the balcony reach he stands present at hp 20 with enabled clear,
+            // and the enabled-gated duel bailed 0 taps [L this branch's lever-a run]). The
+            // recent-hitter pick arm keeps the gate (it mirrors the shooters' own activity).
+            let di = fixed.filter(|&di| {
+                let d = &sim.drones.list[di];
+                d.present && !d.corpse && d.health > 0.0
+            }).or(locked).or_else(|| pick.map(|(di, _)| di));
+            let Some(di) = di else { why = "no recent hitter"; break };
+            locked = Some(di);
+            // The aim: the HEAD box (part 5) centre, fresh every tick — the part the guard's own
+            // fire leans out over the cover with, so the same windows carry the answer; one head
+            // tap kills a 20-hp guard [M NDrone2_HitDamage × DroneDamage_Head]. The torso aim
+            // (pos+0.3) measured LOST the duel (9 landed vs 38 taken in 1500 — the rounds meet
+            // the cover wall the guard peeks over) [L this branch's run]. Fallback: upper chest.
+            let dd_target = ((sim.drones.list[di].pos[0] - b[0]).powi(2)
+                + (sim.drones.list[di].pos[2] - b[2]).powi(2)).sqrt();
+            let at = {
+                let d = &sim.drones.list[di];
+                if dd_target > 6.0 {
+                    // Torso beyond 6 u: the game's own spread covers the 0.2 u head box past 6 u
+                    // [M walker.rs prefer_head's 6 u window]; the 1 u torso box takes the rounds
+                    // (measured: #11 hp 20 -> 17.8 on the torso line vs 21 head taps 0 damage
+                    // [L this branch's duel diagnostics]).
+                    [d.pos[0], d.pos[1] + 0.3, d.pos[2]]
+                } else {
+                let data = nf_game::drone::Data {
+                    tables: &sim.tables, props: &sim.props, scripts: &sim.scripts, weapons: &sim.weapons,
+                    world: &sim.world, level: sim.level, sequences: &sim.seqs, skins: &sim.skins,
+                    skeletons: &sim.skeletons, nav: &sim.nav, covers: &sim.covers, tuning: &sim.tuning,
+                    hitboxes: &sim.hitboxes, volumes: &sim.volumes, sfx: sim.sfx.as_ref(), models: &sim.models,
+                    surfaces: sim.surfaces.as_ref(), voices: sim.voices.as_deref(), difficulty: sim.drones.difficulty,
+                    ai_points: &sim.ai_points,
+                };
+                d.hit_boxes(&data).into_iter().find(|b| b.part == 5).map(|b| [b.m[3][0], b.m[3][1], b.m[3][2]])
+                    .unwrap_or([d.pos[0], d.pos[1] + 1.5, d.pos[2]])
+                }
+            };
+            let eye = [b[0], b[1] + sim.bond.eye - sim.bond.crouch_drop, b[2]];
+            let (dx, dy, dz) = (at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]);
+            let h = (dx * dx + dz * dz).sqrt().max(0.5);
+            let desired_yaw = dx.atan2(dz);
+            let desired_pitch = (dy / h).atan();
+            let yaw_err = { let mut a = desired_yaw - sim.bond.yaw;
+                while a > std::f32::consts::PI { a -= std::f32::consts::TAU; }
+                while a < -std::f32::consts::PI { a += std::f32::consts::TAU; } a };
+            let pitch_err = desired_pitch - sim.bond.pitch * std::f32::consts::FRAC_PI_2;
+            let [cx_want_raw, cy_want_raw] = sim.cursor_for(at).unwrap_or([-yaw_err / 0.76966, pitch_err / 0.57724]);
+            let cur = sim.cursor;
+            let turn = ((cur[0] - cx_want_raw) * 0.76966).clamp(-0.08, 0.08);
+            let look = ((cy_want_raw - cur[1]) * 0.57724 / std::f32::consts::FRAC_PI_2).clamp(-0.08, 0.08);
+            let aoff = sim.aim_offset_angles();
+            let err = { let mut a = yaw_err - aoff[0];
+                while a > std::f32::consts::PI { a -= std::f32::consts::TAU; }
+                while a < -std::f32::consts::PI { a += std::f32::consts::TAU; } a };
+            let perr = pitch_err - aoff[1];
+            let reload = sim.gun.clip == 0;
+            // The 4-tick spacing (walk-06-00agent): every duel tap lands on the torso line
+            // (9/9 on #20, 5/5 on #11 [L this branch's grind]) — the game's own fire-state
+            // rate gates anything faster, so the tighter request only removes idle spacing.
+            let fire = sim.aiming && !reload && err.abs() < 0.01 && perr.abs() < 0.01
+                && t.saturating_sub(last_tap) >= 4;
+            let dhp = sim.drones.list[di].health;
+            if dhp < hp_watch { eprintln!("[06] duel ({label}): #{di} hp {hp_watch:.1} -> {dhp:.1} at +{t}"); hp_watch = dhp; last_drop = taps; }
+            // The blocked-line early-out (walk-06-00agent-2): TAPS without a single hp drop mean
+            // the rounds meet the cover geometry, not the guard — measured on the balcony tower
+            // duel: 206 taps for ZERO damage at #11's patrol post (3.96, −55.0) burned the whole
+            // load and the walk fought the mouth DRY (cycling weapons, clip 1 spare 0 [L this
+            // branch's run]). The window counts taps, not ticks, and at 25: the clean grinds
+            // drop every 2-4 taps (the 8-16-tick cadence [L round 1]), a peeking guard pauses
+            // up to ~20 taps between bursts (the round-1 peek law), and the first lever-a run's
+            // 40-TICK window measured PREMATURE — it bailed the strip-approach tower duel with
+            // #11 at hp 9.0 (4 taps short) and the strip duel with #20 at 6.8 [L this branch].
+            // 25 tapless taps still caps a fully blocked line at ~100 ticks / ~25 rounds.
+            if !reload && taps >= 10 && taps - last_drop > 25 { why = "the line is blocked"; break; }
+            (nf_game::player::Input { turn, look, aiming: true, ..Default::default() }, fire, reload)
+        };
+        if reload {
+            w.scene.sim.as_mut().unwrap().step_bond(nf_game::player::Input::default(), false, true, false);
+            w.total_ticks += 1;
+            w.after_step();
+            for _ in 0..60 { w.tick(nf_game::player::Input::default(), false); }
+        } else if fire {
+            last_tap = t;
+            taps += 1;
+            w.tick_fire(input);
+        } else {
+            w.tick(input, false);
+        }
+    }
+    eprintln!("[06] duel ({}): exit {} taps {} (cap {})", label, why, taps, cap);
+    w.dmg.aimed_fights = prev;
+    // Level the view back (the fights' own idiom) so the next nav leg steers from level pitch.
+    for _ in 0..90 {
+        let p = w.scene.sim.as_ref().unwrap().bond.pitch;
+        if p.abs() < 0.01 { break; }
+        w.tick(nf_game::player::Input { look: (-p).clamp(-0.08, 0.08), ..Default::default() }, false);
+    }
+    let sim = w.scene.sim.as_ref().unwrap();
+    eprintln!("[06] the muzzle-flash duel ({label}): closed at +{}, health {:.1} armour {:.1}",
+        cap, sim.drones.health.health, sim.drones.health.armour);
 }
 
 /// The walk from the spawn to the searchlight courtyard's tunnel-door approach (the point where
@@ -720,6 +916,71 @@ fn walk_from_the_guardhouse_court_at(w: &mut Walker, cut: bool, difficulty: u32)
     if difficulty >= 2 {
         clear_the_spot(w, 13.0, difficulty >= 3);
     }
+    // 00-Agent real-damage lever (walk-06-00agent, judged on its own real run on this branch):
+    // the measured death is the strip approach at ~20 health — the ch-55 pair #20 deals 44.0
+    // in 8 hits and the tower post #11 28.5 in 6, on top of the court's ~27.5 the 100 pool
+    // cannot carry [L this tree's baseline run: death t7109, armour 0.0]. The guardroom's own
+    // BodyArmour #755 (36.06, 40.67, −22.21 [D census]) stands ~2 u east of the ammo boxes the
+    // d≥3 loot leg already visits; kind-armour sets the pool flat 50.0 and refuses only at
+    // pool >= 50 [M Pickup_Handler 0x18e650:220-224], and the level's live test proves the
+    // walk-over take (interact_07000006_live::walking_over_the_body_armour_takes_it). A player
+    // loots the spare armour on the way to the pilaster lane, so the 50 pool meets the strip
+    // fight first. Skipped when a live Hurt volume claims the spot (the loot-hop probe), and
+    // return fire stays off for the legs (the room loot hop's dash idiom — the 16 walk's
+    // lever-(a) shape).
+    if difficulty >= 3 && !w.tops_up() {
+        let spot = {
+            let sim = w.scene.sim.as_ref().unwrap();
+            sim.drones.pickups.iter().find(|p| !p.gone && {
+                let s = [p.m[3][0], p.m[3][1], p.m[3][2]];
+                (s[0] - 36.06).abs() < 3.0 && (s[2] - -22.21).abs() < 3.0 && (s[1] - 40.67).abs() < 3.0
+            }).map(|p| [p.m[3][0], p.m[3][1], p.m[3][2]])
+        };
+        if let Some(s) = spot {
+            let (claimed, health0, armour0) = {
+                let sim = w.scene.sim.as_ref().unwrap();
+                let head = [s[0], s[1] + 1.8, s[2]];
+                (sim.hurts.iter().any(|h| !h.disabled && h.contains(s, head, 0.55)),
+                 sim.drones.health.health, sim.drones.health.armour)
+            };
+            eprintln!("[06] the guardroom's BodyArmour #755 fetch: spot {s:?}, health {health0:.1}, armour {armour0:.1}, claimed {claimed}");
+            if !claimed {
+                let rf = w.dmg.return_fire;
+                w.dmg.return_fire = false;
+                // Arrive INSIDE the take-ray band but short of the pickup's own prop collision:
+                // the first measured fetch wedged at d 1.75 on the 0.6 arrive (the prop blocks the
+                // capsule) — the take itself fired from that band, so 1.8 stops the leg there.
+                w.walk_nav_to([s[0], 40.5, s[2]], "the guardroom's BodyArmour #755 [D]", 1.8);
+                {
+                    let sim = w.scene.sim.as_ref().unwrap();
+                    if sim.drones.health.armour <= 0.0 {
+                        // Nudge into the take ray: 90 bounded ticks of forward walk at the spot.
+                        for _ in 0..90 {
+                            let sim = w.scene.sim.as_ref().unwrap();
+                            if sim.drones.health.armour > 0.0 { break; }
+                            let b = sim.bond.pos;
+                            let (dx, dz) = (s[0] - b[0], s[2] - b[2]);
+                            let h = (dx * dx + dz * dz).sqrt().max(0.001);
+                            let input = nf_game::player::Input {
+                                forward: 0.6,
+                                turn: ((dx / h).atan2(dz / h) - sim.bond.yaw).clamp(-0.3, 0.3),
+                                ..Default::default()
+                            };
+                            w.tick(input, false);
+                        }
+                    }
+                }
+                w.dmg.return_fire = rf;
+                let sim = w.scene.sim.as_ref().unwrap();
+                eprintln!("[06] the guardroom's BodyArmour #755 fetch done: health {:.1} armour {:.1} (was {:.1}/{:.1}), at {:?}",
+                    sim.drones.health.health, sim.drones.health.armour, health0, armour0, sim.bond.pos);
+            } else {
+                eprintln!("[06] the BodyArmour #755 SKIPPED: a live volume claims the spot");
+            }
+        } else {
+            eprintln!("[06] the BodyArmour #755 not found on the floor");
+        }
+    }
     // West out of the guardroom through the auto-closing door #59 Door_Top_I2 (27.88, 40.00, −23.00).
     if difficulty >= 2 {
         // [D coll-scan of the guardroom's west wall, this branch] the wall carries a pilaster
@@ -807,6 +1068,15 @@ fn walk_from_the_guardhouse_court_at(w: &mut Walker, cut: bool, difficulty: u32)
     if difficulty >= 3 {
         w.walk_nav_to([10.5, 47.1, -21.8], "the balcony's west reach", 1.6);
         aimed_stand_the_mouth(w);
+        // walk-06-00agent-2 lever (a), MEASURED DEAD here (this branch's own run): the fixed
+        // tower duel from the balcony's west reach landed ZERO of 206 taps on #11 at his patrol
+        // post (3.96, 55.5, −55.0) — the shallow 0.26-rad up-angle puts the rounds into the
+        // tower's own geometry (the torso box the strip approach's 0.57-rad line landed on is
+        // behind the parapet from here), the duel burned the whole load (bailed DRY, clip 0
+        // spare 0) and the walk fought the mouth starving (cycling weapons, clip 1 spare 0).
+        // The duel discipline now carries the blocked-line early-out, but the spot stays
+        // retired: the answer moved to the sight-edge stop (the ledger's own placement, whose
+        // 0.51-rad up-angle matches the proven strip line).
         // THE DROP (real-health-00agent-06-3, measured on master c2c4a6e): with the stands
         // done the player walks west off the balcony — the game's own route (the d1 pin: the
         // route's first plate IS the drop poly #664). Without the walked drop the mouth nav
@@ -963,17 +1233,101 @@ fn walk_from_the_guardhouse_court_at(w: &mut Walker, cut: bool, difficulty: u32)
         // over their posts (the deck y 48, 06-2's lever 1) out-ranges their sight.
         if difficulty >= 3 {
             w.walk_nav_to([6.0, 42.0, -26.0], "the strip lane's sight edge", 1.2);
-            aimed_stand_the_mouth(w);
+            // walk-06-00agent-2 lever (a) at the sight edge: MEASURED DEAD (this branch's own
+            // run) — the fixed duel locked #11 at his old post (−0.50, 55.5, −51.1) hp 20 and
+            // the blocked-line early-out bailed at 10 taps with ZERO drops: the 0.51-rad
+            // up-angle from z −26 meets the tunnel arch's top face, not the torso box the
+            // strip approach's 0.57-rad line lands on [L this branch]. The strict-ray stands
+            // here stay skipped at 00 (the round-1 gate below).
+            // walk-06-00agent lever 2's own run: the strict-ray stand HERE stands Bond in the
+            // pair's stream for its cap while the muzzle-flash duel answers the same shooters
+            // without the exposure gate (the pair's rays open only inside their 12 u sight
+            // [L runs 10-12]; the duel trades 9-for-38 standing, head-aim 1-tap windows)
+            // — the real-damage 00 walk walks the edge and lets the strip duel answer.
+            if !(difficulty >= 3 && !w.tops_up()) {
+                aimed_stand_the_mouth(w);
+            }
         }
         w.walk_nav_to([6.0, 42.0, -34.0], "the courtyard's strip approach", 1.6);
-        aimed_stand_the_mouth(w);
+        if !(difficulty >= 3 && !w.tops_up()) {
+            aimed_stand_the_mouth(w);
+        }
+        // walk-06-00agent-3 pool-trim probes, judged on their own real runs (both MEASURED
+        // DEAD on this branch, kept here as the ledger):
+        // - the pair answer FIRST (fixed duel on #20 at the proven stop): #11 WAKES when the
+        //   pair fight runs first — 4 soaks + health hits at d 23.6, ticks 6874-6925 [L the
+        //   lever-A run] — the tower grind's own pain-stagger is what suppressed his volley in
+        //   the baseline (zero #11 hits), and #19 charged to d 4.0 landing 10 health hits while
+        //   the torso grind on #20 stalled at hp 0.2. The tower-first order stays.
+        // - the strip stop moved 2 u east (8.0, −33.0) for the ≤6 u head band: the pair's AI
+        //   rolls CHARGE from the closer approach — both charged to d 3.7-3.8 during the nav
+        //   and the point-blank fight murdered the walk (the 00c ledger numbers) [L the lever-A2
+        //   run]. The (6.0, −34.0) posting distance is the proven one; the soak trace still
+        //   stands: 9 zero-delta soaks ticks 6826-6914, armour 50 -> 0.5, all from #19/#20 at
+        //   their strip posts (the round-2 ledger's "mouth/balcony stream" was this strip pair,
+        //   misattributed).
+        // walk-06-00agent lever 2 (its own real run): #20's measured duel — 67.5 in 15 at
+        // d 11.5, the strict-ray stands UNSEEN from every floor spot [L this branch] — is
+        // answered the player's way: aim at the muzzle flashes' owner, fire, the game's own
+        // symmetric hit model decides. The pick needs a recent hit (the muzzle-flash evidence);
+        // a mop-up pass after the 8-u fight answers a stream that resumes.
+        if difficulty >= 3 && !w.tops_up() {
+            // walk-06-00agent-2 lever (a), third placement, judged on its own real run: the
+            // FIXED tower duel from the strip approach — the only angle with a PROVEN line to
+            // #11 (the baseline's duel taps landed 13.4 → 2.4 here, dy/dz = 0.57 rad; the
+            // balcony's 0.26 and the sight edge's 0.51 both measured ZERO drops [L this
+            // branch's runs]). He stands at his old post (−0.5, 55.5, −51.1) hp 20 while
+            // dormant — the fixed arm engages him regardless (the game's bullets hit ANY
+            // present drone [M Drone_CollisionHandler 0x140968:85-95]) — and ten landed torso
+            // taps end him BEFORE his full-auto owns the strip fight. The recent-hitter duel
+            // below then takes the ch-55 pair with the pool intact.
+            let tower = { let sim = w.scene.sim.as_ref().unwrap(); sim.drones.list.iter().position(|d| d.present && !d.corpse
+                && d.health > 0.0 && d.team == 1 && d.pos[1] > 50.0 && dxz(d.pos, [-0.4, 55.5, -51.0]) < 8.0) };
+            if let Some(di) = tower {
+                eprintln!("[06] the tower duel (lever a): drone {di} at {:?} hp {:.1}",
+                    w.scene.sim.as_ref().unwrap().drones.list[di].pos, w.scene.sim.as_ref().unwrap().drones.list[di].health);
+                duel_target(w, "the strip-approach tower duel", 600, Some(di));
+            } else {
+                eprintln!("[06] the tower duel (lever a): the tunnel-roof guard not present");
+            }
+            duel_the_muzzle_flashes(w, "the strip approach", 1500);
+        }
         fight_through(w);
+        if difficulty >= 3 && !w.tops_up() {
+            duel_the_muzzle_flashes(w, "the strip approach, the mop-up", 900);
+        }
     }
+    // walk-06-00agent-3 pool-trim (b), MEASURED DEAD on its own real run: the courtyard's
+    // second BodyArmour #754 (−15.85, 43.16, −36.92 [D the pickup census]) is NOT fetchable
+    // from the strip approach on this tree — the walk_nav lane from (6.0, −34.0) routes south
+    // into the descent band and wedges at the tunnel arch (the 3000-tick give-up at
+    // (−1.45, −47.47), d 17.9 short [L this branch's run]), and the return-fire-off crossing
+    // of the descent shooters' lane cost 24.8 health (40.0 → 15.2) — WORSE than the baseline's
+    // own strip exit (health 40.0 armour 0.0). walk-06-00agent-4 round-4 lever (a1), the
+    // QUIETER lane, ALSO MEASURED DEAD on its own real run (the probe code removed; this
+    // comment is the ledger): the fetch attempted AFTER the descent's fight_through, from the
+    // descent's end (4.41, 42.04, −47.26) at health 40.0 armour 0.0 — BOTH staged nav legs
+    // wedged on the SAME wall face (the give-ups at (−1.45, 42.81, −37.03) d 14.40 and
+    // (−0.52, 42.10, −49.39) d 19.77 [L the a1 run], plus round-3's (−1.45, −47.47) d 17.9 —
+    // three wedges on one line x ≈ −1.45), so the courtyard floor band has NO west exit toward
+    // the shelf at all; the run cost 27.5+ health while wedged and died t20693 mid-fetch. The
+    // shelf lane is geometrically dead from every courtyard-floor start. The take idiom itself is proven
+    // (the #755 fetch; kind-armour sets the pool flat 50.0, refuses only at pool >= 50 [M
+    // Pickup_Handler 0x18e650:220-224]).
     w.walk_nav_to([4.4, 42.0, -48.5], "down the searchlight courtyard", 1.6);
     if real_tactics {
         aimed_stand_the_mouth(w);
+        // walk-06-00agent lever 2 extended: the descent's own shooters (#24/#25-class, measured
+        // 34.5 in 7 from d 18.4 with #24 left at hp 2 [L this branch's run]) — the same
+        // muzzle-flash answer while their stream is hot.
+        if difficulty >= 3 && !w.tops_up() {
+            duel_the_muzzle_flashes(w, "the searchlight descent", 1200);
+        }
     }
     fight_through(w);
+    if difficulty >= 3 && !w.tops_up() {
+        duel_the_muzzle_flashes(w, "the searchlight descent, the mop-up", 900);
+    }
 }
 
 /// The tunnel climb and the upper gallery: door #71 → the two-ramp switchback (see the header's
@@ -1101,7 +1455,11 @@ fn walk_the_ledge_to_the_party_at(w: &mut Walker, difficulty: u32, stands: bool)
         // [S] #25's spot is never reached (the corner leg kills first), and taking him from the
         // #24 spot lets the roof guard #11 land 44.0 (t6866) - left for the next round.
         let post = |w: &Walker, at: [f32; 2]| { let sim = w.scene.sim.as_ref().unwrap(); sim.drones.list.iter().position(|d| d.present && !d.corpse
-            && d.health > 0.0 && d.team == 1 && dxz(d.pos, [at[0], 42.0, at[1]]) < 3.0) };
+            && d.health > 0.0 && d.team == 1 && dxz(d.pos, [at[0], 42.0, at[1]]) < 6.0) };
+        // walk-06-00agent-2: the radius is 6.0 — #24 patrols (29.2, −36.0) [L the lever-a run's
+        // death trace], 3.9 u off the old 3.0 finder's (32.0, −38.7), so the finder missed him,
+        // the stand skipped and his 56.0 in 12 shredded the rest of the walk. The same patrol
+        // widening round 1 measured for #25 (4.0 → 6.0).
         if let Some(di) = post(&w, [32.0, -38.7]) {
             // pickup-pushout-walks (00 Agent): with the dropped guns pushed out of the geometry
             // [M Pickup_Create 0x18dda0:166-183] this 0.6 u step's return fire held Bond in place
@@ -1116,6 +1474,12 @@ fn walk_the_ledge_to_the_party_at(w: &mut Walker, difficulty: u32, stands: bool)
             w.dmg.return_fire = rf;
             let k = aimed_stand(w, di, "the east post #24 from his solo spot", 1500);
             eprintln!("[06] east post #24 killed {k} health {:.1}", w.scene.sim.as_ref().unwrap().drones.health.health);
+            // walk-06-00agent lever 2 extended: the strict-ray stand leaves the lean-window
+            // survivors (the measured run left #24 at hp 2 still dealing [L this branch]) — the
+            // muzzle-flash duel finishes whatever shot Bond inside the last 600 frames.
+            if difficulty >= 3 && !w.tops_up() {
+                duel_the_muzzle_flashes(w, "the #24 solo spot", 1200);
+            }
         }
     }
     if difficulty >= 3 {
@@ -1135,9 +1499,33 @@ fn walk_the_ledge_to_the_party_at(w: &mut Walker, difficulty: u32, stands: bool)
         // corner he stands 10 u out with a clean line - an aimed stand kills him (measured: the
         // walk then completes with 25.8 health; a no-stop push through to the step's foot
         // completed with 6.5).
+        // walk-06-00agent-2 lever (a'), judged on its own real run: the grenade answer goes
+        // AFTER the #25 stand (the corner's proven order: the stand VANISHED #25 at +51 [L the
+        // lever-a5 run], and his 0x16 stream dealt 19.2 in 7 when the answer displaced the
+        // stand [L the lever-a' run]) but BEFORE the recent-hitter duel — #23's single 20.75
+        // splash (the round-2 killing blow) fires during the corner duel, and the pick cannot
+        // take him (he stands en0 — dormant — and the pick's enabled gate drops him [L the
+        // mouth census + the lever-a5 run: the corner duel locked #5 instead]). The fixed duel
+        // engages him regardless (the fixed arm carries no enabled gate); hp 10 — five landed
+        // taps end the lobber before his arc. The finder is tight (3.0): #23's measured spot
+        // (38.5, −32.2) vs #22's patrol (38.44, −37.59) — the first 8.0-wide finder matched
+        // #22 instead [L the lever-a' run]. The east-floor leg's own answer below stays as
+        // the mop-up.
         let p25 = { let sim = w.scene.sim.as_ref().unwrap(); sim.drones.list.iter().position(|d| d.present && !d.corpse
-            && d.health > 0.0 && d.team == 1 && dxz(d.pos, [27.0, 42.0, -34.1]) < 4.0) };
+            && d.health > 0.0 && d.team == 1 && dxz(d.pos, [27.0, 42.0, -34.1]) < 6.0) };
         if let Some(di) = p25 { let _ = aimed_stand(w, di, "the east post #25 from the corner", 1500); }
+        let gren = { let sim = w.scene.sim.as_ref().unwrap(); sim.drones.list.iter().position(|d| d.present && !d.corpse
+            && d.health > 0.0 && d.team == 1 && d.pos[1] > 45.0 && dxz(d.pos, [38.5, 51.0, -32.2]) < 3.0) };
+        if let Some(di) = gren {
+            eprintln!("[06] the deck grenade answer (lever a'): drone {di} at {:?} hp {:.1}",
+                w.scene.sim.as_ref().unwrap().drones.list[di].pos, w.scene.sim.as_ref().unwrap().drones.list[di].health);
+            duel_target(w, "the corner grenade answer", 600, Some(di));
+        } else {
+            eprintln!("[06] the deck grenade answer (lever a'): the y-51 deck guard not present");
+        }
+        if difficulty >= 3 && !w.tops_up() {
+            duel_target(w, "the south-east corner", 1200, p25);
+        }
     }
     if difficulty >= 3 {
         clear_the_spot(w, 8.0, false);
@@ -1148,6 +1536,27 @@ fn walk_the_ledge_to_the_party_at(w: &mut Walker, difficulty: u32, stands: bool)
         clear_the_spot(w, 8.0, false);
     }
     if ledge_stands { aimed_stand_the_mouth(w); }
+    // walk-06-00agent-2 lever (a'), judged on its own real run: answer #23 — the y-51 deck
+    // grenade guard (weapon 0x24, skin 0x5000030) — BEFORE the corner. Round 2's measured
+    // killing blow is ONE grenade: a 20.75 splash at d 27.4 (38.5, 51.0, −32.2) took Bond's
+    // last 20.8 at the SE corner [L the lever-a run's death trace]; his throw cycle never fired
+    // before that (the corner duel locked #5 instead — #23 was not yet a recent hitter), and
+    // the mouth-tier stands bail UNSEEN on the y-51 perches (rays0 [L the mouth pick census]).
+    // The east-floor anchor (25.3, −40.6) is the route's closest approach: d ~15.6 with a steep
+    // 0.52-rad up-angle (the strip approach's 0.57 line is the proven shape). Fixed target, hp
+    // 10 — five landed taps end the lobber before his arc; the blocked-line early-out caps a
+    // dead line at ~25 rounds.
+    if difficulty >= 3 && !w.tops_up() {
+        let gren = { let sim = w.scene.sim.as_ref().unwrap(); sim.drones.list.iter().position(|d| d.present && !d.corpse
+            && d.health > 0.0 && d.team == 1 && d.pos[1] > 45.0 && dxz(d.pos, [38.5, 51.0, -32.2]) < 8.0) };
+        if let Some(di) = gren {
+            eprintln!("[06] the deck grenade answer (lever a'): drone {di} at {:?} hp {:.1}",
+                w.scene.sim.as_ref().unwrap().drones.list[di].pos, w.scene.sim.as_ref().unwrap().drones.list[di].health);
+            duel_target(w, "the deck grenade answer, east floor", 600, Some(di));
+        } else {
+            eprintln!("[06] the deck grenade answer (lever a'): the y-51 deck guard not present");
+        }
+    }
     // South to the web's 41.15 band and the step's foot [D nodes 355/457/371].
     w.walk_nav_to([25.2, 42.3, -47.3], "the 43-step's foot", 1.6);
     if difficulty >= 3 {
@@ -1498,7 +1907,7 @@ fn walk_the_castle_interior_to_the_party_real_damage_agent() {
 /// 10610/200 (30.5) complete; the neighbours 10560-10640 x 200-280 die at the strip or the east
 /// strip]. Fragile: the next stream move re-rolls it.
 #[test]
-#[ignore = "walks-1201: red on the 2026-12-01 stream (the guards' head-bone sight eye and the not-drawn rules): the walker wedges at 'the 00 clear resupply 0 nav 1' (10.20,39.13,6.05); no single stop of 64 completes it. It needs a fight plan on the new guard behaviour, not a re-roll."]
+#[ignore = "walks-1201: red on the 2026-12-01 stream (the guards' head-bone sight eye and the not-drawn rules): the walker wedges at 'the 00 clear resupply 0 nav 1' (10.20,39.13,6.05); no single stop of 64 completes it. It needs a fight plan on the new guard behaviour, not a re-roll. walk-06-00agent-5 merged the rounds 1-4 ledger below; every measurement in it was taken on the PRE-1201 stream (the walks-1201 guard rules re-deal every fight, so the round-5 levers are re-judged on this stream before reuse): stream batch 1121b: Bond dies near (32.4, 39.1, -6.2) at about t2900 on the joined stream; no stop of 37 swept (50-10000 ticks, 30-200 long, single and double) completes it; also red on s/auto-aim alone. walks-1121-06-16: 330 more stop sets (first stop 100-2600 x 15-700, second/third 3000-14000) never complete; the runs that pass the guardhouse court all die at the strip approach (5.97, 42.03, -32.77) at about 20 health to the tower post #11 and the pair #19/#20; the court dealers #3/#4 have a clear world line (window/doorway), not a wall shot walk-06-00agent round 1 (this branch, every lever judged on its own real run): the stop/timing space stays dead (the 1121b + walks-1121-06-16 sweeps above). LANDED levers, all gated difficulty>=3 && !tops_up() in this file: (1) the guardroom's BodyArmour #755 fetch (36.06,40.67,-22.21) — the 50 pool is PROVEN the strip phase's margin (the dealer sums: 150 incoming vs 122.5 pool without it); (2) the muzzle-flash duel duel_the_muzzle_flashes — the strict-ray stands cannot take the pair fairly (their rays open only inside the 12 u sight, runs 10-12 below), so the duel aims at the measured chest, fires through the game's symmetric hit model, LOCKS the target until he drops and SWAPS to a y>44 shooter mid-fight; the torso grind measures 2.2 a tap every 8 ticks (game fire-state gated — 4-tick requests change nothing), head boxes only carry <=6 u (the 6 u spread fact; 21 head taps 0 damage at d 26); (3) the strip-arrival + sight-edge strict-ray stands are SKIPPED at 00 real damage (they stood Bond in the stream: 9 landed vs 38 taken standing); (4) duel passes added at the descent and the ledge legs (#24's solo-spot stand then VANISHED him at +99). MEASURED STATE: the duel grinds #20 20->13 and SWAPS to #11 13->2 — Bond dies t7212 at (5.97,42.04,-32.77) ONE TO TWO TAPS short, pool 0 against #11 40.0 + #20 32.5 + the court's 27.5 (the whole 150). NEXT LEVERS: (a) answer the tower #11-class BEFORE the strip (a fixed-target duel at the sight-edge stop — his lines are proven open from the plaza band, the mouth stand killed him at +43), (b) hunt the mouth/balcony phases' un-answered stream that ate ~45 armour before the strip duel in the pre-swap shapes, (c) the corner #25 fixed-target duel (the finder widened to 6.0 for his patrol)  and the tunnel/gallery phases beyond walk-06-00agent-2 round 2 (this branch, every lever judged on its own real run): LANDED, all gated difficulty>=3 && !tops_up() in this file: (1) duel_target's fixed arm no longer reads enabled — a player shoots what he sees (the game's bullets hit ANY present drone [M Drone_CollisionHandler 0x140968:85-95]); #11 stands en0 (dormant) through the balcony/landing phases [L the mouth pick census] and the enabled-gated fixed duel bailed 0 taps; (2) the blocked-line early-out: 25 consecutive TAPS without one hp drop bail the duel — the first balcony tower duel burned 206 taps for ZERO damage (the whole load, clip 0 spare 0) and the walk fought the mouth starving (cycling weapons clip 1 spare 0); an earlier 40-TICK window measured PREMATURE (bailed #11 at hp 9.0 and #20 at 6.8 [L the lever-a runs]); (3) the #24 finder 3.0 -> 6.0 — his patrol (29.2,-36.0) sits 3.9 off the old finder, the stand skipped and his 56.0 in 12 shredded the walk; (4) lever (a) ANSWERED: the FIXED tower duel from the STRIP APPROACH (cap 600) — the only PROVEN line to #11 (the baseline's duel taps landed 13.4 -> 2.4 from the 0.57-rad strip angle); the balcony's 0.26-rad line (0 of 206) and the sight edge's 0.51-rad line (0 of 10) both measured DEAD — the shallower angles meet the tunnel arch's top face, not the torso box. MEASURED STATE: the tower duel kills #11 (grind 20 -> 9.0, dead mid-duel — the fixed arm then re-picked #20 and ground 6.8 -> 0.2), the strip phases cost 32.5 health, the #24 solo-spot stand VANISHED him at +43, the corner stand VANISHED #25 at +51, the descent ran clean — death t8566 at (12.97,41.83,-36.04) at the SE corner, 27 hits for 100.0. THE KILLING BLOW: #23's grenade — ONE 20.75 splash (weapon 0x24, skin 0x5000030, (38.5,51.0,-32.2)) at d 27.4 took Bond's last 20.8 exactly. NEXT LEVERS: (a) answer #23 the y-51 deck grenade guard (hp 10) BEFORE the corner — the single splash is the death blow and his perch is outside every ground clear by design (the 00m stall lesson); a fixed duel from the east-floor anchor or the descent, or a lob-timing answer; (b) #5 (hp 10, the second strip post, dealt 2.75 at d 33) — his line measured blocked from the solo spot AND the corner (26 tapless taps); (c) the tower duel's own cost — 32.5 health across the grind while #11/#20 fire; a closer stand or a faster kill trims it. ROUND-2 (a') MEASURED: the east-floor grenade answer NEVER RAN (the corner phases precede that leg on the route — Bond died at the corner twice); the corner-fixed answer matched #23 EXACTLY at (38.48, 51.0, -32.22) after the finder tightened to 3.0 (the first 8.0-wide finder matched #22 instead, and displacing the #25 stand let his 0x16 stream deal 19.2 in 7 — the corner order is now #25 stand -> #23 answer -> duel) but Bond dies ~10 ticks into the #23 grind: the pool is 20.8 at the corner and the grind needs 150+ ticks. THE DECIDING LEVER is pool-trim: the tower duel's 32.5 health cost (the armour was already 0.5 going in — the un-answered mouth/balcony stream of round-1 lever (b) soaked it), or answering that stream so the 50 armour carries the grind; with the pool at ~70 the #23 answer and the walk's tail win. Round-2 landed facts stand: #11 dies to the strip-approach tower duel, #20 to its re-pick, #24 to the widened-finder solo-spot stand, #25 to the corner stand walk-06-00agent-3 round 3 (this branch, every lever judged on its own real run): the POOL SPLIT re-measured with the armour-soak dealers NAMED (the zero-delta soaks record no health drop so the per-hit trace skips them; a temporary env-gated soak print in the shared damage_log measured them and was reverted — common/ ends the round untouched): the 9 zero-delta soaks (armour 50 -> 0.5, ticks 6826-6914) are ALL the ch-55 pair THEMSELVES at the strip approach — #19 6 hits (d 5.1-5.9, (11.2..10.4,-35.5..-35.2)) and #20 3 hits (d 7.5-7.9) — DURING the fixed tower duel's #11 grind; the mouth/balcony phases landed ZERO soak hits, so round-2's \"the un-answered mouth/balcony stream soaked it\" was this strip pair, misattributed. The baseline reproduces round 2 exactly (death t8556 (12.97,41.83,-36.04), 27 hits for 100.0: #20 32.5 in 9 (6 health hits 6971-7120 once the armour died), #22's grenade 20.8 — the dealer is #22 skin 0x500002f at (38.4,51.0,-37.6) d 27.1, the final-tree dealer; round 2's \"#23 (38.5,-32.2)\" citation was the lever-a5 run's timeline — #24 16.5 in 3, #5 2.75, the court trio 27.5). MEASURED DEAD this round, each on its own real run: (1) the pair answer FIRST (a fixed duel on #20 at the proven (6.0,-34.0) stop): #11 WAKES when the pair fight runs first — 4 soaks + health hits at d 23.6 ticks 6874-6925 — the tower grind's own pain-stagger is what suppressed his volley in the baseline (zero #11 hits all walk), and #19 charged to d 4.0 landing 10 health hits while the torso grind on #20 stalled at hp 0.2 (Bond died t7198 at the strip approach); (2) the strip stop 2 u east (8.0,-33.0) for the <=6 u head band: the pair's AI rolls CHARGE from the closer approach — both charged to d 3.7-3.8 during the nav and the point-blank fight murdered the walk (Bond died t7087); (3) the west BodyArmour #754 (-15.85,43.16,-36.92) fetched from the strip approach: the walk_nav lane routes south into the descent band and wedges at the tunnel arch (the 3000-tick give-up at (-1.45,-47.47) d 17.9 short) and the return-fire-off crossing cost 24.8 health (40.0 -> 15.2) — net-negative. walk-06-00agent-4 round 4 (this branch, every lever judged on its own real run; the tree ends comments-only — every walk byte-identical to round 3's merge, the verdicts live in the ledger comments): the a1/b/b2/c probe code ran, measured and was REMOVED. (a) MEASURED DEAD — the #754 quieter-lane fetch attempted AFTER the descent's fight_through, from the descent's end (4.41, 42.04, −47.26) at health 40.0 armour 0.0: BOTH staged nav legs wedged on the SAME wall face — the give-ups at (−1.45, 42.81, −37.03) d 14.40 and (−0.52, 42.10, −49.39) d 19.77 [L the a1 run], plus round-3's (−1.45, −47.47) d 17.9 — three wedges on one line x ≈ −1.45, so the courtyard floor band has NO west exit toward the shelf at all; the run cost 27.5+ health while wedged and died t20693 mid-fetch without reaching the corner. The lane is geometrically dead, not a shooter problem — the return-fire-ON and east-first variants share the same wall. (b)+(b2) MEASURED DEAD — the ledger's stall premise does NOT reproduce on this tree: the strip duel exits at taps 41 \"no recent hitter\" ~2 tapless taps after the 0.2 drop (NOT ~100+ ticks), #20 is dead-by-return-fire at that moment (the a1 run's death summary: hp 0), and his burst 2 (16.5, ticks 7112-7120, health 51.0 -> 40.0) landed DURING the grind's final taps (the duel's close print reads health 40.0 = post-burst-2) — the 32.5 is two bursts of a grind already at the fire-gated pace floor (4 drops in 52t); a one-tap-stall bail (hp<=2.0, 5 tapless taps) and an active-shooter re-engage arm (the 300-frame no-enabled-gate scan) both ran INERT (two runs byte-identical to the a1 baseline — every exit reason identical), so both were removed; whether the +132..+184 grind labels \"#20\" are the skin-0x500002f guard or a shifted index stays open. (c) MEASURED DEAD — the east-floor deck answer detour (the 8.0 finder from the proven 0.59-rad anchor (25.3, −40.6) BEFORE the corner, then back to the corner): died EARLIER, t8211 at (17.33, 41.13, −36.17) on the corner-return leg — the detour's double crossing of the #25/#5 stream cost more than the 20.75 splash it prevents. THE MARGIN IS MEASURED: strip exit health 40.0 armour 0.5 vs the tail cost #24 16.5 + #5 2.75 + the splash 20.75 = 40.05 — death by 0.05; ANY >=1-health trim anywhere flips the sign. NEXT LEVERS for round 5: (α) the court trio's 27.5 — the biggest un-answered chunk, dealt BEFORE the #755 fetch (armour 0 there); the d3 pre-clears are tuned but the court crossing's stand/duel placement has never been swept at 00; (β) #24's 16.5 in 3 — his hits land before the solo-spot stand; measure whether he is a recent hitter when the tower duel's re-pick runs (his patrol (29.2, −36.0) sits inside the 45u band) and whether the high-post pick takes him before the ground pair; (γ) pin the grind-target identity FIRST (one run with a temporary env-gated skin print in the duel drop lines — is the +132..+184 grind on #20-skin-0x500002f or on a shifted index?) before spending more levers on the pair. Round-4 landed facts: the tower-first order, the (6.0, −34.0) posting distance and the strip phase's irreducible cost (the pair's 9 soaks = the whole 50 armour + #20's 32.5) all re-confirmed on this branch; the strip-exit state (health 40.0 armour 0.5) and the SE-corner death (t8556, (12.97, 41.83, −36.04), 27 hits for 100.0) reproduce exactly."]
 fn walk_the_castle_interior_to_the_party_real_damage_00agent() {
     // Stream batch 1121 (impacts heard + the stand-reload roll + the stand idles): the
     // guardhouse pair #3 / #4 fired from the balcony as Bond reached door #47 (80.8 -> 9.2,
