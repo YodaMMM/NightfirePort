@@ -162,6 +162,9 @@ fn walking_bond_is_pushed_off_a_fresh_corpse() {
             eprintln!("[dead-body] tick {k}: bond ({:.2},{:.2},{:.2}) dxz {:.2} capsule ({:.2},{:.2},{:.2})-({:.2},{:.2},{:.2})",
                 p[0], p[1], p[2], dxz(p, cpos), ja[0], ja[1], ja[2], jb[0], jb[1], jb[2]);
         }
+        // The body is there to be walked into for its 300-frame timer and its fade [L
+        // `DAT_00298F58`]; once it is gone there is nothing to stand off from.
+        if sim.corpse_capsules(cpos).is_empty() { eprintln!("[dead-body] the corpse is gone at tick {k}"); break; }
         let (ja, jb) = sim.bond.capsule_seg();
         for (a, b, r) in &caps {
             min_pen = min_pen.min(seg_seg_dist(*a, *b, ja, jb) - (r + 0.55));

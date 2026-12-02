@@ -199,7 +199,7 @@ fn no_opponent_waits_then_attacks_when_one_exists() {
 /// `NDrone2_DSTATE_HostageDead` 0x172628: SetAsDead (the corpse, health 0), timer C 10 s → Fade 0x48
 /// [M :13-35]. Sister: prop 0x53 off → no mission-fail reason.
 #[test]
-fn hostage_dead_is_a_corpse_that_fades_after_ten_seconds() {
+fn hostage_dead_is_a_corpse_that_fades_after_five_seconds() {
     let Some(l) = LevelX::load(L05) else { eprintln!("skip: NF_ISO not set"); return };
     let d = l.data(L05);
     let (mut sim, gi) = guard_sim(&l);
@@ -209,7 +209,7 @@ fn hostage_dead_is_a_corpse_that_fades_after_ten_seconds() {
     assert_eq!(sim.list[gi].health, 0.0, "SetAsDead: health 0");
     assert!(sim.list[gi].fail_reason.is_none() || sim.list[gi].prop(&d, 0x53),
         "the fail reason 9 only with prop 0x53 [M 0x172628:16-19]");
-    // Timer C = `DAT_00298F58` = 10 · FRAME_RATE_INT = 600 ticks [M 0x172628:22, 0x13a5a8:10;
+    // Timer C = `DAT_00298F58`, 300 ticks live (stamped at the level build with FRAME_RATE_INT 30) [L PCSX2 2026-12-02; M 0x172628:22, 0x13a5a8:10;
     // FRAME_RATE_INT = 60 at 0x30d0cc] (daily audit 2026-10-21: the old 320-tick wait pinned the
     // port's half-length 300). Sister: still lying there at 580.
     // Bond 4 units off, facing the body: Dead's UPDATE disables an UNDRAWN corpse [M 0x163fe8:38-42]
@@ -218,7 +218,7 @@ fn hostage_dead_is_a_corpse_that_fades_after_ten_seconds() {
     let mut faded_at = None;
     for t in 0..700u32 { sim.tick(&d, &near); if entered(&sim, gi, state::FADE) || !sim.list[gi].present { faded_at = Some(t); break; } }
     let t = faded_at.unwrap_or_else(|| panic!("timer C (10 s) → Fade 0x48 [M 0x172628:30-33]; log {:x?}", sim.list[gi].log));
-    assert!((580..=620).contains(&t), "the fade lands on the 600-tick timer [M 0x172628:22], got {t}");
+    assert!((280..=320).contains(&t), "the fade lands on the 300-tick timer [M 0x172628:22; L `DAT_00298F58` = 300], got {t}");
 }
 
 /// `NDrone2_DSTATE_HostageSaved` 0x15ccf0:20-21 [M]: the state's ENTER posts `Music_Event(0x10, 1)`.
@@ -293,10 +293,10 @@ fn a_hostage_corpse_survives_off_screen_until_its_fade() {
     for t in 1..=700u32 {
         sim.tick(&d, &far);
         if gone_at.is_none() && !sim.list[gi].present { gone_at = Some(t); }
-        if t == 595 { assert!(sim.list[gi].present && sim.list[gi].enabled, "595 undrawn ticks: the hostage body is STILL there (no obj+0xFC arm in 0x172628 case 3 [M])"); }
+        if t == 295 { assert!(sim.list[gi].present && sim.list[gi].enabled, "295 undrawn ticks: the hostage body is STILL there (no obj+0xFC arm in 0x172628 case 3 [M])"); }
     }
     let t = gone_at.unwrap_or_else(|| panic!("the corpse must go once Fade's undrawn arm fires [M 0x172cd8 case 3]"));
-    assert!((596..=620).contains(&t), "gone right after the 600-tick timer hands it to Fade, got {t}");
+    assert!((296..=320).contains(&t), "gone right after the 300-tick timer hands it to Fade, got {t}");
 }
 
 /// `NDrone2_DSTATE_CombatWait` 0x164960 (the port's former COMBAT_DRONE_AHEAD): enter = vision on +

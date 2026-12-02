@@ -595,7 +595,7 @@ fn bond_kills_guards_with_two_torso_shots() {
     assert_eq!(hits.len(), 2);
     let at = |s: u8| sim.list[i].log.iter().find(|&&(_, x)| x == s).map(|&(f, _)| f);
     let (dead, fade) = (at(state::DEAD).unwrap(), at(state::FADE).unwrap());
-    assert_eq!(fade - dead, 600);
+    assert_eq!(fade - dead, 300); // `DAT_00298F58` reads 300 live [L PCSX2 2026-12-02]
     assert!(!sim.list[i].present, "faded out");
     // Sister: over the head, nothing is hit.
     let (sim, i, hits) = run([66.0, 26.5, 99.5], 5, 200, 3.0);

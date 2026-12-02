@@ -2216,6 +2216,12 @@ pub struct Drone {
 
 /// Normalise a vector (the grenade throw direction helper).
 /// `NF_AILOG`, read once: the AI trace sites sit on per-guard, per-tick paths.
+/// `DAT_00298F58`, the dead-drone timer: `Drone_LevelReset` 0x13a5a8:10 stamps `FRAME_RATE_INT * 10`
+/// on the frame that builds the level, which runs with a frame skip of 2 (FRAME_RATE_INT 30
+/// [M main 0x109080:92-99, GS_SetRefreshRate 0x17d2b8]), so it reads 300, not 600
+/// [L PCSX2 2026-12-02: 300 on 07000005, 0700000c and 07000012; Drone_LevelReset runs on the level-build frame, FRAME_RATE_INT 30].
+const CORPSE_TIMER: u32 = 300;
+
 fn ailog() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *F.get_or_init(|| std::env::var_os("NF_AILOG").is_some())
@@ -5652,7 +5658,7 @@ impl Drone {
                 self.health = 0.0; // `NDrone2_SetAsDead`
                 self.vision_on = false;
                 // No `+0x3B` write [M 0x163fe8 case 1, 0x14a2f0] — the burst latch, as Death_Anim.
-                self.timer_c = Some(frame + 600); // `DAT_00298F58` = 10 · FRAME_RATE_INT = 600 [M 0x13a5a8:10, 0x163fe8:22; FRAME_RATE_INT 60 at 0x30d0cc] (daily audit 2026-10-21: was 300)
+                self.timer_c = Some(frame + CORPSE_TIMER); // `DAT_00298F58` [M 0x13a5a8:10, 0x163fe8:22]
                 // Prop 0x31 and no head kill: `+0x4FC |= 8` [M 0x163fe8:29-33]. SetAsDead leaves +0x100 set
                 // [M 0x14a2f0], so the corpse stays a `DetermineAlertCheck` source until it is deleted and
                 // an observer with prop 0x29 takes the alert [M 0x176250:119-193]. The msg-0x15 broadcast
@@ -8388,7 +8394,7 @@ impl Drone {
                 let v = rng.rand(2); // [M 0x1747b8:19]
                 self.call_anim_variant(d, anim_state::ASTRONAUT_DEATH, v as u16, 0, 0); // [M 0x1747b8:20]
                 self.astronaut_death_move(); // DroneMove_AstronautDeathMove [M 0x156008]
-                self.timer_c = Some(frame + 600); // DAT_00298f58 = FRAME_RATE_INT · 10 = 600 [M 0x1747b8:22, 0x13a5a8:10]
+                self.timer_c = Some(frame + CORPSE_TIMER); // DAT_00298f58 [M 0x1747b8:22, 0x13a5a8:10]
                 true
             }
             // Death tick: the corpse-cull accelerator [M 0x1747b8:27-29 → 0x14a298] — the port's
@@ -10151,7 +10157,7 @@ impl Drone {
                 self.vision_on = false;
                 self.firing = false;
                 if self.prop(d, 0x53) { self.fail_reason = Some(crate::ally::mission_fail_reason(9)); }
-                self.timer_c = Some(frame + 600); // `DAT_00298F58` = 10 · FRAME_RATE_INT = 600 [M 0x172628:22, 0x13a5a8:10]
+                self.timer_c = Some(frame + CORPSE_TIMER); // `DAT_00298F58` [M 0x172628:22, 0x13a5a8:10]
                 true
             }
             (HOSTAGE_DEAD, msg::UPDATE) => {
@@ -15363,7 +15369,7 @@ impl Drones {
     pub fn new(mut list: Vec<Drone>, rng: Rng) -> Drones {
         // (`Drone_LevelReset` 0x13a5a8 — from `ResetMap_GameInit` 0x1d5080 [M caller grep] —
         // zeroes NPCGlobals (0x1D10 bytes incl. the target registry), sets `NPCGlobals = 1`, the
-        // 600-frame `DAT_00298F58`, 0.5 into `DAT_0029AA80` and 3 into `DAT_00298F5C`, then
+        // `DAT_00298F58` (`CORPSE_TIMER`, 300 frames live), 0.5 into `DAT_0029AA80` and 3 into `DAT_00298F5C`, then
         // `Drone_SM_Init` [M 0013a5a8 decompile]; this constructor + `target_registry`'s fresh state
         // is the port's level reset of the same globals.)
         // `Drone_SM_InitObject` numbers state machines in creation order (the base is not known: 0 here).
@@ -21929,13 +21935,13 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         // monitor-view channel and set its +0x60 unhide; the exit cooldown drains.
         self.monitors.tick(&mut self.sensors, &mut self.channels, frame);
         // `Drone_InitComms` 0x139520:214-244: corpses (0x0F, 0x47, 0xBF keyed at the state-entry
-        // time `+0x11C` — the port's `entered`; 0x48 at `+0x11C + DAT_00298F58` = 600
-        // [M 0x13a5a8:10 — the old +300 was the pre-audit timer value]); beyond 3
+        // time `+0x11C` — the port's `entered`; 0x48 at `+0x11C + DAT_00298F58` (`CORPSE_TIMER`)
+        // [M 0x13a5a8:10]); beyond 3
         // (`DAT_00298F5C`) the smallest key goes FadeFast (`DroneFunc_DeadDrone` 0x14a298).
         let mut corpses = 0;
         let mut oldest: Option<(u32, usize)> = None;
         for (i, dr) in self.list.iter().enumerate().filter(|(_, x)| x.present) {
-            let key = match dr.state { 0x0f | state::DEAD | state::ASTRONAUT_DEATH => dr.entered, state::FADE => dr.entered + 600, _ => continue };
+            let key = match dr.state { 0x0f | state::DEAD | state::ASTRONAUT_DEATH => dr.entered, state::FADE => dr.entered + CORPSE_TIMER, _ => continue };
             corpses += 1;
             if key < oldest.map_or(frame, |o| o.0) { oldest = Some((key, i)); }
         }
