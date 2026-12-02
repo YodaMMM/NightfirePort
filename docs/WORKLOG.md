@@ -145,3 +145,13 @@ message.
 
 Verification: walkreal_07000006_live 8 passed / 0 failed / 1 ignored, interactables_07000006_live
 5 passed / 0 failed on the final tree.
+
+## walk-06-00agent-5 (2026-12-02)
+
+Branch `s/walk-06-00agent-5`, from origin/master 06b147924 with origin/s/walk-06-00agent-4 merged
+in first (one conflict: the 00 walk's `#[ignore]` — master's walks-1201 reason and the rounds-1-4
+ledger both kept, the ledger marked PRE-1201). Round 4's verdict stands: all round-4 levers
+measured dead on their own runs, the margin was death by 0.05. On the merged tree the walks-1201
+guard stream (the head-bone sight eye and the not-drawn rules) re-deals every fight and master's
+own ignore says the walker wedges at `the 00 clear resupply 0 nav 1` (10.20, 39.13, 6.05) — the
+round-5 levers from the round-4 ledger are re-judged on THIS stream before reuse.
