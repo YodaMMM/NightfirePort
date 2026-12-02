@@ -21997,6 +21997,131 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
         // The sight probes' cel walk reads the drones' own linked cels (obj+0x20, relinked above).
         if vision_open {
         }
+        // ORDER [M DroneVision_ProcessDroneSight 0x176a28:70]: `FindAlertedDrones` is the pass's
+        // FIRST call, ahead of the visibility loop (:92-110) and the round robin's ray (:174). A
+        // guard a mate's attack alerts this frame enters Attack -> Combat (the vision bit set) and
+        // can get this same pass's ray before his first Combat UPDATE reads the sight words
+        // [L PCSX2 2026-12-02, 07000012 start pair, every frame sampled: frame 221 Alert, unseen
+        // 217; frame 222 CombatNoRoute with the ray bit set and unseen 0, his partner CombatNoSight
+        // with unseen 218 and his ray one frame later].
+        // `DroneVision_FindAlertedDrones` 0x1767d0 walks the list as drone pairs (with the rolling
+        // cursor 0x299098/0x29909c [M :118-125] — the port scans all pairs per frame, [S] budget)
+        // and asks `DetermineAlertCheck` 0x1766f8 per pair: exactly one of the pair must qualify
+        // (not-latched +0x20000, enabled +0x100, team +0x44 ≠ 2, alert bits +0x4FC ≠ 0 [M
+        // :12-31]) — the qualifier is the SOURCE, the other the OBSERVER. `ConsiderAlerted`
+        // 0x176250 below is the exact port (gates :35-87, the source 1-second gate :91, the
+        // 0700000c/0d speech arm :94-104, the 07000007 sight widening :106-114, the bit-accept
+        // chain :119-193 — shape from the disassembly 0x176514-0x176668, the 0x10 arm takes no
+        // prop and path A's `bit 8 & prop 0x26` accepts only through bit 2 + prop 0x27), then
+        // `DroneCanSeeDrone` 0x1760b0 (:195 — the cone pass IS ConsiderAlerted's return byte [M
+        // :195-210]; the effect needs the LOS too). FindAlertedDrones counts those returns and
+        // stops after the 5th (`if (4 < uVar4) bVar2 = true` [M 0x1767d0:75-80]); the effects
+        // (:199-208) apply INLINE, so a drone latched this frame cannot re-qualify for a later
+        // pair (the game's mid-scan latch order).
+        let mut sight_passes = 0usize;
+        // `FindAlertedDrones` runs inside the same vision wait [M 0x176a28:56-58].
+        // It returns at once on 07000004 and 0700001b [M 0x1767d0:26-31].
+        let pair_n = if vision_open && !matches!(d.level, 0x0700_0004 | 0x0700_001b) { self.list.len() } else { 0 };
+        'pairs: for oi in 0..pair_n {
+            // ---- the observer gates. DetermineAlertCheck needs the observer NOT to qualify, and
+            // with the ConsiderAlerted gates below holding (not-latched, enabled, team ≠ 2) that
+            // reduces to its own +0x4FC being 0 [M 0x1766f8:19,30].
+            {
+                let o = &self.list[oi];
+                if !o.present { continue; }
+                if !o.watching || o.team == 2 { continue; }               // 0x176250:35 (+0x4F8 & 0x2000, team +0x44)
+                if o.mode == 5 { continue; }                               // :40 — the hostage type [D dronetype-tables.md:87]
+                if o.corpse || !o.enabled || o.health <= 0.0 { continue; } // :43-57 — the universal live gate (obj+0xFF class ≠ 0x11 and obj+0xFE bit 0 fold away on SP guards [S speech.md §2.3])
+                if !Self::consider_state_ok(o.state, d.level, o.alert) { continue; } // :58-86
+                if o.alerted_by_drone || o.alert_bits != 0 { continue; }   // :87 (the +0x20000 once-latch) + 0x1766f8's observer half
+            }
+            for si in 0..self.list.len() {
+                if si == oi { continue; }
+                let (src_present, src_enabled, src_latched, src_team, b, attack_frame) =
+                    { let s = &self.list[si]; (s.present, s.enabled, s.alerted_by_drone, s.team, s.alert_bits, s.attack_frame) };
+                // DetermineAlertCheck 0x1766f8:27-31 — the source qualifies.
+                if !src_present || !src_enabled || src_latched || src_team == 2 || b == 0 { continue; }
+                // :91 — the source's 1-second gate on +0x524 (the game compares in float [M
+                // 0x1763b8-0x176454]; FRAME_RATE_DIV = 1.0 [L 0x30d0d4] → 60.0).
+                if (frame as f32) < (attack_frame as f32) + 60.0 { continue; }
+                // :94-114 — the mission arms, both on the OBSERVER. 0700000c/0d: voice set +0xD8
+                // 5/6 while not talking → `NDrone2_SpeechSFXd(o, 0xd0, 0, 0, 0)` [M 0x17648c-0x1764cc
+                // — repeated per considered pair, before the accept chain]. 07000007: while the
+                // interrogate latch (DAT_0029aa86 — `party_loud`) is set the observer's sight cone
+                // widens to 20.0 / π — sticky, nothing un-widens it [M 0x1764e4-0x17650c].
+                // fix-915: on 0700000c/0d a voice-set-5/6 observer takes the source's alert WITHOUT the
+                // accept chain and WITHOUT `DroneCanSeeDrone`: both the speech arm and its talking
+                // skip branch to the effect block at 0x176684 [M-dis 0x1764a8 `bnel → 0x176684`,
+                // 0x1764c8 `beq zero,zero → 0x176684`; the effect 0x176684-0x1766c0 = +0x4F8 |=
+                // 0x20000, the << 16 copy, +0x528, Drone_Message 0x1f]. The return byte stays 0
+                // (no cone pass — not counted toward FindAlertedDrones' 5).
+                if matches!(d.level, 0x0700_000c | 0x0700_000d) && self.list[oi].voice_type.wrapping_sub(5) < 2 {
+                    let o = &mut self.list[oi];
+                    if !o.voice_busy() { o.talks.push((0xd0, false)); }
+                    o.alerted_by_drone = true;      // +0x4F8 |= 0x20000
+                    o.assist_src = Some(si);        // +0x528 = source
+                    o.alert_bits |= b << 16;        // +0x4FC |= copy (no 07 retain off 07000007)
+                    o.send(d, &mut self.rng, frame, msg::FORCED_ATTACK); // Drone_Message(0x1f) — the 07 party gate is 07000007-only
+                    continue 'pairs;
+                }
+                if d.level == 0x0700_0007 && self.party_loud {
+                    let o = &mut self.list[oi];
+                    o.sight_range = 20.0;                 // 0x41a00000 [M 0x1764f4-0x176508]
+                    o.half_fov = std::f32::consts::PI;    // 0x40490fdb [M 0x1764fc-0x17650c]
+                }
+                // :119-193 — the bit-accept chain against the source's +0x4FC, with the OBSERVER's
+                // props (+0x4D8 block [M 0x176520 `lw $a1, 0x4d8($s0)`]).
+                let accepts = {
+                    let o = &self.list[oi];
+                    b & 0x10 != 0
+                        || (b & 0x8 != 0 && (o.prop(d, 0x29) || (o.prop(d, 0x26) && b & 0x2 != 0 && o.prop(d, 0x27))))
+                        || (b & 0x2 != 0 && o.prop(d, 0x27))
+                        || (b & 0x4 != 0 && o.prop(d, 0x4f))
+                        || (b & 0x1 != 0 && o.prop(d, 0x28))
+                        || (b & 0x1_0000 != 0 && o.prop(d, 0x28) && b & 0x20_0000 != 0)
+                };
+                if !accepts { continue; }
+                // `DroneVision_DroneCanSeeDrone` 0x1760b0 — between the two drones' own objects
+                // (+0xC → obj+0x30 [M drone.md:168]): 2500.0 < sq-dist out (:45), < 2.0 always
+                // sees (:54), else the ±e4 half-FOV cone (e4 == 0 skips the angle :62) and the e8
+                // range (:71); then `NDrone2_CanSeeObject(o, src obj, 5, 0)` for the LOS (:80).
+                let (o, src) = (&self.list[oi], &self.list[si]);
+                let (dx, dy, dz) = (src.pos[0] - o.pos[0], src.pos[1] - o.pos[1], src.pos[2] - o.pos[2]);
+                let sq = dx * dx + dy * dy + dz * dz;
+                if 2500.0 < sq { continue; }
+                let dist = sq.sqrt();
+                let in_view = dist < 2.0 || ((o.half_fov == 0.0 || angle_difference(o.yaw, atan2_approx(dx, dz)).abs() <= o.half_fov) && dist <= o.sight_range);
+                if !in_view { continue; }
+                sight_passes += 1; // the cone pass is the counted return [M 0x176250:197-210, 0x1767d0:75]
+                if !d.world.line_of_sight(o.head(), src.head(), crate::world::LOS_GUARD_VISION) {
+                    if sight_passes > 4 { break 'pairs; }
+                    continue;
+                }
+                // ---- the effect [M 0x176250:199-208] — before the message, so a refused
+                // forced-attack still leaves the latch, the copy and the assist pointer.
+                {
+                    let o = &mut self.list[oi];
+                    o.alerted_by_drone = true;                          // +0x4F8 |= 0x20000 [:201]
+                    let mut copy = b << 16;                              // [:202]
+                    if d.level == 0x0700_0007 { copy |= b & 0xffff_0000; } // [:203-204 — the 07 high-bit retain]
+                    o.assist_src = Some(si);                             // +0x528 = source [:206]
+                    o.alert_bits |= copy;                                // +0x4FC |= [:207]
+                    // Drone_Message(own obj, 0x1f, 0, 0) [:208] — the DSTATE case-0x1f arm is
+                    // `DroneFunc_DoForcedAttack` [M Idle 0x15bf18:129-130 and the other unaware
+                    // DSTATEs]: its gate proceeds when the level is not 07000007, OR the party latch
+                    // (`party_loud`, DAT_0029aa86) is 0, OR the mode is the bouncer 0x13 / the
+                    // CivilianMission 0x16 — i.e. it REFUSES only on 07000007 while the latch is SET
+                    // for the other modes [M 0x148c60:13-15; daily audit 2026-10-22 — the port had the
+                    // latch test inverted]; the port folds the message into this send (its intercept
+                    // enters ATTACK — ReactToDroneAlertMsg routes the alert kinds to 0x56 /
+                    // SeenDroneShot 0xa0 → 0x56 [M 0x1437a0:263,368 + 0x173b78]).
+                    if !(d.level == 0x0700_0007 && self.party_loud && !matches!(o.mode, 0x13 | 0x16)) {
+                        o.send(d, &mut self.rng, frame, msg::FORCED_ATTACK);
+                    }
+                }
+                if sight_passes > 4 { break 'pairs; }                    // FindAlertedDrones stops after the 5th [M 0x1767d0:77-79]
+            }
+        }
         // The probe counter snapshot sits BEFORE the visibility loop [M 0x176a28:71 `uVar3 =
         // DAT_00299092` right after FindAlertedDrones]: a close-range visibility ray that cast
         // ends the round robin after its first drone.
@@ -22240,8 +22365,8 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                 dr.lost_sight = false;
             }
         }
-        // `Drone_InitComms` order: `ProcessDroneSight` (vision, line of sight, `FindAlertedDrones`), the 0x97 check, then
-        // every drone's `HandleSoundAlerts`, `Sound_ZeroAlertness`, the alarm.
+        // `Drone_InitComms` order: `ProcessDroneSight` (`FindAlertedDrones` first, then visibility and the
+        // line of sight), the 0x97 check, then every drone's `HandleSoundAlerts`, `Sound_ZeroAlertness`, the alarm.
         // Drones noticing drones that attack (`DroneVision_FindAlertedDrones` → the A/B pair selector
         // `DroneVision_DetermineAlertCheck` 0x1766f8 [M — picks which of the pair is the alerted source] →
         // `ConsiderAlerted` → `DroneCanSeeDrone`): source attacking ≥ 1 s with visible alert bits; observer watching (Idle/Alert), not yet
@@ -22256,124 +22381,6 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             if let Some(si) = dr.assist_src {
                 let b = bits.get(si).copied().unwrap_or(0);
                 dr.assist_ended = !(b & 0x0020_0020 != 0 && b & 0xffff_ffde == 0);
-            }
-        }
-        // `DroneVision_FindAlertedDrones` 0x1767d0 walks the list as drone pairs (with the rolling
-        // cursor 0x299098/0x29909c [M :118-125] — the port scans all pairs per frame, [S] budget)
-        // and asks `DetermineAlertCheck` 0x1766f8 per pair: exactly one of the pair must qualify
-        // (not-latched +0x20000, enabled +0x100, team +0x44 ≠ 2, alert bits +0x4FC ≠ 0 [M
-        // :12-31]) — the qualifier is the SOURCE, the other the OBSERVER. `ConsiderAlerted`
-        // 0x176250 below is the exact port (gates :35-87, the source 1-second gate :91, the
-        // 0700000c/0d speech arm :94-104, the 07000007 sight widening :106-114, the bit-accept
-        // chain :119-193 — shape from the disassembly 0x176514-0x176668, the 0x10 arm takes no
-        // prop and path A's `bit 8 & prop 0x26` accepts only through bit 2 + prop 0x27), then
-        // `DroneCanSeeDrone` 0x1760b0 (:195 — the cone pass IS ConsiderAlerted's return byte [M
-        // :195-210]; the effect needs the LOS too). FindAlertedDrones counts those returns and
-        // stops after the 5th (`if (4 < uVar4) bVar2 = true` [M 0x1767d0:75-80]); the effects
-        // (:199-208) apply INLINE, so a drone latched this frame cannot re-qualify for a later
-        // pair (the game's mid-scan latch order).
-        let mut sight_passes = 0usize;
-        // `FindAlertedDrones` runs inside the same vision wait [M 0x176a28:56-58].
-        // It returns at once on 07000004 and 0700001b [M 0x1767d0:26-31].
-        let pair_n = if vision_open && !matches!(d.level, 0x0700_0004 | 0x0700_001b) { self.list.len() } else { 0 };
-        'pairs: for oi in 0..pair_n {
-            // ---- the observer gates. DetermineAlertCheck needs the observer NOT to qualify, and
-            // with the ConsiderAlerted gates below holding (not-latched, enabled, team ≠ 2) that
-            // reduces to its own +0x4FC being 0 [M 0x1766f8:19,30].
-            {
-                let o = &self.list[oi];
-                if !o.present { continue; }
-                if !o.watching || o.team == 2 { continue; }               // 0x176250:35 (+0x4F8 & 0x2000, team +0x44)
-                if o.mode == 5 { continue; }                               // :40 — the hostage type [D dronetype-tables.md:87]
-                if o.corpse || !o.enabled || o.health <= 0.0 { continue; } // :43-57 — the universal live gate (obj+0xFF class ≠ 0x11 and obj+0xFE bit 0 fold away on SP guards [S speech.md §2.3])
-                if !Self::consider_state_ok(o.state, d.level, o.alert) { continue; } // :58-86
-                if o.alerted_by_drone || o.alert_bits != 0 { continue; }   // :87 (the +0x20000 once-latch) + 0x1766f8's observer half
-            }
-            for si in 0..self.list.len() {
-                if si == oi { continue; }
-                let (src_present, src_enabled, src_latched, src_team, b, attack_frame) =
-                    { let s = &self.list[si]; (s.present, s.enabled, s.alerted_by_drone, s.team, s.alert_bits, s.attack_frame) };
-                // DetermineAlertCheck 0x1766f8:27-31 — the source qualifies.
-                if !src_present || !src_enabled || src_latched || src_team == 2 || b == 0 { continue; }
-                // :91 — the source's 1-second gate on +0x524 (the game compares in float [M
-                // 0x1763b8-0x176454]; FRAME_RATE_DIV = 1.0 [L 0x30d0d4] → 60.0).
-                if (frame as f32) < (attack_frame as f32) + 60.0 { continue; }
-                // :94-114 — the mission arms, both on the OBSERVER. 0700000c/0d: voice set +0xD8
-                // 5/6 while not talking → `NDrone2_SpeechSFXd(o, 0xd0, 0, 0, 0)` [M 0x17648c-0x1764cc
-                // — repeated per considered pair, before the accept chain]. 07000007: while the
-                // interrogate latch (DAT_0029aa86 — `party_loud`) is set the observer's sight cone
-                // widens to 20.0 / π — sticky, nothing un-widens it [M 0x1764e4-0x17650c].
-                // fix-915: on 0700000c/0d a voice-set-5/6 observer takes the source's alert WITHOUT the
-                // accept chain and WITHOUT `DroneCanSeeDrone`: both the speech arm and its talking
-                // skip branch to the effect block at 0x176684 [M-dis 0x1764a8 `bnel → 0x176684`,
-                // 0x1764c8 `beq zero,zero → 0x176684`; the effect 0x176684-0x1766c0 = +0x4F8 |=
-                // 0x20000, the << 16 copy, +0x528, Drone_Message 0x1f]. The return byte stays 0
-                // (no cone pass — not counted toward FindAlertedDrones' 5).
-                if matches!(d.level, 0x0700_000c | 0x0700_000d) && self.list[oi].voice_type.wrapping_sub(5) < 2 {
-                    let o = &mut self.list[oi];
-                    if !o.voice_busy() { o.talks.push((0xd0, false)); }
-                    o.alerted_by_drone = true;      // +0x4F8 |= 0x20000
-                    o.assist_src = Some(si);        // +0x528 = source
-                    o.alert_bits |= b << 16;        // +0x4FC |= copy (no 07 retain off 07000007)
-                    o.send(d, &mut self.rng, frame, msg::FORCED_ATTACK); // Drone_Message(0x1f) — the 07 party gate is 07000007-only
-                    continue 'pairs;
-                }
-                if d.level == 0x0700_0007 && self.party_loud {
-                    let o = &mut self.list[oi];
-                    o.sight_range = 20.0;                 // 0x41a00000 [M 0x1764f4-0x176508]
-                    o.half_fov = std::f32::consts::PI;    // 0x40490fdb [M 0x1764fc-0x17650c]
-                }
-                // :119-193 — the bit-accept chain against the source's +0x4FC, with the OBSERVER's
-                // props (+0x4D8 block [M 0x176520 `lw $a1, 0x4d8($s0)`]).
-                let accepts = {
-                    let o = &self.list[oi];
-                    b & 0x10 != 0
-                        || (b & 0x8 != 0 && (o.prop(d, 0x29) || (o.prop(d, 0x26) && b & 0x2 != 0 && o.prop(d, 0x27))))
-                        || (b & 0x2 != 0 && o.prop(d, 0x27))
-                        || (b & 0x4 != 0 && o.prop(d, 0x4f))
-                        || (b & 0x1 != 0 && o.prop(d, 0x28))
-                        || (b & 0x1_0000 != 0 && o.prop(d, 0x28) && b & 0x20_0000 != 0)
-                };
-                if !accepts { continue; }
-                // `DroneVision_DroneCanSeeDrone` 0x1760b0 — between the two drones' own objects
-                // (+0xC → obj+0x30 [M drone.md:168]): 2500.0 < sq-dist out (:45), < 2.0 always
-                // sees (:54), else the ±e4 half-FOV cone (e4 == 0 skips the angle :62) and the e8
-                // range (:71); then `NDrone2_CanSeeObject(o, src obj, 5, 0)` for the LOS (:80).
-                let (o, src) = (&self.list[oi], &self.list[si]);
-                let (dx, dy, dz) = (src.pos[0] - o.pos[0], src.pos[1] - o.pos[1], src.pos[2] - o.pos[2]);
-                let sq = dx * dx + dy * dy + dz * dz;
-                if 2500.0 < sq { continue; }
-                let dist = sq.sqrt();
-                let in_view = dist < 2.0 || ((o.half_fov == 0.0 || angle_difference(o.yaw, atan2_approx(dx, dz)).abs() <= o.half_fov) && dist <= o.sight_range);
-                if !in_view { continue; }
-                sight_passes += 1; // the cone pass is the counted return [M 0x176250:197-210, 0x1767d0:75]
-                if !d.world.line_of_sight(o.head(), src.head(), crate::world::LOS_GUARD_VISION) {
-                    if sight_passes > 4 { break 'pairs; }
-                    continue;
-                }
-                // ---- the effect [M 0x176250:199-208] — before the message, so a refused
-                // forced-attack still leaves the latch, the copy and the assist pointer.
-                {
-                    let o = &mut self.list[oi];
-                    o.alerted_by_drone = true;                          // +0x4F8 |= 0x20000 [:201]
-                    let mut copy = b << 16;                              // [:202]
-                    if d.level == 0x0700_0007 { copy |= b & 0xffff_0000; } // [:203-204 — the 07 high-bit retain]
-                    o.assist_src = Some(si);                             // +0x528 = source [:206]
-                    o.alert_bits |= copy;                                // +0x4FC |= [:207]
-                    // Drone_Message(own obj, 0x1f, 0, 0) [:208] — the DSTATE case-0x1f arm is
-                    // `DroneFunc_DoForcedAttack` [M Idle 0x15bf18:129-130 and the other unaware
-                    // DSTATEs]: its gate proceeds when the level is not 07000007, OR the party latch
-                    // (`party_loud`, DAT_0029aa86) is 0, OR the mode is the bouncer 0x13 / the
-                    // CivilianMission 0x16 — i.e. it REFUSES only on 07000007 while the latch is SET
-                    // for the other modes [M 0x148c60:13-15; daily audit 2026-10-22 — the port had the
-                    // latch test inverted]; the port folds the message into this send (its intercept
-                    // enters ATTACK — ReactToDroneAlertMsg routes the alert kinds to 0x56 /
-                    // SeenDroneShot 0xa0 → 0x56 [M 0x1437a0:263,368 + 0x173b78]).
-                    if !(d.level == 0x0700_0007 && self.party_loud && !matches!(o.mode, 0x13 | 0x16)) {
-                        o.send(d, &mut self.rng, frame, msg::FORCED_ATTACK);
-                    }
-                }
-                if sight_passes > 4 { break 'pairs; }                    // FindAlertedDrones stops after the 5th [M 0x1767d0:77-79]
             }
         }
         // `Drone_InitComms` after the vision pass — the drone scan [M 0x139520:161-201, `comms_scan`]:

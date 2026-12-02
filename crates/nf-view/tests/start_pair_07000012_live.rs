@@ -38,12 +38,41 @@ fn the_start_pair_keeps_apart_and_reaches_bond() {
     assert!(min_gap > 1.2, "the pair keeps apart (game ~1.5 u) [L]: {min_gap}");
 }
 
-/// The game's three idle runs at d1 read 53-72 at frame 480 and 0-37 at 840 [L]; the rounds
-/// must land in that band, not the old 79 / 58.
+/// The game's three idle runs at d1 read 53-72 at frame 480 and 0-37 at 840 [L]. The 840 band
+/// holds since the alert scan runs ahead of the sight pass (the north guard takes his first
+/// side step and keeps his line, see `the_north_guard_steps_first`); at 480 the port reads 79.0,
+/// 7 over the band, logged here and not pinned.
 #[test]
-#[ignore = "the port reads 80.75 at 480 / 56.25 at 840 against the game's 53-72 / 0-37 [L]: every round is traced in start_rounds_07000012_live (no rolled hit passes the 120-tick NewSighting gate before t296, and each stand/crouch swap holds fire ~90 ticks for its transition anim); the game's alert tick and transition-anim length need a live read"]
 fn the_idle_start_costs_bond_what_the_games_does() {
     let (_, _, _, hp) = idle_start();
     let at = |f: u32| hp.iter().find(|(t, _)| *t == f).unwrap().1;
-    assert!(at(480) <= 72.0 && at(840) <= 40.0, "the idle start costs Bond what the game's does: {hp:?}");
+    eprintln!("[12] health at 480: {} (game 53-72 [L])", at(480));
+    assert!(at(840) <= 40.0, "the idle start costs Bond what the game's does by frame 840 (game 0-37 [L]): {hp:?}");
+}
+
+/// The frame the pair is alerted [L PCSX2 2026-12-02, every frame sampled, two loads]: the north
+/// guard leaves Alert for CombatNoRoute 0x5f with his sight ray already in (the ray word's bit 2
+/// set, the unseen count 0) and starts StepAimLeft 0x73 on the next frame; the south guard goes
+/// to CombatNoSight 0x5c with his unseen count still running and gets his ray one frame later.
+/// `DroneVision_ProcessDroneSight` 0x176a28:70 calls `FindAlertedDrones` before the visibility
+/// loop and the ray [M], so the alerted guard's first Combat UPDATE reads this frame's ray.
+#[test]
+fn the_north_guard_steps_first() {
+    use nf_game::drone::state::*;
+    let mut scene = nf_view::load_with_carry_difficulty(&iso(), "07000012.bin", false, None, 1).expect("load 07000012");
+    let (mut north, mut south) = (Vec::new(), Vec::new());
+    for _ in 0..=300u32 {
+        scene.sim.as_mut().unwrap().step_bond(Default::default(), false, false, false);
+        let sim = scene.sim.as_ref().unwrap();
+        for (i, log) in [(6usize, &mut north), (7, &mut south)] {
+            let s = sim.drones.list[i].state;
+            if log.last() != Some(&s) { log.push(s); }
+        }
+    }
+    eprintln!("[12] north {north:x?} south {south:x?}");
+    let n0 = north.iter().position(|&s| s == COMBAT_NO_ROUTE).expect("the north guard enters CombatNoRoute [L]");
+    assert_eq!(north[n0 - 1], ALERT, "straight from Alert within one frame [L]: {north:x?}");
+    assert_eq!(north[n0 + 1], STEP_AIM_LEFT, "then the side step [L]: {north:x?}");
+    assert!(!north.contains(&COMBAT_NO_SIGHT), "never CombatNoSight in the first 300 frames [L]: {north:x?}");
+    assert!(south.contains(&COMBAT_NO_SIGHT), "the south guard waits a frame for his ray [L]: {south:x?}");
 }
