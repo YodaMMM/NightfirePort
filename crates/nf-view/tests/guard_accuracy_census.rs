@@ -148,6 +148,13 @@ fn guards_aim_at_bonds_view_bone() {
     let Some(iso) = iso() else { eprintln!("NF_ISO not set - skipping"); return };
     let mut scene = nf_view::load_with_carry_difficulty(&iso, "07000012.bin", false, None, 1).expect("load");
     for t in 0..400 { scene.sim.as_mut().unwrap().step_bond(Input { crouch: t == 200, ..Default::default() }, false, false, false); }
+    // The sample tick: the first from 400 on where both of the start pair hold Bond on bone 0
+    // (one of them can be mid-step or on another bone of the cursor at any single tick).
+    for _ in 0..240 {
+        let sim = scene.sim.as_ref().unwrap();
+        if sim.drones.list.iter().filter(|d| d.present && d.enabled && d.team == 1 && !d.corpse && d.los && d.view_bone == 0).count() >= 2 { break; }
+        scene.sim.as_mut().unwrap().step_bond(Input::default(), false, false, false);
+    }
     let sim = scene.sim.as_ref().unwrap();
     assert!(sim.bond.crouched, "Bond crouched");
     let bones = sim.bond_view_bones().expect("Bond's posed view bones");

@@ -357,7 +357,9 @@ fn ai_05_truck() {
     // with the head-bone eye alone he matched every frame again, with the not-drawn rules too
     // [M 0x139268:70-94, 0x13cfb0:46-56] his position drifts 0.051 past the 0.05 tolerance at trace
     // line 5794 (state 4 still matching). Open: find which draw moves him and win the full match back.
-    pin(&segs[0], &[(2, 5794, "pos"), (0, 1342, ""), (12, 0, ""), (13, 5508, "")]);
+    // The turn factor 2026-12-02 (`Drone+0x4A0` = 0.2 for a drone made at the load [L]): drone 2
+    // matches the WHOLE trace again; the pin takes the gain (his idle pick still rides the stream).
+    pin(&segs[0], &[(2, usize::MAX, "full"), (0, 1342, ""), (12, 0, ""), (13, 5508, "")]);
     for i in 4..=10 { pin(&segs[0], &[(i, 2168, "")]); }
 }
 

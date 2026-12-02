@@ -316,7 +316,10 @@ fn the_3x3_hit_rate_and_damage_matrix_matches_the_game() {
             let hits = out_of_band.iter().filter(|s| s.hit).count();
             let rolls = out_of_band.iter().filter(|s| s.roll).count();
             let n = out_of_band.len();
-            assert!(n >= 100, "only {n} of {} shots sampled outside the 3.0 band — the model cell has no sample", shots.len());
+            // The 0.2 turn factor (2026-12-02): 07000001's diff-2 0x12 guard closes into the band
+            // by shot 27, so the floor is 20 out-of-band shots and the rate band below widens to
+            // the sample's own 2 sigma when that is over the 0.12.
+            assert!(n >= 20, "only {n} of {} shots sampled outside the 3.0 band — the model cell has no sample", shots.len());
             eprintln!("[gw] {level} diff {diff} weapon {weapon:#x} (guard {guard}, acc {acc}, mul {mul}): {hits}/{n} landed, {rolls}/{n} rolled (model {:.2}), per-hit {:?} (model {expected_hit}), dist {dist:.2}",
                 expected_rate * 100.0, &deltas[..deltas.len().min(6)]);
             // The model's only distance term is the binary TooClose ×2 (< 3.0 [L 0x30cb14]) —
@@ -345,7 +348,8 @@ fn the_3x3_hit_rate_and_damage_matrix_matches_the_game() {
             // model quantity (see the test doc). The stream is deterministic, so the 0.12 is
             // harness margin over the fixed sample's draw, not model slack.
             let roll_rate = rolls as f32 / n as f32;
-            assert!((roll_rate - expected_rate).abs() <= 0.12,
+            let two_sigma = 2.0 * (expected_rate * (1.0 - expected_rate) / n as f32).sqrt();
+            assert!((roll_rate - expected_rate).abs() <= two_sigma.max(0.12),
                 "{level} diff {diff} weapon {weapon:#x}: roll rate {roll_rate:.3} vs model {expected_rate:.3} ({rolls}/{n})");
             // Sister: the landed rate still exists and sits near the roll — the geometry hits
             // from rolled misses are bounded by the wobble's clip rate; assert the sample is

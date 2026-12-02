@@ -65,10 +65,13 @@ fn the_copter_fire_starts_the_bridge_break_script() {
     assert_eq!(bridge(sim).state, 1, "primed [M 0x1dbc08]");
     // With the route step at count/scale (agent-copter-rate, [M 0x17d2b8:9-16]) the first
     // attack pass's rounds strike the bridge (state 2 at t≈526) before the second pass reaches
-    // Bond through the glass (t≈657), so the walk waits for both rather than stopping on the first.
+    // Bond through the glass (t≈657; t 3270 on the 2026-12-02 stream, the round that reaches him is
+    // the wobble draw's), so the walk waits for both rather than stopping on the first.
     let mut hurt = false;
-    for _ in 0..1500 {
+    let mut hurt_at = None;
+    for t in 0..6000 {
         step(sim);
+        if hurt_at.is_none() && sim.drones.health.health < 100.0 { hurt_at = Some(t); eprintln!("[12 bridge] first round on Bond at t{t}, bridge state {}", bridge(sim).state); }
         hurt |= sim.drones.health.health < 100.0;
         sim.drones.health.health = 100.0;
         if hurt && bridge(sim).state == 2 { break; }

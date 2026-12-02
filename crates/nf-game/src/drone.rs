@@ -1579,6 +1579,14 @@ pub struct Drone {
     /// so SetDronePartner's scan at a boot ENTER sees only the drones ahead of the caller
     /// [M 0x141360:70-87].
     pub post_load_frame: Option<u32>,
+    /// `Drone+0x4A0`: the steer's turn factor, `0.1 / FRAME_RATE_DIV` as `NDrone2_DefaultInit`
+    /// 0x14b300:81 stamps it. `GS_SetRefreshRate` 0x17d2b8 recomputes FRAME_RATE_DIV every main
+    /// loop from `PS2FrameRate / PS2FramesToSkip` [M main 0x109080:92-99], and the frame that
+    /// builds the level runs with a skip of 2 (FRAME_RATE 30, the divisor 0.5): every drone made
+    /// at the load reads 0.2, a guard a spawner makes later on a full-rate frame 0.1
+    /// [L PCSX2 2026-12-02: all 25 drones of 07000012 read 0.2; 0700000c nine placed 0.2, its
+    /// three spawned 0.1; the 07000012 start pair turns 0.2 of the remaining angle a frame].
+    pub turn_rate: f32,
     /// `Drone+0xC24`: the placement rotation's y [M Drone_Create 0x136be0:73-79], the 0x31 zone-0
     /// watch facing (`+0x694 = +0xC24` [M 0x160648:99]).
     pub watch_yaw: f32,
@@ -2461,7 +2469,7 @@ impl Drone {
             stun_recover: 0,
             down: false,
             door_partner: None, door_side: 0, door_planes: [[0.0; 4]; 3], door_zone: 0, door_idle_anim: 0x24, door_zone_step: 0, door_pair_requested: None,
-            post_load_frame: None, watch_yaw: yaw,
+            post_load_frame: None, turn_rate: 0.2, watch_yaw: yaw,
             tase_accum: 0,
             tase_recover: 0,
             dart_recover: 0,
@@ -3962,6 +3970,11 @@ impl Drone {
         if nl < 1e-3 { return None; }
         let (nx, nz) = (n[0] / nl, n[2] / nl);
         let into = step[0] * nx + step[1] * nz;
+        // A face whose normal points the way he is going is a face he is leaving: the game's
+        // contact push runs along the normal, out of the leaf [M 0x140968:204-208], so the step
+        // stands whole. (07000007's waiter #426 stood for good 0.4 behind such a face of door
+        // #245, the slide's own probe ending on the same face.)
+        if into > 0.0 { return Some(step); }
         let t = [step[0] - into * nx, step[1] - into * nz];
         if (t[0] * t[0] + t[1] * t[1]).sqrt() < 1e-5 { return None; }
         self.probe_move(d, t).then_some(t)
@@ -23608,6 +23621,8 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
                         // (`NDrone2_PostLoad_Init` 0x14d890 → DefaultInit, [M 0x137cb0:81]).
                         // Unconditional: it is not inside the stats block's params gate.
                         dr.wobble = rng.rand(10000);
+                        // The spawn re-runs DefaultInit on a full-rate frame: `+0x4A0 = 0.1` [M 0x14b300:81; L].
+                        dr.turn_rate = 0.1;
                         // sniper-spawn-stats-2: `DroneSpawner_SpawnDrone` 0x137cb0 re-runs the
                         // full drone init — `behaviour_util_get` 0x1c7a98 writes the template's stats
                         // section into the GLOBAL `drone_stats` table (0x31aa30) and `DoModeSettingsNEW`
@@ -24279,7 +24294,8 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             self.link_flags = std::mem::take(&mut dr.link_flags);
             self.locked_door_nodes = std::mem::take(&mut dr.locked_door_nodes);
             self.cover_rt = std::mem::take(&mut dr.cover_rt);
-            // NDrone2_Steer: exponential turn toward the desired yaw, 0.1 per tick, with the anim's yaw offset added
+            // NDrone2_Steer: exponential turn toward the desired yaw by the drone's own factor `+0x4A0`
+            // (`turn_rate`: 0.2 made at the load, 0.1 spawned later) [M 0x14eba8:179], with the anim's yaw offset added
             // (`Drone_Control` 0x139268 ends with `NDrone2_PostDroneControl` 0x14aff8 [M
             // 0014aff8 decompile] — `+0x4F8 & 0x100` set → `obj+0xFA |= 0x20`, and with health
             // `+0xAC <= 0` and `0x200` clear, `+0x4F8 |= 0x400` (the dead-drone flag
@@ -24287,7 +24303,7 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             // same job; the 0xFA/0x400 bits have no other port reader.)
             // around it (`ControlSTANDARD`): the body faces desired − offset.
             let y = dr.yaw + dr.yaw_offset;
-            dr.yaw = y + angle_difference(y, dr.desired_yaw) * 0.1 - dr.yaw_offset;
+            dr.yaw = y + angle_difference(y, dr.desired_yaw) * dr.turn_rate - dr.yaw_offset;
             // Upper-body aim (`AnimObjectAimAt` 0x1bfe58 via `psiBuildMatrixPalette` 0x111498: the 0x180 aim flag +
             // the weapon gate — `AnimDatumGetWeaponInfo < 0` returns). The port aims only in the game's aim/fire
             // states with a weapon in hand, and clamps the target to ±0.9 (0x3f666666) on BOTH sides — the game sets
@@ -26850,7 +26866,7 @@ mod tests {
             stun_recover: 0,
             down: false,
             door_partner: None, door_side: 0, door_planes: [[0.0; 4]; 3], door_zone: 0, door_idle_anim: 0x24, door_zone_step: 0, door_pair_requested: None,
-            post_load_frame: None, watch_yaw: 0.0,
+            post_load_frame: None, turn_rate: 0.2, watch_yaw: 0.0,
             tase_accum: 0,
             tase_recover: 0,
             dart_recover: 0,
