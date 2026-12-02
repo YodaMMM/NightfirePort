@@ -25,9 +25,11 @@ fn iso() -> String { std::env::var("NF_ISO").expect("NF_ISO") }
 
 const SPOT: V3 = [11.43, 6.47, -3.51];
 
-/// The guard's cel: `build_FindCel` 0x1c8cb0 at his position (`CollisionWorld::find_cel`) — the
-/// port keeps no stored drone cel; the game's obj+0x20 is relinked from the same search.
-fn guard_cel(sim: &nf_view::scene::Sim, i: usize) -> Option<usize> { sim.world.find_cel(sim.drones.list[i].pos) }
+/// The guard's cel: his own linked `obj+0x20` (`Drone::obj_cel`, relinked as he moves — the cel
+/// `NDrone2_CanSeeObject` 0x1785e0 passes as the seer's [M]); `build_FindCel` 0x1c8cb0 at his
+/// position only before the first link. A guard standing in a cel box overlap keeps the cel he
+/// walked in from, so the position search alone names the wrong one there.
+fn guard_cel(sim: &nf_view::scene::Sim, i: usize) -> Option<usize> { let g = &sim.drones.list[i]; g.obj_cel.or_else(|| sim.world.find_cel(g.pos)) }
 
 #[test]
 fn guards_see_bond_only_through_the_cels_the_ray_crosses() {
@@ -51,7 +53,8 @@ fn guards_see_bond_only_through_the_cels_the_ray_crosses() {
                 *rises.lock().unwrap() += 1;
                 let (bc, gc) = (sim.bond.cel, guard_cel(sim, i));
                 if bc == gc { continue; }
-                let eye = g.head();
+                // The probe's own eye: the stored head point clamped into the 0.4 cylinder [M 0x1785e0:36-40].
+                let eye = g.sight_eye();
                 let ok = match (bc, gc) {
                     (Some(b), Some(c)) => bones.iter().any(|&p| {
                         let from = nf_game::drone::clamp_to_cylinder(sim.bond.pos, p);

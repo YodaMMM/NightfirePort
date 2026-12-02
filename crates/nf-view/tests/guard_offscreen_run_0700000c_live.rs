@@ -50,3 +50,40 @@ fn an_undrawn_guard_runs_for_cover_without_the_aimed_run() {
         assert_eq!(shots_on_the_run, 0, "no shot on the undrawn run [L: the clip holds from frame 147 to the turn]");
     });
 }
+
+/// The same guard is held by the wall on his way: `NDrone2_Collision` 0x140e90 arms the body's
+/// 0x800 capsule (radius 0.4) while `NDrone2_DoCollision` 0x149ec8 says so, and
+/// `Drone_CollisionHandler` 0x140968 adds the contact push to his position.
+///
+/// [L PCSX2 2026-12-01, the same placement, two runs]: his cover goal `+0x830` is (-7.075, 11.24,
+/// -218.598); he stops at (-8.371, 12.362, -218.481) with 1.248 of route left, 0.36 from a
+/// material-6 wall, and stays in RunForCover 0x8c there for as long as Bond looks away. Before
+/// this rule the port's guard walked through the wall, reached the cover point and fired from it.
+#[test]
+fn the_undrawn_guard_is_held_at_the_wall_short_of_his_cover() {
+    let iso = std::env::var("NF_ISO").expect("NF_ISO");
+    walker::with_real_damage_no_return_fire(|| {
+        let mut w = Walker::new(nf_view::load_with_carry_difficulty(&iso, "0700000c.bin", false, None, 2).expect("load"));
+        w.dmg.die_panics = false;
+        w.wait_enabled(3000, "the intro");
+        w.wait(120);
+        let gi = {
+            let sim = w.scene.sim.as_mut().unwrap();
+            sim.bond.pos = [4.10, 12.14, -208.0];
+            sim.drones.list.iter().position(|d| d.present && (d.pos[0] + 19.7).abs() < 1.0 && (d.pos[2] + 217.3).abs() < 1.0)
+                .expect("the guard at (-19.7, -217.3) [L]")
+        };
+        for _ in 0..1500 {
+            w.wait(1);
+            let sim = w.scene.sim.as_mut().unwrap();
+            if sim.drones.health.health < 50.0 { sim.drones.health.health = 100.0; }
+        }
+        let sim = w.scene.sim.as_ref().unwrap();
+        let d = &sim.drones.list[gi];
+        let off = ((d.pos[0] + 8.371).powi(2) + (d.pos[2] + 218.481).powi(2)).sqrt();
+        assert!(off < 0.15, "held at (-8.371, -218.481) [L], got ({:.3}, {:.3})", d.pos[0], d.pos[2]);
+        assert_eq!(d.state, nf_game::drone::state::RUN_FOR_COVER, "still running for cover [L state 0x8c held]");
+        // The comparison can fail: the cover point itself is 1.3 further on.
+        assert!(((d.pos[0] + 7.075).powi(2) + (d.pos[2] + 218.598).powi(2)).sqrt() > 1.0, "he did not reach the cover point");
+    });
+}

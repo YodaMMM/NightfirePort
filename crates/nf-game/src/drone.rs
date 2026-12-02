@@ -3878,6 +3878,28 @@ impl Drone {
         if self.probe_move(d, step) {
             self.pos = to;
             self.blocked_reach = 0.0;
+            // The body's own collision with the world [M NDrone2_Collision 0x140e90:41-63: the
+            // 0x800 capsule, radius 0.4, from the object's foot sphere to its top, armed while
+            // NDrone2_DoCollision 0x149ec8 says so; Drone_CollisionHandler 0x140968 adds the
+            // contact pass's DeltaP to obj+0x30]. A network walker's probe above tests only the
+            // moving set, so without this a route leg that crosses a wall walks through it
+            // [L PCSX2 2026-12-01, 0700000c: the guard running to the cover point (-7.075,
+            // -218.598) is held at (-8.371, -218.481), 0.36 from a material-6 wall].
+            if self.walks_on_network(d) && self.do_collision(d) {
+                // The spine's top is the object + 0.4 and the object rides the hip (`+0xA0`), so a
+                // seated or kneeling body's capsule is short; the port tests from knee height up
+                // (a kerb is stepped over through the foot pass), so a low body has nothing left.
+                let feet = self.pos[1] - 1.0;
+                let top = feet + self.hip_anim + 0.4;
+                let (lo, hi) = ([self.pos[0], feet + 0.9, self.pos[2]], [self.pos[0], top, self.pos[2]]);
+                // Radius 0.4, 0.55 for the voice set 0xc [M 0x140e90:91-94].
+                let r = if self.voice_type == 0xc { 0.55 } else { 0.4 };
+                let (push, _) = if top > feet + 0.9 { d.world.capsule_push_scoped_static(self.obj_cel, lo, hi, r, [1.0e9, 1.0e9, 1.0e9]) } else { ([0.0; 3], false) };
+                if push[0] != 0.0 || push[2] != 0.0 {
+                    if std::env::var_os("NF_PUSH_TRACE").is_some() { eprintln!("[push] #{} state {:#x} danim {} at ({:.2},{:.2},{:.2}) push ({:.3},{:.3},{:.3}) cel {:?}", self.index, self.state, self.anim.danim, self.pos[0], self.pos[1], self.pos[2], push[0], push[1], push[2], self.obj_cel); }
+                    self.pos = [self.pos[0] + push[0], self.pos[1], self.pos[2] + push[2]];
+                }
+            }
         } else if let Some(slide) = self.door_leaf_slide(d, step) {
             // The leaf's push: the game's drone is pushed OUT of a door leaf, not held behind it —
             // `Drone_CollisionHandler` 0x140968:204-208 adds the contact pass's DeltaP (HITTEST+0x10,
@@ -13207,6 +13229,19 @@ impl Drone {
             Some((_, hip)) => [self.pos[0], self.draw_y(hip) + up, self.pos[2]],
             None => self.head(),
         }
+    }
+
+    /// `NDrone2_DoCollision` 0x149ec8 for a live drone with the collision bit: always for the
+    /// voice sets 0xc and 0x13, with a blend running, within 2.0 of the player, or drawn; else only while the
+    /// danim's info flag 2 is clear [M :12-33]. (Voice type 0xc returns 1 at once.)
+    pub fn do_collision(&self, d: &Data) -> bool {
+        // `+0x4f8 & 0x200` (`NDrone2_SetAsDead`, the port's `corpse`) answers 0 on every level
+        // but 0x0700004A [M :11].
+        if self.corpse && d.level != 0x0700_004a { return false; }
+        // `+0x4f8 & 0x20` next: NDrone2_Enable(0) clears it, so a disabled drone has no body
+        // collision [M :12-14; L PCSX2 07000001: the parked guards read +0x464 = 0].
+        self.enabled && (matches!(self.voice_type, 0xc | 0x13) || self.anim.blend_out || self.near_player_collision()
+            || self.drawn || self.anim.info_word & 2 == 0)
     }
 
     /// `NDrone2_DoAnimation` 0x149f88 as `update_anim` reads it: false for a drone that was not

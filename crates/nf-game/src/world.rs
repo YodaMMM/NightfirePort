@@ -2330,8 +2330,14 @@ impl CollisionWorld {
 
     /// The actor capsule against the straddle cells' static geometry (`capsule_push` over the cel
     /// scope; falls back to the flat world when there is no scope or the query's cell is unmapped).
+    /// `capsule_push_scoped` over the static world only: the moving set (doors, panes, script
+    /// objects) keeps its own handling in the caller.
+    pub fn capsule_push_scoped_static(&self, cell: Option<usize>, a: V3, b: V3, r: f32, ref_v: V3) -> (V3, bool) {
+        self.capsule_push_scoped_impl(cell, a, b, r, false, false, ref_v, true)
+    }
+
     pub fn capsule_push_scoped(&self, cell: Option<usize>, a: V3, b: V3, r: f32, top_guard: bool, ref_v: V3) -> (V3, bool) {
-        self.capsule_push_scoped_impl(cell, a, b, r, top_guard, false, ref_v)
+        self.capsule_push_scoped_impl(cell, a, b, r, top_guard, false, ref_v, false)
     }
 
     /// The walk pass's own query (level-14-landing-float): identical to `capsule_push_scoped`
@@ -2341,10 +2347,10 @@ impl CollisionWorld {
         // pass gates it on NF_HOLD_SKIP (off by default = master behaviour everywhere; the
         // merged-tree A/B measured the skip's cost on this stream: the pit-band jump's east
         // gate rides master's small-mag tail and the skip as scoped loses it at tick 1260).
-        self.capsule_push_scoped_impl(cell, a, b, r, top_guard, hold, ref_v)
+        self.capsule_push_scoped_impl(cell, a, b, r, top_guard, hold, ref_v, false)
     }
 
-    fn capsule_push_scoped_impl(&self, cell: Option<usize>, a: V3, b: V3, r: f32, top_guard: bool, walk_flat_hold: bool, ref_v: V3) -> (V3, bool) {
+    fn capsule_push_scoped_impl(&self, cell: Option<usize>, a: V3, b: V3, r: f32, top_guard: bool, walk_flat_hold: bool, ref_v: V3, skip_dynamic: bool) -> (V3, bool) {
         let Some(cell) = cell else { return self.capsule_push_impl(a, b, r, top_guard, walk_flat_hold, ref_v) };
         let Some(runs) = self.scoped_runs(cell, &mut Self::capsule_portal_hit(a, b, r)) else { return self.capsule_push_impl(a, b, r, top_guard, walk_flat_hold, ref_v) };
         let dynamic = self.dynamic.read().unwrap();
@@ -2383,6 +2389,7 @@ impl CollisionWorld {
         // together) — the same linear walk `pane_push` runs, with each part's id so the
         // HURT_PART planes' contacts land in the object-hit log exactly once.
         for (oi, o) in dynamic.geo.objects.iter().enumerate() {
+            if skip_dynamic { break; }
             if (0..3).any(|k| o.hi[k] < lo[k] || o.lo[k] > hi[k]) { continue; }
             let id = dynamic.movers[oi].0;
             let Some(nopush) = dynamic.body_gate(oi) else { continue };

@@ -434,7 +434,7 @@ fn corridor_to_the_stairwell_foot_and_back(w: &mut Walker) {
     // the 1.0 m band; a mid-run cadence jump from the foot's phase can fall into the pit).
     let mut east = false;
     for _attempt in 0..2 {
-        let _ = w.try_walk_to(Wp::new(46.1, -0.9, 53.4).r(0.35), "to the landing's east edge");
+        let _ = w.try_walk_to(Wp::new(45.85, -0.9, 53.4).r(0.35), "to the landing's east edge");
         for i in 0..200 {
             {
                 let sim = w.scene.sim.as_ref().unwrap();
@@ -444,7 +444,11 @@ fn corridor_to_the_stairwell_foot_and_back(w: &mut Walker) {
             }
             let b = &w.scene.sim.as_ref().unwrap().bond;
             let inp = nf_game::player::Input {
-                forward: 1.0, jump: i == 0 || (b.grounded && i % 25 == 0),
+                // The hop fires on the first grounded tick after the approach point. The corridor's
+                // lip (x 47.11) takes Bond only near the arc's top: a hop from x 45.86 meets it
+                // at +0.675 and climbs on, one from x 45.91 meets it at +0.63 and slides into the
+                // pit [L port traces 2026-12-02], so the approach stops at x 45.5.
+                forward: 1.0, jump: b.grounded,
                 turn: wrap_pi(std::f32::consts::FRAC_PI_2 - b.yaw).clamp(-0.08, 0.08),
                 ..Default::default()
             };
