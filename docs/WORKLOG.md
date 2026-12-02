@@ -155,3 +155,14 @@ measured dead on their own runs, the margin was death by 0.05. On the merged tre
 guard stream (the head-bone sight eye and the not-drawn rules) re-deals every fight and master's
 own ignore says the walker wedges at `the 00 clear resupply 0 nav 1` (10.20, 39.13, 6.05) — the
 round-5 levers from the round-4 ledger are re-judged on THIS stream before reuse.
+
+## walk-06-00agent-5 (2026-12-02) — round-5 opener measured
+
+The merged tree (master's walks-1201 guard stream + the rounds-1-4 helpers) was built and the 00
+walk run once on its own real path: NO resupply wedge reproduces (the merged fight plan carries
+Bond past it) and the 1201 stream re-deals every fight — death t7932, 37 hits for 100.0, the
+court trio now the dominant cost (82.5 of 100: #3 49.5, #4 19.2, #2 13.8; then #15 11.0, #25
+6.5). Whole binary 7 passed / 0 failed / 2 ignored — sisters green. The refreshed ledger and the
+round-6 lever (court-trio pre-clear) are in the ignore message. The suite runner could not run
+(this sandbox kills background jobs between tool calls — setsid included; the build alone took
+three foreground slices; the suite command is a build of every test binary, which does not fit).
