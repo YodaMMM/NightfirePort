@@ -12,29 +12,29 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     ("walk_from_the_spawn_to_the_exit_with_the_contact", &[(500, 15)]), // 20/43 values complete
     ("walk_the_castle_all_objectives_to_the_exit", &[(1500, 90)]), // 24/43 values complete
     ("walk_fresh_spawn_to_the_mission_end_real_damage_00agent", &[(2500, 15)]), // 3/23 values complete
-    ("walk_fresh_spawn_to_the_mission_end_real_damage_agent", &[(500, 15)]), // 16/23 values complete
+    ("walk_fresh_spawn_to_the_mission_end_real_damage_agent", &[(1500, 45)]), // re-swept 12-03 (call-end-1203)
     ("the_ground_route_crosses_to_the_east_side", &[(500, 15)]), // 19/23 values complete
-    ("walk_the_whole_mission_from_the_start_to_the_0d_handoff_real_damage_00agent", &[(8500, 90)]), // 1/23 values complete
-    ("walk_the_warm_chain_to_the_front_entrance_and_out", &[(2500, 15)]), // 20/23 values complete
+    ("walk_the_whole_mission_from_the_start_to_the_0d_handoff_real_damage_00agent", &[(4000, 15)]), // re-swept 12-03 (call-end-1203)
+    ("walk_the_warm_chain_to_the_front_entrance_and_out", &[(500, 15)]), // re-swept 12-03 (call-end-1203)
     ("walk_spawn_to_the_omega_sector_exit_00agent", &[(500, 90)]), // 18/23 values complete
-    ("walk_spawn_to_the_omega_sector_exit_real_damage_00agent", &[(6500, 90)]), // 11/23 values complete
-    ("walk_the_chasers_defeat_completes_the_mission_on_real_damage_00agent", &[(500, 15)]), // 1/23 values complete
+    ("walk_spawn_to_the_omega_sector_exit_real_damage_00agent", &[(500, 45)]), // re-swept 12-03 (call-end-1203)
+    ("walk_the_chasers_defeat_completes_the_mission_on_real_damage_00agent", &[(3000, 30)]), // re-swept 12-03 (call-end-1203)
     ("walk_arrival_to_drakes_defeat_on_real_health_agent", &[(500, 90)]), // 1/23 values complete
     ("walk_from_the_spawn_to_the_exit_with_the_contact_real_damage_00agent", &[(500, 45)]), // 1/84 values complete
     // Guard wall collision 2026-12-02 [L audits sweep-capsule-1202/s2: single stops, first pass].
     ("the_exit_resolves_to_the_gate_plate_and_e_is_refused_there", &[(500, 15)]), // 1/1 values complete
     ("the_pickups_take_on_the_walk", &[(500, 15)]), // 2/2 values complete
     ("the_switch16_guard_fights_through_the_door47_doorway", &[(500, 15)]), // 2/2 values complete
-    ("following_mayhew_down_completes_the_level", &[(1500, 45)]), // 1/4 values complete
+    ("following_mayhew_down_completes_the_level", &[(1000, 15)]), // re-swept 12-03 (call-end-1203)
     ("the_door_band_exit_chains_to_07000006_walked_real_damage_agent", &[(2500, 15)]), // 1/4 values complete
     ("walk_the_whole_mission_from_the_start_to_the_0d_handoff", &[(500, 15)]), // 1/2 values complete
-    ("walk_the_whole_mission_from_the_start_to_the_0d_handoff_real_damage", &[(500, 90)]), // 1/2 values complete
+    ("walk_the_whole_mission_from_the_start_to_the_0d_handoff_real_damage", &[(500, 45)]), // re-swept 12-03 (call-end-1203)
     ("walk_the_chasers_defeat_completes_the_mission_00agent", &[(500, 15)]), // 1/1 values complete
-    ("walk_the_chasers_defeat_completes_the_mission_on_real_damage", &[(500, 90)]), // 1/2 values complete
+    ("walk_the_chasers_defeat_completes_the_mission_on_real_damage", &[(1000, 15)]), // re-swept 12-03 (call-end-1203)
     // The alert scan ahead of the sight pass 2026-12-02 [L audits sweep-alert-1202/s1: single stops, first pass].
     ("chatter_gate_0x98_tracks_the_comms_scan_through_a_real_ring_fight", &[(500, 90)]), // 3/3 values complete
     ("guard1_rounds_at_the_ring_pinned_over_a_real_fight", &[(500, 90)]), // 1/2 values complete
-    ("guard1_rounds_at_the_ring_real_health_fight", &[(500, 15)]), // 1/2 values complete
+    ("guard1_rounds_at_the_ring_real_health_fight", &[(500, 45)]), // re-swept 12-03 (call-end-1203)
     ("the_lobby_guards_wake_through_the_game_chain_and_never_fire_before_their_first_sight", &[(500, 15)]), // 2/2 values complete
     ("probe_warm_arrival_guard_states", &[(500, 15)]), // 2/2 values complete
     ("the_aimed_upward_round_lands_and_drops_the_deck_sentry", &[(500, 15)]), // 2/2 values complete
@@ -50,27 +50,38 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     ("the_escort_opens_the_interior_doors_on_his_route", &[(500, 15)]), // 2/2 values complete
     ("a_spotted_07000003_killer_executes_his_servant", &[(100, 15)]), // 1/5 values complete
     ("doors_open_on_the_walk_and_stay_shut_untouched", &[(500, 15)]), // 1/1 values complete
-    ("the_plate_refuses_bond_alone", &[(500, 15)]), // 1/1 values complete
+    ("the_plate_refuses_bond_alone", &[(500, 45)]), // re-swept 12-03 (call-end-1203)
     ("walk_from_the_spawn_to_the_exit_with_the_contact_real_damage", &[(500, 15)]), // 1/1 values complete
-    ("walk_from_the_spawn_to_the_exit_with_the_contact_real_damage_agent", &[(2500, 15)]), // 1/4 values complete
+    ("walk_from_the_spawn_to_the_exit_with_the_contact_real_damage_agent", &[(500, 15)]), // re-swept 12-03 (call-end-1203)
     ("walk_the_full_route_and_complete_every_objective_real_damage", &[(500, 15)]), // 1/2 values complete
     ("walk_the_full_route_and_complete_every_objective_real_damage_agent", &[(200, 30)]), // 3/9 values complete
     ("the_platinum_finish_shows_platinum_on_records", &[(500, 90)]), // 1/2 values complete
-    ("walk_the_whole_mission_on_real_input_real_damage", &[(500, 15)]), // 1/1 values complete
-    ("walk_the_whole_mission_on_real_input_real_damage_agent", &[(500, 45)]), // 1/9 values complete
+    ("walk_the_whole_mission_on_real_input_real_damage", &[(1000, 15)]), // re-swept 12-03 (call-end-1203)
+    ("walk_the_whole_mission_on_real_input_real_damage_agent", &[(5000, 45)]), // re-swept 12-03 (call-end-1203)
     ("walk_tower_a_start_to_finish", &[(500, 90)]), // 1/2 values complete
     ("walk_tower_a_start_to_finish_real_damage", &[(500, 90)]), // 1/2 values complete
     ("walk_tower_a_start_to_finish_real_damage_agent", &[(500, 90)]), // 1/2 values complete
-    ("walk_the_whole_mission_from_the_start_to_the_0d_handoff_real_damage_agent", &[(1500, 45)]), // 1/3 values complete
+    ("walk_the_whole_mission_from_the_start_to_the_0d_handoff_real_damage_agent", &[(2000, 90)]), // re-swept 12-03 (call-end-1203)
     ("walk_spawn_to_the_lower_floor_load_point", &[(500, 15)]), // 1/1 values complete
     ("walk_spawn_to_the_lower_floor_load_point_real_damage", &[(100, 15)]), // 1/5 values complete
     ("walk_spawn_to_the_lower_floor_load_point_real_damage_agent", &[(500, 90)]), // 1/2 values complete
     ("walk_spawn_to_the_shaft_exit_real_damage_agent", &[(500, 15)]), // 1/1 values complete
     ("walk_spawn_to_the_omega_sector_exit_real_damage_agent", &[(500, 15)]), // 1/1 values complete
-    ("walk_the_chasers_defeat_completes_the_mission_on_real_damage_agent", &[(500, 45)]), // 1/8 values complete
+    ("walk_the_chasers_defeat_completes_the_mission_on_real_damage_agent", &[(2500, 15)]), // re-swept 12-03 (call-end-1203)
     ("walk_tower_a_start_to_finish_real_damage_00agent", &[(500, 90)]), // 1/2 values complete
     // The corpse timer 2026-12-03 (300 frames) re-rolled two walks ignored since 12-01
     // [L audits sweep-ign-1203/s1: 24 single stops].
     ("walk_the_full_route_and_complete_every_objective_real_damage_00agent", &[(2000, 90)]), // 1/24 values complete
     ("walk_the_warm_chain_to_the_front_entrance_and_out_real_damage_agent", &[(14000, 90)]), // 1/24 values complete
+    // The call-end frames 2026-12-03 (a guard's call completes one handler pass after its end anim; a
+    // no-message call enters its next state on the next update) [L audits sweep-callend-1203/s1: single stops].
+    ("walk_the_full_mission_start_to_finish_real_damage_agent", &[(1000, 15)]), // 1 value of the sweep
+    ("walk_spawn_to_the_omega_sector_exit_agent", &[(500, 15)]), // 1 value of the sweep
+    ("bond_is_armed_at_the_chaser_fight_after_the_15_handoff", &[(500, 15)]), // 1 value of the sweep
+    ("bond_is_armed_at_the_chaser_fight_on_a_direct_load", &[(500, 15)]), // 1 value of the sweep
+    // [L audits sweep-callend-1203/s2: 44 single stops; the 0a/0b walks complete there and are re-recorded]
+    ("walk_office_floor_qworm_keyboard_hatch_real_damage", &[(2500, 15)]), // 1 value of the sweep
+    ("walk_fresh_spawn_to_the_mission_end_real_damage", &[(500, 15)]), // 1 value of the sweep
+    ("the_e_key_opens_the_entry_sliding_door_and_the_sister_keeps_it_shut", &[(500, 15)]), // 1 value of the sweep
+    ("campaign_flow_story_missions_4_to_7", &[(500, 45)]), // 1 value of the sweep
 ];

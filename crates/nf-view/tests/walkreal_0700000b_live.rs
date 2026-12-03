@@ -1838,7 +1838,6 @@ fn walk_fresh_spawn_to_the_mission_end() {
 /// 42.0 (Agent), 27.5 (00 Agent), 0 return-fire fights; stuck 0, the one fall is the parachute
 /// jump itself.
 #[test]
-#[ignore = "walks-1201: red on the 2026-12-01 stream (the guards' head-bone sight eye and the not-drawn rules): Bond dies at tick 17647 at (7.38,58.10,41.24); no single stop of 64 completes it. It needs a fight plan on the new guard behaviour, not a re-roll."]
 fn walk_fresh_spawn_to_the_mission_end_real_damage() {
     walker::with_real_damage(|| {
         let mut w = load_fresh();

@@ -947,6 +947,10 @@ pub struct Animator {
     /// `held`: a one-shot without a follow-on ended and holds its last frame (`AnimScriptIsStopped`).
     pub once: bool,
     pub held: bool,
+    /// `DroneAnim_CheckForAnimComplete` 0x13dae8 answered 1 this tick: the ending script's follow-on was
+    /// started by `SetEndAnim`, and `DroneAnim_CallHandler` 0x13add0 returns right after it [M :31-34], so a
+    /// call reached through that follow-on completes on the NEXT handler pass, not this one.
+    pub end_anim_hold: bool,
     /// The follow-on of a raw script (`DroneAnim_SetScript` `+0x594`), used when no danim plays.
     pub follow_on: u16,
     /// Scripts still fading out after being replaced (`AnimScriptAppendBlend`), oldest first (docs/systems/anim-engine.md).
@@ -2396,7 +2400,7 @@ impl Drone {
             goal_arrival: 2.0, // the DefaultInit seed [M 0x14b300:579]
             ai_points: Vec::new(), alarm_switches: Vec::new(),
             explosive_pos: pos, explosive_run_dist: 0.0,
-            anim: Animator { danim: 0, script: None, time: 0, state: 0, class: 0, call: None, reached: false, call_from: 0, blend_wait: 0, ftime: 0.0, speed: 1.0, variant: 0, once: false, held: false, follow_on: 0, outgoing: Vec::new(), blend_out: false, started: false, early_end: false, len_cap: None,
+            anim: Animator { danim: 0, script: None, time: 0, state: 0, class: 0, call: None, reached: false, call_from: 0, blend_wait: 0, ftime: 0.0, speed: 1.0, variant: 0, once: false, held: false, end_anim_hold: false, follow_on: 0, outgoing: Vec::new(), blend_out: false, started: false, early_end: false, len_cap: None,
                 info_word: 0 },
             firing: false, burst_done: false, shot_flag: false, burst_latch: false, burst: 0, next_shot: 0, last_shot: 0, clip, clip_max: clip,
             grenade_weapon, grenade_count, pending_grenade: false,
@@ -3477,6 +3481,9 @@ impl Drone {
     /// (`DroneAnim_CanSetAnimCall`: not while a class-5 danim of another state than the call's start plays) and set.
     fn call_handler(&mut self, d: &Data) -> Option<(u8, u8)> {
         self.anim.blend_wait = self.anim.blend_wait.saturating_sub(1);
+        // `DroneAnim_CheckForAnimComplete` returned 1 this pass (its `SetEndAnim` started the follow-on):
+        // `DroneAnim_CallHandler` returns before the completion test [M 0x13add0:31-34].
+        if std::mem::take(&mut self.anim.end_anim_hold) { return None; }
         if self.anim.reached && self.anim.blend_wait == 0 && (matches!(self.anim.class, 2 | 9) || (self.anim.class == 1 && !self.anim.once)) {
             self.anim.reached = false;
             let (_, next_ai, done_msg) = self.anim.call.take()?;
@@ -3560,7 +3567,8 @@ impl Drone {
             let next = if self.anim.danim == 0 { self.anim.follow_on } else { u16::from_le_bytes([info[10], info[11]]) };
             if next != 0 && next != self.anim.danim {
                 let end_blend = if self.anim.len_cap.is_some() { 5 } else { info[0xe] as u16 };
-                self.set_danim(d, next, end_blend);
+                // `CheckForAnimComplete` answered 1: `CallHandler` returns after the `SetEndAnim`.
+                self.anim.end_anim_hold = self.set_danim(d, next, end_blend);
                 restarted = true;
             } else { self.anim.once = false; self.anim.held = true; }
         } else if self.anim.time >= len {
@@ -3593,7 +3601,14 @@ impl Drone {
                 if self.anim.len_cap.is_some() { end_blend = 5; }
                 // `SnapRotate`: desired += the turn, the yaw = desired.
                 if self.snap != 0.0 { self.desired_yaw += self.snap; self.yaw = self.desired_yaw; self.snap = 0.0; }
-                self.set_danim(d, next, end_blend);
+                // The end reaches `SetEndAnim` through `CheckForAnimComplete` 0x13dae8 (the script's
+                // OnStop cleared +0x579 in this tick's `AnimObjectUpdate`), and `CallHandler` 0x13add0
+                // returns right after it [M :31-34]: the call completes on the next pass.
+                let was_once = self.anim.once;
+                let started = self.set_danim(d, next, end_blend);
+                // Only a one-shot (`+0x57A`, `SetHTAnim` with param_3 bit 0 clear) ends through
+                // `CheckForAnimComplete`; a looping script never stops [M AnimScriptEnd 0x1c1930 case 1].
+                self.anim.end_anim_hold = started && was_once;
             }
             else if self.anim.once {
                 // `AnimEndCallback` + `CheckForAnimComplete`: the script stops on its last frame; `+0x57A` clears.
@@ -24494,9 +24509,12 @@ fn segment_hits_sphere(a: V3, b: V3, c: V3, r: f32) -> bool {
             let _pa = crate::prof::scope("drone: update_anim");
             if let Some((next_ai, done_msg)) = dr.update_anim(d) {
                 // `DroneAnim_CallFullyComplete` 0x13dcb8's deferred arm via `DroneAnim_SetEndAIState` (0x13dd00):
-                // the AI state is queued, then the message routed (which applies the queued state).
+                // the AI state is queued (`Drone_SM_SetState` 0x1758c0 only stores it), then the message routed,
+                // which applies it [M 0x171df8:62-80]. With no message (`SetEndAIState`'s third argument 0) the
+                // queued state waits for the next message routed to the drone — next tick's UPDATE, which the
+                // old state still handles; a state that handler sets replaces it.
                 dr.set_state(next_ai);
-                if done_msg != 0 || next_ai != 0 { dr.send(d, rng, frame, done_msg); }
+                if done_msg != 0 { dr.send(d, rng, frame, done_msg); }
             }
             drop(_pa);
             let _pt = crate::prof::scope("drone: anim events + sounds");
@@ -26824,7 +26842,7 @@ mod tests {
             goal_arrival: 2.0, // the DefaultInit seed [M 0x14b300:579]
             ai_points: Vec::new(), alarm_switches: Vec::new(),
             explosive_pos: pos, explosive_run_dist: 0.0,
-            anim: Animator { danim: 0, script: None, time: 0, state: 0, class: 0, call: None, reached: false, call_from: 0, blend_wait: 0, ftime: 0.0, speed: 1.0, variant: 0, once: false, held: false, follow_on: 0, outgoing: Vec::new(), blend_out: false, started: false, early_end: false, len_cap: None,
+            anim: Animator { danim: 0, script: None, time: 0, state: 0, class: 0, call: None, reached: false, call_from: 0, blend_wait: 0, ftime: 0.0, speed: 1.0, variant: 0, once: false, held: false, end_anim_hold: false, follow_on: 0, outgoing: Vec::new(), blend_out: false, started: false, early_end: false, len_cap: None,
                 info_word: 0 },
             firing: false, burst_done: false, shot_flag: false, burst_latch: false, burst: 0, next_shot: 0, last_shot: 0, clip: 0, clip_max: 0,
             grenade_weapon: 0x35, grenade_count: 0, pending_grenade: false, shots: Vec::new(),

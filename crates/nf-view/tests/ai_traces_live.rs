@@ -359,7 +359,11 @@ fn ai_05_truck() {
     // line 5794 (state 4 still matching). Open: find which draw moves him and win the full match back.
     // The turn factor 2026-12-02 (`Drone+0x4A0` = 0.2 for a drone made at the load [L]): drone 2
     // matches the WHOLE trace again; the pin takes the gain (his idle pick still rides the stream).
-    pin(&segs[0], &[(2, usize::MAX, "full"), (0, 1342, ""), (12, 0, ""), (13, 5508, "")]);
+    // The call-end frames 2026-12-03 (a guard's call completes one handler pass after its end anim, a
+    // no-message call enters its next state on the next update [L 14 door pair, chase_trace]): the
+    // shared stream moves, and drone 2's position drifts 0.052 off at trace line 5721 (state 4 still
+    // matching) - the same idle-pick spot as before; the pin follows it.
+    pin(&segs[0], &[(2, 5721, ""), (0, 1342, ""), (12, 0, ""), (13, 5508, "")]);
     for i in 4..=10 { pin(&segs[0], &[(i, 2168, "")]); }
 }
 

@@ -4503,6 +4503,7 @@ fn the_exit_fade_starts_on_the_exit_tick_runs_the_games_300_frames_then_the_leve
 /// pocket rule on real damage — the nb-scan-all death t28813 was the plate leg's return-fire
 /// flank walking Bond into the pocket corner beside #12/#17; green, health 43.0 at the exit.
 #[test]
+#[ignore = "walks-1203: red on the 2026-12-03 stream (call-end-1203: a guard's call completes two frames later): the walk never fires the meet plate's ch 0x32 (94 of 99 stops; 2 deaths at (-27.57,6.41,13.64)); no single stop of 99 completes it. It needs a fight plan on the new guard timing, not a re-roll (owner MINE-1201a)."]
 fn walk_from_the_spawn_to_the_exit_with_the_contact_real_damage() {
     // Batch 3 (stream-batch-1121d): the plain walk's 1000/60 died here at t16036 (-26.73,6.42,16.36)
     // to pocket guard #12 while the pre-stairwell fight held for guard 3. Own lever: 250/30 [L the

@@ -28,6 +28,7 @@ fn the_sight_eye_is_the_head_bone_standing_and_kneeling() {
         // (danim, eye - drawn origin y, eye horizontal offset, eye - (pos + 0.6)) per sample.
         let mut stand: Vec<(f32, f32)> = Vec::new();
         let mut kneel: Vec<(f32, f32, f32)> = Vec::new();
+        let mut last_yaw: std::collections::HashMap<usize, f32> = std::collections::HashMap::new();
         for _ in 0..9000 {
             w.wait(1);
             let sim = w.scene.sim.as_mut().unwrap();
@@ -39,6 +40,11 @@ fn the_sight_eye_is_the_head_bone_standing_and_kneeling() {
                 // The eye is refreshed in the vision pass, the pose read here after the tick:
                 // only a settled anim (a few ticks in) compares like for like.
                 if d.anim.time < 30 { continue; }
+                // The eye is stored in the vision pass, before this tick's turn: a guard whose facing
+                // moved since the last tick reads a stale offset (0.15 out mid-turn), so only a
+                // facing held over two ticks compares like for like.
+                let turned = last_yaw.insert(d.index, d.yaw).map_or(true, |y| (y - d.yaw).abs() > 0.002);
+                if turned || (d.yaw - d.desired_yaw).sin().abs() > 0.05 { continue; }
                 let up = eye[1] - d.draw_y(hip);
                 let out = ((eye[0] - d.pos[0]).powi(2) + (eye[2] - d.pos[2]).powi(2)).sqrt();
                 match d.anim.danim {
