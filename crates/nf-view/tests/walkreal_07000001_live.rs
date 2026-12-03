@@ -4755,7 +4755,6 @@ fn walk_from_the_spawn_to_the_exit_with_the_contact_real_damage_agent() {
 /// (-29.9, 13.9) instead of (-30.2, 14.0), takes one 0.9 round, and the pocket falls to the
 /// peeks at zero cost. The walk completes at t59202 with Bond on 66.4 (armour 12.2). A narrow
 /// pass: one stray round on the contact during the pocket fight.
-#[ignore = "walks-1202: red on the 2026-12-02 stream (the 0.2 turn factor): no single stop of 52 completes it. It needs a fight plan on the new guard behaviour, not a re-roll."]
 fn walk_from_the_spawn_to_the_exit_with_the_contact_real_damage_00agent() {
     walker::with_real_damage(|| walk_from_the_spawn_to_the_exit_with_the_contact_at(3));
 }

@@ -20,7 +20,7 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     ("walk_spawn_to_the_omega_sector_exit_real_damage_00agent", &[(500, 45)]), // re-swept 12-03 (call-end-1203)
     ("walk_the_chasers_defeat_completes_the_mission_on_real_damage_00agent", &[(3000, 30)]), // re-swept 12-03 (call-end-1203)
     ("walk_arrival_to_drakes_defeat_on_real_health_agent", &[(500, 90)]), // 1/23 values complete
-    ("walk_from_the_spawn_to_the_exit_with_the_contact_real_damage_00agent", &[(500, 45)]), // 1/84 values complete
+    ("walk_from_the_spawn_to_the_exit_with_the_contact_real_damage_00agent", &[(500, 45)]), // re-swept 12-03 (call-end-1203)
     // Guard wall collision 2026-12-02 [L audits sweep-capsule-1202/s2: single stops, first pass].
     ("the_exit_resolves_to_the_gate_plate_and_e_is_refused_there", &[(500, 15)]), // 1/1 values complete
     ("the_pickups_take_on_the_walk", &[(500, 15)]), // 2/2 values complete
@@ -87,4 +87,6 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     // The mission routes' last-node hold 2026-12-03 [L audits sweep-door14-1203/s1: single stops].
     ("the_hack_computer_starts_the_q_worm_sp", &[(500, 45)]), // 1 value of the sweep
     ("walk_the_infiltration_to_the_delta_exit_real_damage", &[(500, 90)]), // 1 value of the sweep
+    // Two ignored walks complete again on 21c7c8108 [L audits sweep-ign-1203b/s1: 38 single stops].
+    ("walk_the_castle_interior_to_the_party_real_damage_00agent", &[(3250, 15)]), // 1 value of the sweep
 ];

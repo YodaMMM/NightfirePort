@@ -1498,7 +1498,6 @@ fn walk_the_castle_interior_to_the_party_real_damage_agent() {
 /// 10610/200 (30.5) complete; the neighbours 10560-10640 x 200-280 die at the strip or the east
 /// strip]. Fragile: the next stream move re-rolls it.
 #[test]
-#[ignore = "walks-1201: red on the 2026-12-01 stream (the guards' head-bone sight eye and the not-drawn rules): the walker wedges at 'the 00 clear resupply 0 nav 1' (10.20,39.13,6.05); no single stop of 64 completes it. It needs a fight plan on the new guard behaviour, not a re-roll."]
 fn walk_the_castle_interior_to_the_party_real_damage_00agent() {
     // Stream batch 1121 (impacts heard + the stand-reload roll + the stand idles): the
     // guardhouse pair #3 / #4 fired from the balcony as Bond reached door #47 (80.8 -> 9.2,
