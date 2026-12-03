@@ -859,7 +859,17 @@ impl Route {
         self.creep = if i < 0 {
             Creep::new(self.start, self.node_pos(net, j as usize), None)
         } else if i == j || i >= count {
-            Creep::new(self.node_pos(net, i.min(count - 1) as usize), self.dest, None)
+            // The last leg (the last node -> the route's dest): `LinkCreep_ForNodes` 0x159810 sets the
+            // special hold +0xA1 from the node's flags (& 0xF007F) as on every leg, and on this leg ALSO
+            // when the route's flag word & 7 is 1 [M the `param_2 == param_3` arm] - a mission route from
+            // `NDrone2_InitAIPath` (the port's OneWayEnd). The Handler then holds the move target on the
+            // node until `LinkCreep_AtSpecialNode` 0x159dd0 passes [M 0x15a2c8, the +0xA1 test ahead of Increment] before it creeps on to the
+            // dest. [L audits/live-1126-14door/ps2-g3.txt: the 07000014 door walker's target sits on
+            // node 6 (-51.069, 41.561) for 63 frames and takes the dest (-51.069, 41.061) at 0.38 from it.]
+            let k = i.min(count - 1) as usize;
+            let node = self.nodes[k];
+            let special = (net.paths[self.path].nodes[node as usize].flags & SPECIAL != 0 || self.mode == RouteMode::OneWayEnd).then_some(node);
+            Creep::new(self.node_pos(net, k), self.dest, special)
         } else {
             let node = self.nodes[i as usize];
             let special = (net.paths[self.path].nodes[node as usize].flags & SPECIAL != 0).then_some(node);

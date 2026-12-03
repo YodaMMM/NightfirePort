@@ -258,18 +258,35 @@ fn walking_up_to_a_guest_acks_the_talk_gates_and_does_not_scare() {
     // The fists (the talk gate refuses an armed Bond [M 0x1446b0:16]) — the real switch input.
     for _ in 0..40 { w.tick(Input { switch_to: Some(1), ..Default::default() }, false); }
     assert_eq!(w.scene.sim.as_ref().unwrap().gun.weapon, 1, "the fists equip (the real switch path)");
-    // Walk up and hold on the guest's live front line with the crosshair on its mid-body.
-    let y = w.scene.sim.as_ref().unwrap().drones.list[guest].yaw;
-    w.walk_to(Wp::new(gpos[0] + y.sin() * 2.0, gpos[1], gpos[2] + y.cos() * 2.0), "in front of the guest");
+    // The guest may still be walking his mission route: let him reach its end (he stands 60 ticks
+    // in a row) before reading his front. A route-end guest holds on his last node first
+    // [M LinkCreep_ForNodes 0x159810], so he ends up to ~9 u from where he was picked.
+    let mut gpos = gpos;
+    let mut still = 0u32;
+    for _ in 0..4000u32 {
+        w.wait(1);
+        let p = w.scene.sim.as_ref().unwrap().drones.list[guest].pos;
+        if walker::dxz(p, gpos) < 0.005 { still += 1; } else { still = 0; }
+        gpos = p;
+        if still >= 60 { break; }
+    }
+    // Walk up and hold on the guest's live front line with the crosshair on its mid-body. A
+    // guest at a bar or table may have no room straight in front: then the approach swings
+    // inside the BondTalk facing cone (+-pi/2 [M 0x1446b0:14]) until Bond stands and aims.
     let mut aimed = false; let mut seen = false; let mut scared = false; let mut shouted = false;
-    for _ in 0..2000u32 {
-        hold_in_front_of(&mut w, guest, 2.0);
-        let sim = w.scene.sim.as_ref().unwrap();
-        let g = &sim.drones.list[guest];
-        aimed |= g.aimed_at;
-        seen |= g.seen;
-        scared |= matches!(g.state, 0x12 | 0x13);
-        shouted |= g.scare_shouted;
+    for off in [0.0f32, 0.7, -0.7, 1.2, -1.2] {
+        let y = w.scene.sim.as_ref().unwrap().drones.list[guest].yaw + off;
+        w.walk_to(Wp::new(gpos[0] + y.sin() * 2.0, gpos[1], gpos[2] + y.cos() * 2.0), "in front of the guest");
+        for _ in 0..800u32 {
+            hold_at_offset(&mut w, guest, 2.0, off);
+            let sim = w.scene.sim.as_ref().unwrap();
+            let g = &sim.drones.list[guest];
+            aimed |= g.aimed_at;
+            seen |= g.seen;
+            scared |= matches!(g.state, 0x12 | 0x13);
+            shouted |= g.scare_shouted;
+            if aimed && seen { break; }
+        }
         if aimed && seen { break; }
     }
     {
