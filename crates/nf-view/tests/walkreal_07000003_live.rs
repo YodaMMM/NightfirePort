@@ -2708,7 +2708,6 @@ fn walk_the_full_route_and_complete_every_objective_real_damage_agent() {
 /// t24689; 6.5 lost servant 0; 6.75 died t20895; 7.25 lost servant 0; 7.5 and 8.0 lost
 /// servant 0 (8.0 missed #11 across 2400 ticks). Both settings are d>=3-gated.
 #[test]
-#[ignore = "walks-1201: red on the 2026-12-01 stream (the guards' head-bone sight eye and the not-drawn rules): Bond dies at tick 7768 at (12.25,6.47,-19.66); no single stop of 64 completes it. It needs a fight plan on the new guard behaviour, not a re-roll."]
 // Stream batch 1121: Bond died at the lane mouth (t10165, 38.2 health after the mouth
 // stands). GREEN with the spawn lawn armour taken first, the window sniper #6 answered from
 // the #7 spot, the trio sweep's picks raised, the lane south leg walked from the lane node

@@ -69,4 +69,8 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     ("walk_spawn_to_the_omega_sector_exit_real_damage_agent", &[(500, 15)]), // 1/1 values complete
     ("walk_the_chasers_defeat_completes_the_mission_on_real_damage_agent", &[(500, 45)]), // 1/8 values complete
     ("walk_tower_a_start_to_finish_real_damage_00agent", &[(500, 90)]), // 1/2 values complete
+    // The corpse timer 2026-12-03 (300 frames) re-rolled two walks ignored since 12-01
+    // [L audits sweep-ign-1203/s1: 24 single stops].
+    ("walk_the_full_route_and_complete_every_objective_real_damage_00agent", &[(2000, 90)]), // 1/24 values complete
+    ("walk_the_warm_chain_to_the_front_entrance_and_out_real_damage_agent", &[(14000, 90)]), // 1/24 values complete
 ];

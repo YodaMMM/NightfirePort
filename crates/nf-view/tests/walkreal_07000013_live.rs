@@ -1739,7 +1739,6 @@ fn walk_the_warm_chain_to_the_front_entrance_and_out_real_damage() {
 /// chance by Accuracy row 2 [M DroneWeap_DoBulletAccuracy 0x179740:74-88]. Real input only; no
 /// health, ammo or channel writes.
 #[test]
-#[ignore = "walks-1201: red on the 2026-12-01 stream (the guards' head-bone sight eye and the not-drawn rules): the walker wedges at 'the floor south 2 resupply 0 nav 1' (17.09,1.39,3.19); no single stop of 64 completes it. It needs a fight plan on the new guard behaviour, not a re-roll."]
 fn walk_the_warm_chain_to_the_front_entrance_and_out_real_damage_agent() {
     // Stream batch 1121b (every stream-moving branch joined, one re-pin): lever 2000/30 [L the
     // 10-value sweep on the joined tree: 1500/45, 2000/30 complete].
