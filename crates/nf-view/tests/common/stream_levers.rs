@@ -89,4 +89,6 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     ("walk_the_infiltration_to_the_delta_exit_real_damage", &[(500, 90)]), // 1 value of the sweep
     // Two ignored walks complete again on 21c7c8108 [L audits sweep-ign-1203b/s1: 38 single stops].
     ("walk_the_castle_interior_to_the_party_real_damage_00agent", &[(3250, 15)]), // 1 value of the sweep
+    // [L audits sweep-ign-1203b/s2: 28 more single stops]
+    ("walk_the_whole_mission_on_real_input_real_damage_00agent", &[(1200, 30)]), // 1 value of the sweep
 ];
