@@ -54,7 +54,7 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     ("walk_from_the_spawn_to_the_exit_with_the_contact_real_damage", &[(500, 15)]), // 1/1 values complete
     ("walk_from_the_spawn_to_the_exit_with_the_contact_real_damage_agent", &[(500, 15)]), // re-swept 12-03 (call-end-1203)
     ("walk_the_full_route_and_complete_every_objective_real_damage", &[(500, 15)]), // 1/2 values complete
-    ("walk_the_full_route_and_complete_every_objective_real_damage_agent", &[(200, 30)]), // 3/9 values complete
+    ("walk_the_full_route_and_complete_every_objective_real_damage_agent", &[(1000, 45), (5000, 15)]), // re-swept 12-03 (call-end-1203)
     ("the_platinum_finish_shows_platinum_on_records", &[(500, 90)]), // 1/2 values complete
     ("walk_the_whole_mission_on_real_input_real_damage", &[(1000, 15)]), // re-swept 12-03 (call-end-1203)
     ("walk_the_whole_mission_on_real_input_real_damage_agent", &[(7000, 15)]), // re-swept 12-03 (call-end-1203)

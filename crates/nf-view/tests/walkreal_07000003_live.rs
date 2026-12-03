@@ -2610,7 +2610,6 @@ fn killing_a_servant_fails_the_mission() {
 /// group]; the min-difficulty placements pass Drone_Create's gate [M 0x136be0:49]. Real input
 /// only — the load path is the only difference.
 #[test]
-#[ignore = "walks-1203: red on the 2026-12-03 stream (call-end-1203: a guard's call completes two frames later): a servant is dead before Bond arrives (87 of 99 stops); no single stop of 99 completes it. It needs a fight plan on the new guard timing, not a re-roll (owner MINE-1201a)."]
 fn walk_the_full_route_and_complete_every_objective_real_damage_agent() {
     // fx-muzzle-repin-2: the fights' pick is the fight-back lever. The corrected-stream Agent run
     // died at t62511 with #5 (0x500003a, 0x1c) at 60.4 across 16 hits while the torso-nearest
