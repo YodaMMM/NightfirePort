@@ -2,7 +2,7 @@
 //! `scripts/sky_golden.py` (EE chop arithmetic, `PS2Sinf`, `Rand_Rand` — the last already proven bit-exact
 //! against the game in `rng_live.rs`):
 //! - the lightning machine of `View_DrawSky` [M 0x1e5ad0] over 600 ticks, with the 0700000a Thunderhead's
-//!   real parameters [D disc: slot 3, interval param 24 → 1440, flash length 5];
+//!   flash length and a long interval (1440, twice its stored 720: the arithmetic is the same);
 //! - a short-interval run exercising the reflicker / SuperHappy / reflicker-thunder branches;
 //! - the 0x0700001B rotation [M 0x1e5ad0:186-198] and the sun vector [M 0x1e3948 / 0x1e5ad0:187].
 //!
@@ -27,7 +27,7 @@ fn flags(t: &SlotTick, g: &LightningGlobals) -> u32 {
 /// interval 480, flash length 5, seed 0x2b1d, 600 ticks.
 const GOLDEN_SHORT: &str = include_str!("sky_golden_short.txt");
 
-/// The sparse golden of the real 0700000a Thunderhead parameters — interval 1440, flash length 5,
+/// The sparse golden of the 0700000a Thunderhead flash length with interval 1440 (an arithmetic run),
 /// seed 0x51a7: (tick, flash, dark, thunder, flags), only the ticks where something happened.
 const GOLDEN_REAL: &[(u32, i16, u16, i16, u32)] = &[
     (1, 5, 1378, 141, 1),
@@ -54,7 +54,7 @@ fn run_600(interval: u16, flash_len: i16, seed: u32) -> (Vec<(i16, u16, i16, u32
 
 #[test]
 fn lightning_matches_the_decompile_over_600_ticks() {
-    // The real 0700000a Thunderhead: a fresh slot flashes on its first tick (dark 0 wraps to 0xffff,
+    // The Thunderhead run: a fresh slot flashes on its first tick (dark 0 wraps to 0xffff,
     // which the `(int)(x << 16) < 1` test takes), then the thunder at tick 142 (141 ticks after the
     // start, sound id 0x5d — LightningType 0), and no second flash inside 600 ticks (interval 1440).
     let (snap, rng, slot, g, draws) = run_600(1440, 5, 0x51a7);
@@ -120,11 +120,12 @@ fn slot_without_flash_variant_never_draws() {
 
 #[test]
 fn interval_param_scales_by_frame_rate() {
-    // View_AddSkyObj 0x1e79a0:26,30: (float)param × FRAME_RATE, truncated to short [D disc: 0700000a
-    // Thunderhead param 2 = 24 → 1440; 0700000b = 30 → 1800].
-    assert_eq!(mul(24.0, FRAME_RATE) as i16, 1440);
-    assert_eq!(mul(30.0, FRAME_RATE) as i16, 1800);
-    assert_eq!(SkySlot::from_placement(3, 0, true, 24, 5, 1, 2, [0.0; 3], [0.0; 3]).interval, 1440);
-    // Sister: a non-multiple keeps its chop (2 × 60 = 120; 0.5 × 60 = 30.0 exactly).
-    assert_eq!(SkySlot::from_placement(0, 0, true, 2, 3, 1, 2, [0.0; 3], [0.0; 3]).interval, 120);
+    // View_AddSkyObj 0x1e79a0:26,30: (float)param × FRAME_RATE, truncated to short. It runs on the
+    // level-build frame, where FRAME_RATE reads 30 [M 0x109080:92-99; L work/ee_start_0700000a.bin:
+    // GfxList slot 3 +0x40 = 720 for the 0700000a Thunderhead's param 2 = 24; 0700000b = 30 → 900].
+    assert_eq!(mul(24.0, LOAD_FRAME_RATE) as i16, 720);
+    assert_eq!(mul(30.0, LOAD_FRAME_RATE) as i16, 900);
+    assert_eq!(SkySlot::from_placement(3, 0, true, 24, 5, 1, 2, [0.0; 3], [0.0; 3]).interval, 720);
+    // Sister: a non-multiple keeps its chop (2 × 30 = 60).
+    assert_eq!(SkySlot::from_placement(0, 0, true, 2, 3, 1, 2, [0.0; 3], [0.0; 3]).interval, 60);
 }

@@ -42,12 +42,12 @@ fn windows(frames: &[(u32, i16)], flash_len: i16) -> Vec<(usize, usize)> {
 
 #[test]
 fn storm_sky_slot3_is_a_flash_only_thunderhead() {
-    for (name, interval, flash_len) in [("0700000a.bin", 1440u16, 5i16), ("0700000b.bin", 1800, 10)] {
+    for (name, interval, flash_len) in [("0700000a.bin", 720u16, 5i16), ("0700000b.bin", 900, 10)] {
         let Some(l) = level(name) else { eprintln!("skip: NF_ISO not set"); return };
         let sky = sky_of(&l);
         let s3 = sky.slots[3];
         assert!(s3.flash_glist != 0 && s3.glist == 0, "{name}: slot 3 = flash variant only [D]: {s3:?}");
-        assert_eq!((s3.interval, s3.flash_len, s3.skyid), (interval, flash_len, 0), "{name}: param 2 × 60, param 3, group 0 [D]");
+        assert_eq!((s3.interval, s3.flash_len, s3.skyid), (interval, flash_len, 0), "{name}: param 2 × 30 (the build frame), param 3, group 0 [D; L 0a slot 3 = 720]");
         // The variant the renderer draws comes from the slot's own object: the Thunderhead [D].
         let sl = l.sky_slot_instances();
         let flash: Vec<_> = sl.iter().filter(|s| s.flash).collect();
@@ -102,9 +102,12 @@ fn flash_mask_follows_the_decompile_schedule() {
 #[test]
 fn render_schedule() {
     for (name, want) in [
-        ("0700000a.bin", &[0usize, 2, 3, 4, 5, 779, 2005, 2007, 2008, 2630, 2631, 2635, 3656, 3657, 3770, 3771, 3772, 3773, 3775][..]),
-        ("0700000b.bin", &[0, 2, 3, 4, 5, 6, 977, 979, 980, 982, 983, 986, 987, 1148, 1151, 1154, 1418, 1419, 1420, 1421,
-            1423, 1425, 1426, 1427, 1428, 2225, 2228, 2230, 2231, 2233, 3112, 3114, 3115, 3117, 3118, 3119, 3122][..]),
+        ("0700000a.bin", &[0usize, 2, 3, 4, 5, 392, 1007, 1009, 1010, 1322, 1323, 1327, 1837, 1838, 1896, 1897, 1898, 1899, 1901, 2220,
+            2221, 2222, 2224, 2225, 2505, 2506, 2508, 2509, 2590, 2592, 2593, 3225, 3226, 3227, 3228, 3778, 3779, 3780, 3781, 3782, 3783][..]),
+        ("0700000b.bin", &[0, 2, 3, 4, 5, 6, 493, 495, 496, 498, 499, 502, 503, 583, 586, 589, 723, 724, 725, 726, 728, 730,
+            731, 732, 733, 1131, 1134, 1136, 1137, 1139, 1579, 1581, 1582, 1584, 1585, 1586, 1589, 2202, 2203, 2204, 2205,
+            2206, 2208, 2211, 2817, 2819, 2823, 2824, 2826, 2947, 2948, 2949, 2952, 2956, 2957, 3743, 3744, 3745, 3749, 3750,
+            3751, 3753][..]),
     ] {
         let Some(l) = level(name) else { eprintln!("skip: NF_ISO not set"); return };
         let mut sky = sky_of(&l);
@@ -137,5 +140,22 @@ fn thunderhead_flash_glist_is_empty() {
                 assert!(!o.gfx.leaves.is_empty(), "{name}: {} draws geometry", o.name);
             }
         }
+    }
+}
+
+/// How often the storm thunders: a flash starts `Rand_Rand(interval)` ticks after the last one ends, so
+/// the starts come about every `interval / 2 + flash_len` ticks and each start schedules one thunder
+/// [M 0x1e5ad0:124-142]. The stored interval is param 2 x 30, the build frame's rate [L
+/// work/ee_start_0700000a.bin: 720 on 0700000a]: over ten minutes at 60 a second 0700000a thunders about
+/// 36000 / 365 = 99 times (it was about 49 with the in-play 60). Sister: 0700000b (param 30 -> 900).
+#[test]
+fn storm_thunder_count_follows_the_stored_interval() {
+    for (name, lo, hi) in [("0700000a.bin", 80usize, 120usize), ("0700000b.bin", 65, 100)] {
+        let Some(l) = level(name) else { eprintln!("skip: NF_ISO not set"); return };
+        let mut sky = sky_of(&l);
+        let mut rng = Rng::new(SKY_SEED);
+        let n: usize = (0..36000).map(|_| sky.frame_thunder(0, false, &mut rng).len()).sum();
+        eprintln!("{name}: {n} thunders in 36000 ticks");
+        assert!((lo..=hi).contains(&n), "{name}: {n} thunders in 36000 ticks, want {lo}..={hi}");
     }
 }

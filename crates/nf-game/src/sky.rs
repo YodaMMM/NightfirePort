@@ -23,6 +23,10 @@ use nf_formats::ps2float::{add_noguard, mul};
 
 /// `FRAME_RATE` [L 0x30d0d0 = 60.0f in work/ee_start_05.bin].
 pub const FRAME_RATE: f32 = 60.0;
+/// `FRAME_RATE` on the frame that builds the level: 30, because that frame runs with a frame skip of 2
+/// [M main 0x109080:92-99, GS_SetRefreshRate 0x17d2b8]. `View_AddSkyObj` runs there, so the stored
+/// lightning interval is param 2 x 30 [L work/ee_start_0700000a.bin: slot 3 +0x40 = 720 for param 24].
+pub const LOAD_FRAME_RATE: f32 = 30.0;
 /// The sky-slot count of the `View_DrawSky` loop (`uVar12 < 0x15`) [M 0x1e5ad0:224].
 pub const MAX_SLOTS: usize = 0x15;
 /// `0.00069444446` — the rotating sky's per-count angle [M 0x1e5ad0:192].
@@ -31,7 +35,7 @@ const ROTATOSKY_ANGLE: f32 = 0.00069444446;
 /// One `GfxList` sky slot. The game keeps the draw handles at `slot*0x40` and the lightning state at
 /// `slot*0x40+0x40` [M 0x1e79a0]; here they are one record. `View_AddSkyObj` [M 0x1e79a0] fills it from a
 /// type-0x2A placement: param 0 → slot index, param 1 → flash-variant flag (which selects +0x14/+0x1c and
-/// enables the timers), param 2 → `interval` (× `FRAME_RATE`, truncated to short), param 3 → `flash_len`,
+/// enables the timers), param 2 → `interval` (× the load frame's `FRAME_RATE` 30, truncated to short), param 3 → `flash_len`,
 /// param 4 → `skyid`. `View_AddSkyObj` also zeroes `flash`/`dark`/`thunder` and sets the object's flag 0x10.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SkySlot {
@@ -47,7 +51,7 @@ pub struct SkySlot {
     pub translation: [f32; 3],
     /// +0x30: the glist-path Euler angles (RotMatrix input, radians).
     pub rotation: [f32; 3],
-    /// +0x40: placement param 2 × `FRAME_RATE` — the `Rand_Rand` argument for the next dark interval.
+    /// +0x40: placement param 2 × the load frame's `FRAME_RATE` (30) — the `Rand_Rand` argument for the next dark interval.
     pub interval: u16,
     /// +0x42: placement param 3 — the flash length in ticks.
     pub flash_len: i16,
@@ -65,11 +69,11 @@ pub struct SkySlot {
 }
 
 impl SkySlot {
-    /// `View_AddSkyObj` [M 0x1e79a0:26-36]: the interval parameter scaled by the frame rate, truncated to
-    /// short, and the timers cleared. `flash_variant` selects which draw handles the placement fills.
+    /// `View_AddSkyObj` [M 0x1e79a0:26-36]: the interval parameter scaled by the frame rate (30 on the
+    /// level-build frame, `LOAD_FRAME_RATE`), truncated to short, and the timers cleared. `flash_variant` selects which draw handles the placement fills.
     pub fn from_placement(slot: usize, skyid: u8, flash_variant: bool, interval_param: u16, flash_len: u16,
                           glist: u32, obj: u32, translation: [f32; 3], rotation: [f32; 3]) -> SkySlot {
-        let interval = mul(interval_param as f32, FRAME_RATE) as i16;
+        let interval = mul(interval_param as f32, LOAD_FRAME_RATE) as i16;
         let _ = slot; // the slot index only selects the game's array position
         SkySlot {
             glist: if flash_variant { 0 } else { glist },
@@ -406,7 +410,7 @@ impl Sky {
     ///   object, 0, 0, 0, 1)` [M 0x18d620:27 + the disassembly at 0x18d720-0x18d748: `lhu a0,0x3c(s2)`,
     ///   a1-a3/t1-t3 = 0, t0 = the object, the stack word 1 = sky group 1].
     /// A normal call writes BOTH normal handles (+0x10 glist, +0x18 object) and a flash call both flash
-    /// handles plus `interval × FRAME_RATE` (truncated to short) and the flash length; every call writes
+    /// handles plus `interval × FRAME_RATE` (30 on the build frame, truncated to short) and the flash length; every call writes
     /// the group, clears the three timers and copies (or zeroes) the translation and rotation
     /// [M 0x1e79a0:17-60]. So a later placement on the same slot replaces the earlier one's handles —
     /// on the disc 07000003/04/06/14 carry such pairs [D] and only the later one draws.
@@ -435,7 +439,7 @@ impl Sky {
                 s.flash_glist = glist;
                 s.flash_obj = obj;
                 s.flash_len = flash_len as i16;
-                s.interval = mul(interval as f32, FRAME_RATE) as i16 as u16;
+                s.interval = mul(interval as f32, LOAD_FRAME_RATE) as i16 as u16;
             } else {
                 s.glist = glist;
                 s.obj = obj;

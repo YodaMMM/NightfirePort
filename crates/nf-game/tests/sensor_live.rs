@@ -224,8 +224,8 @@ fn the_lightning_slot_thunders_and_a_still_sky_does_not() {
     sim.attach_level_id(&l.level, 0x0700_000b);
     sim.npc_enabled = false;
     let s3 = sim.sky.slots[3];
-    assert!(s3.flash_glist != 0 && s3.interval == 1800 && s3.flash_len == 10 && s3.skyid == 0,
-        "0700000b slot 3: flash variant, 30·60 interval, 10-tick flash, group 0 [D]: {s3:?}");
+    assert!(s3.flash_glist != 0 && s3.interval == 900 && s3.flash_len == 10 && s3.skyid == 0,
+        "0700000b slot 3: flash variant, 30·30 interval (the build frame), 10-tick flash, group 0 [D]: {s3:?}");
     let bond = Player { pos: [40.0, 30.0, 40.0], sph: [40.0, 30.9, 40.0], target: [40.0, 30.0, 40.0], ..Default::default() };
     let mut flash_starts = Vec::new();
     let mut thunders = Vec::new();
