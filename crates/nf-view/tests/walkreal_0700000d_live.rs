@@ -2533,7 +2533,6 @@ fn walk_arrival_to_the_c5_door_at(difficulty: u32, real_damage: bool) {
 /// pinned against). The real-damage-gated route legs are marked level-0d-operative-walk in
 /// the body; the plain master replay (top-ups on) runs byte-identical to its pre-gate tree.
 #[test]
-#[ignore = "walks-1202: red on the 2026-12-02 stream (the guards' wall collision): no single stop of 43 completes it. It needs a fight plan on the new guard behaviour, not a re-roll."]
 fn walk_arrival_to_the_c5_door_real_damage() {
     // Stream batch 1121 (impacts heard + the stand-reload roll + the stand idles): the ground
     // sniper #15 landed three 16.0 rounds on the gantry ride (one on master) and Bond died at the
@@ -2551,7 +2550,9 @@ fn walk_arrival_to_the_c5_door_real_damage() {
     // on the first stop with the later two fixed: 1500/180 and 1500/120 + 17200/30 complete;
     // 500-3000 at 30-150 die, 1500/120 alone dies at the C5 door fight t26873].
     // Stream batch 1126: lever 3500/15 [L the lever sweep on the joined tree; the previous lever died].
-    walker::with_pause(3500, 15, || walker::with_real_damage(|| walk_arrival_to_the_c5_door_at(1, true)));
+    // walks-1204 (the 12-03 call-end stream): 2146/30 + 8545/30 [L audits/walks-1204 g0d greedy
+    // chain, 2/2 complete].
+    walker::with_pauses(&[(2146, 30), (8545, 30)], || walker::with_real_damage(|| walk_arrival_to_the_c5_door_at(1, true)));
 }
 
 /// Agent-difficulty sister of `..._real_damage` (real-health-agent-0c-0d): the same walked
@@ -2651,9 +2652,10 @@ fn walk_arrival_to_the_c5_door_real_damage_agent() {
 /// sweeps aim at the chest (the head-box acts missed two rounds in 200 ticks at d 22). Full
 /// mission 25012 ticks, end health 30.6, no health, armour or ammo writes.
 #[test]
-#[ignore = "walks-1201: red on the 2026-12-01 stream (the guards' head-bone sight eye and the not-drawn rules): Bond dies at tick 2917 at (211.97,4.27,-234.51); no single stop of 64 completes it. It needs a fight plan on the new guard behaviour, not a re-roll."]
 fn walk_arrival_to_the_c5_door_real_damage_00agent() {
-    walker::with_real_damage(|| walk_arrival_to_the_c5_door_at(3, true));
+    // walks-1204 (the 12-03 call-end stream): three stops [L audits/walks-1204 g0d_00b greedy
+    // chain, 2/2 complete].
+    walker::with_pauses(&[(1129, 60), (11799, 30), (14144, 15)], || walker::with_real_damage(|| walk_arrival_to_the_c5_door_at(3, true)));
 }
 
 /// Shoot a live guard standing near (x, z) through the real fire path (the walker's aim +
