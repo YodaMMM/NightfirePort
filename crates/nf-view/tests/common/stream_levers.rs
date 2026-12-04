@@ -54,7 +54,7 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     ("walk_from_the_spawn_to_the_exit_with_the_contact_real_damage", &[(13018, 60)]), // first-tick-1204 greedy
     ("walk_from_the_spawn_to_the_exit_with_the_contact_real_damage_agent", &[(100, 30)]), // first-tick-1204 greedy
     ("walk_the_full_route_and_complete_every_objective_real_damage", &[(500, 15)]), // 1/2 values complete
-    ("walk_the_full_route_and_complete_every_objective_real_damage_agent", &[(1000, 45), (5000, 15)]), // re-swept 12-03 (call-end-1203)
+    ("walk_the_full_route_and_complete_every_objective_real_damage_agent", &[(1561, 90)]), // first-tick-1204 greedy
     ("the_platinum_finish_shows_platinum_on_records", &[(500, 90)]), // 1/2 values complete
     ("walk_the_whole_mission_on_real_input_real_damage", &[(22731, 60)]), // first-tick-1204 greedy
     ("walk_the_whole_mission_on_real_input_real_damage_agent", &[(7000, 15)]), // re-swept 12-03 (call-end-1203)
@@ -90,7 +90,7 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     // Two ignored walks complete again on 21c7c8108 [L audits sweep-ign-1203b/s1: 38 single stops].
     ("walk_the_castle_interior_to_the_party_real_damage_00agent", &[(100, 60), (4531, 120), (6475, 120)]), // first-tick-1204 greedy
     // [L audits sweep-ign-1203b/s2: 28 more single stops]
-    ("walk_the_whole_mission_on_real_input_real_damage_00agent", &[(1200, 30)]), // 1 value of the sweep
+    ("walk_the_whole_mission_on_real_input_real_damage_00agent", &[(100, 45), (13559, 45)]), // first-tick-1204 greedy
     ("the_exit_fade_starts_on_the_exit_tick_runs_the_games_300_frames_then_the_level_loads", &[(87307, 120)]), // first-tick-1204 greedy
     ("walk_arrival_to_the_c5_door_real_damage", &[(3396, 120), (9409, 120)]), // first-tick-1204 greedy
     ("walk_spawn_to_the_shaft_exit_real_damage_operative", &[(25256, 60)]), // first-tick-1204 greedy
