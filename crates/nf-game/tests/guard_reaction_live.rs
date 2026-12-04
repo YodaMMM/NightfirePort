@@ -220,7 +220,9 @@ fn sight_to_first_shot_for_the_three_sighting_paths() {
     let re_sight = g3.log.iter().find(|(f, s)| *f > WARM + RUN + 160 - 60 && matches!(*s,
         nf_game::drone::state::ATTACK | nf_game::drone::state::AIM_STAND_FIRE | nf_game::drone::state::COMBAT_NEW_SIGHTING | nf_game::drone::state::COMBAT_NO_SIGHT))
         .map(|(f, _)| f - WARM);
-    let aim_entry3 = g3.log.iter().filter(|(f, _)| *f > WARM + RUN + 130)
+    // Same window start as `re_sight` (first-tick-1204: the guard entered 0x68 ON the re-sight
+    // tick, inside the old +130 window's gap, and the read picked his later re-entry).
+    let aim_entry3 = g3.log.iter().filter(|(f, _)| *f > WARM + RUN + 160 - 60)
         .find(|(_, st)| *st == nf_game::drone::state::AIM_STAND_FIRE).map(|(f, _)| f - WARM);
     let shot3 = g3.shots.get(shot_before).map(|f| f - WARM);
     // The re-sight chain (NewSighting -> AimStandFire) is the game's entry fire [M 0x166328:59-61] —

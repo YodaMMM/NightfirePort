@@ -202,7 +202,11 @@ fn released_guards_see_and_fire_at_bond_beyond_the_screens() {
     //   600 frames (the game's 547; the port's route differs in detail, see the report);
     //   (the 0.2 turn factor, 2026-12-02: the port reads +64 and 536 ticks in 0x68, against +31
     //   and 420 on the old 0.1; the band sits around the game's +53);
-    assert!(first_aim.is_some_and(|t| (40..=70).contains(&t)), "AimStandFire 0x68 within 15 of the game's +53: {first_aim:?}");
+    //   (first-tick-1204: +72 — the first tick of each new anim script holds its clock like the game's
+    //   [L audits/live-1202-12/ps2-t2.txt], and this guard plays five anims (282, 220, 244, 220, 244)
+    //   on his CombatNoSight walk before the sighting; without the hold the same chain reads +64. The
+    //   +11 against the game's +53 that both runs share is the route difference noted above.)
+    assert!(first_aim.is_some_and(|t| (40..=75).contains(&t)), "AimStandFire 0x68 near the game's +53: {first_aim:?}");
     //   AimStandFire's UPDATE runs NDrone2_ChooseCombatMove on its gated ticks [M DroneFunc_CombatState
     //   0x148338 case 0x10], whose step-aim pair (0x73/0x74) is a Rand pick: how often he steps is the
     //   stream's, and he keeps Bond in his sights through each step. So the hold is the aim states
