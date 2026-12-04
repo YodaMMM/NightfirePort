@@ -16,7 +16,7 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     ("the_ground_route_crosses_to_the_east_side", &[(500, 15)]), // 19/23 values complete
     ("walk_the_whole_mission_from_the_start_to_the_0d_handoff_real_damage_00agent", &[(28840, 120)]), // first-tick-1204 greedy
     ("walk_the_warm_chain_to_the_front_entrance_and_out", &[(500, 15)]), // re-swept 12-03 (call-end-1203)
-    ("walk_spawn_to_the_omega_sector_exit_00agent", &[(500, 90)]), // 18/23 values complete
+    ("walk_spawn_to_the_omega_sector_exit_00agent", &[(300, 30)]), // first-tick-1204 grid
     ("walk_spawn_to_the_omega_sector_exit_real_damage_00agent", &[(8577, 60)]), // first-tick-1204 greedy
     ("walk_the_chasers_defeat_completes_the_mission_on_real_damage_00agent", &[(2671, 60)]), // first-tick-1204 greedy
     ("walk_arrival_to_drakes_defeat_on_real_health_agent", &[(500, 90)]), // 1/23 values complete
@@ -62,7 +62,7 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     ("walk_tower_a_start_to_finish_real_damage", &[(500, 90)]), // 1/2 values complete
     ("walk_tower_a_start_to_finish_real_damage_agent", &[(500, 90)]), // 1/2 values complete
     ("walk_the_whole_mission_from_the_start_to_the_0d_handoff_real_damage_agent", &[(2000, 90)]), // re-swept 12-03 (call-end-1203)
-    ("walk_spawn_to_the_lower_floor_load_point", &[(500, 15)]), // 1/1 values complete
+    ("walk_spawn_to_the_lower_floor_load_point", &[(300, 30)]), // first-tick-1204 grid
     ("walk_spawn_to_the_lower_floor_load_point_real_damage", &[(500, 15)]), // re-swept 12-03 (call-end-1203)
     ("walk_spawn_to_the_lower_floor_load_point_real_damage_agent", &[(21040, 120)]), // first-tick-1204 greedy
     ("walk_spawn_to_the_shaft_exit_real_damage_agent", &[(500, 15)]), // 1/1 values complete
@@ -77,8 +77,8 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     // no-message call enters its next state on the next update) [L audits sweep-callend-1203/s1: single stops].
     ("walk_the_full_mission_start_to_finish_real_damage_agent", &[(838, 60)]), // first-tick-1204 greedy
     ("walk_spawn_to_the_omega_sector_exit_agent", &[(500, 15)]), // 1 value of the sweep
-    ("bond_is_armed_at_the_chaser_fight_after_the_15_handoff", &[(500, 15)]), // 1 value of the sweep
-    ("bond_is_armed_at_the_chaser_fight_on_a_direct_load", &[(500, 15)]), // 1 value of the sweep
+    ("bond_is_armed_at_the_chaser_fight_after_the_15_handoff", &[(300, 30)]), // first-tick-1204 grid
+    ("bond_is_armed_at_the_chaser_fight_on_a_direct_load", &[(300, 30)]), // first-tick-1204 grid
     // [L audits sweep-callend-1203/s2: 44 single stops; the 0a/0b walks complete there and are re-recorded]
     ("walk_office_floor_qworm_keyboard_hatch_real_damage", &[(2500, 15)]), // 1 value of the sweep
     ("walk_fresh_spawn_to_the_mission_end_real_damage", &[(500, 15)]), // 1 value of the sweep
@@ -95,4 +95,7 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     ("walk_arrival_to_the_c5_door_real_damage", &[(3396, 120), (9409, 120)]), // first-tick-1204 greedy
     ("walk_spawn_to_the_shaft_exit_real_damage_operative", &[(25256, 60)]), // first-tick-1204 greedy
     ("walk_the_castle_interior_to_the_party_real_damage", &[(4721, 60)]), // first-tick-1204 greedy
+    ("walk_arrival_to_drakes_defeat_on_real_health", &[(3100, 30)]), // first-tick-1204 grid
+    ("walk_spawn_to_the_omega_sector_exit", &[(300, 90)]), // first-tick-1204 grid
+    ("walk_the_infiltration_to_the_delta_exit_real_damage_agent", &[(300, 30)]), // first-tick-1204 grid
 ];
