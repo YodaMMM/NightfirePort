@@ -517,7 +517,7 @@ fn two_sounds_send_the_idle_guard_to_investigate_and_back_to_his_post() {
     let heard: Vec<(u32, u8)> = log.iter().copied().filter(|&(f, _)| f >= 100).collect();
     // [M 0x177800:73-78 â†’ 0x16af20:67-75 â†’ 0x16b0e0:28-40 â†’ 0x165270:25-62 â†’ 0x165bf0:25,113-124 â†’ 0x165640] the state chain; the tick numbers are the port's own run (not PCSX2-traced)
     assert_eq!(heard, [(101, state::HEARD_NOISE), (101, state::HEARD_NOISE_AWARE), (109, state::HEARD_NOISE_SUSPECT),
-        (109, state::ALERT_TO_POSITION), (533, state::SEARCH_AREA), (799, state::GO_TO_GOAL), (888, state::IDLE)], "log {log:x?}"); // 799/888: one tick later since the call-end frames (2026-12-03: the search look completes one handler pass after its end anim); 798/887 since the 0.2 turn factor (2026-12-02)
+        (109, state::ALERT_TO_POSITION), (534, state::SEARCH_AREA), (801, state::GO_TO_GOAL), (890, state::IDLE)], "log {log:x?}"); // 534/801/890 since the first-tick clock hold (2026-12-04: a new script's first tick does not advance, so each anim on the way runs one tick longer); 799/888: one tick later since the call-end frames (2026-12-03: the search look completes one handler pass after its end anim); 798/887 since the 0.2 turn factor (2026-12-02)
     // [M 0x177800:52-64] Attack needs alert > 0.7 inside the 9/0x12-0x16 block
     assert!(heard.iter().all(|&(_, s)| s != state::ATTACK), "below the alert threshold: no Attack {heard:x?}");
     let dist = |a: [f32; 3], b: [f32; 3]| ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();

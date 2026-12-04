@@ -3540,11 +3540,17 @@ impl Drone {
         let before = (self.anim.script, self.anim.danim);
         let ftime_in = self.anim.ftime;
         // `AnimScriptTick`: a new script runs the commands of its start frame first.
-        if !self.anim.started { self.anim.started = true; self.script_commands(d, 0, 1, false); }
+        // That first tick does not advance the clock: `AnimScriptInit` 0x1c1600:27 sets script +0x78 bit 0x20000000,
+        // `AnimScriptTick` 0x1c2630:42-58/:83 then runs the start commands and skips `time += step` while it is set,
+        // and `AnimSeqTick` 0x1c28d0 clears it. [L audits/live-1202-12/ps2-t2.txt: the 07000012 guard's crouch
+        // script reads t1 on its start frame AND the next, then t2, t3 ...; advancing here sampled the root track a
+        // frame ahead (crouch move 0.1906 vs the game's 0.2006) and ended every anim a frame early.]
+        let first = !self.anim.started;
+        if first { self.anim.started = true; self.script_commands(d, 0, 1, false); }
         let prev_t = 1 + self.anim.time;
         // Playback speed (`Drone_AnimInfo +0x14`, passed to the script by `SetHTAnim`): [L] lean-out 176 (51 frames at
         // 1.5) lasted 35 ticks live (work/chase_trace.tsv).
-        self.anim.ftime += self.anim.speed;
+        if !first { self.anim.ftime += self.anim.speed; }
         self.anim.time = self.anim.ftime as u32;
         let len = self.anim.script.and_then(|h| d.scripts.get(&h)).map(|s| s.length as u32).unwrap_or(1);
         let len = self.anim.len_cap.map_or(len, |c| len.min(c));
