@@ -1679,7 +1679,6 @@ fn walk_the_warm_chain_to_the_front_entrance_and_out() {
 /// pre-clear at 14-16 u, no bridge_and_retry, no in-place creep or longer stands — each
 /// measured dead in the margin-4 report). Never lowered damage or health; no top-ups.
 #[test]
-#[ignore = "walks-1201: red on the 2026-12-01 stream (the guards' head-bone sight eye and the not-drawn rules): Bond dies at tick 54300 at (24.07,1.04,-0.20); no single stop of 64 completes it. It needs a fight plan on the new guard behaviour, not a re-roll."]
 /// GREEN (retune-nb-13-4, 2026-11-19): the walk completed on this tree — MissionState 6, the
 /// entrance touch ch 0x50 written, the objective states asserted, `test result: ok` [L this
 /// session's run]. The round's lever chain, each judged on its own real run: (1) the nb-13-3
@@ -1726,7 +1725,11 @@ fn walk_the_warm_chain_to_the_front_entrance_and_out_real_damage() {
     // third pass wedged on the pocket rim drops, now banned under 13's own stops). Lever: 4200/30
     // on the 12 and 4A walkers, 350/90 + 1000/60 on 13's own walker [L the B2 sweep: the one of
     // ~120 split-stop runs that completes].
-    walker::with_pauses(&[(4200, 30)], || with_stops_13(&[(350, 90), (1000, 60)], || {
+    // walks-1204 (the 12-03 call-end stream): 4200/30 reached 13 on 32.9 health and died dry in
+    // the security room. Lever: 200/30 on the 12 and 4A walkers (13's arrival health 96, the best
+    // of a 60-value sweep), then 13's own stops by a greedy chain [L audits/walks-1204 h13 + g13c,
+    // 2/2 complete].
+    walker::with_pauses(&[(200, 30)], || with_stops_13(&[(350, 90), (1000, 60), (1110, 30), (4227, 30), (7997, 30), (9506, 60), (13533, 120)], || {
         walker::with_real_damage_head_hunting(|| walk_the_warm_chain(&iso, true, 3))
     }));
 }

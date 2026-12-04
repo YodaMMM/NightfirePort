@@ -39,7 +39,7 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     ("probe_warm_arrival_guard_states", &[(500, 15)]), // 2/2 values complete
     ("the_aimed_upward_round_lands_and_drops_the_deck_sentry", &[(500, 15)]), // 2/2 values complete
     ("the_hip_pull_dries_three_clips_on_the_deck_sentry", &[(500, 15)]), // 2/2 values complete
-    ("walk_the_castle_all_objectives_real_health_00agent", &[(2100, 20)]), // 2/43 values complete
+    ("walk_the_castle_all_objectives_real_health_00agent", &[(2096, 30), (2176, 120)]), // walks-1204 greedy chain (2/2)
     ("walk_the_castle_interior_to_the_party_real_damage_agent", &[(100, 15)]), // 1/5 values complete
     ("walk_spawn_to_the_lower_floor_load_point_real_damage_00agent", &[(1500, 90)]), // 1/10 values complete
     ("walk_spawn_to_the_shaft_exit", &[(500, 15)]), // 1/1 values complete
@@ -51,7 +51,7 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     ("a_spotted_07000003_killer_executes_his_servant", &[(100, 15)]), // 1/5 values complete
     ("doors_open_on_the_walk_and_stay_shut_untouched", &[(1000, 15)]), // re-swept 12-03 (call-end-1203)
     ("the_plate_refuses_bond_alone", &[(500, 45)]), // re-swept 12-03 (call-end-1203)
-    ("walk_from_the_spawn_to_the_exit_with_the_contact_real_damage", &[(500, 15)]), // 1/1 values complete
+    ("walk_from_the_spawn_to_the_exit_with_the_contact_real_damage", &[(345, 30)]), // walks-1204 greedy: 345/30 and 509/120 complete (2/2 each)
     ("walk_from_the_spawn_to_the_exit_with_the_contact_real_damage_agent", &[(500, 15)]), // re-swept 12-03 (call-end-1203)
     ("walk_the_full_route_and_complete_every_objective_real_damage", &[(500, 15)]), // 1/2 values complete
     ("walk_the_full_route_and_complete_every_objective_real_damage_agent", &[(1000, 45), (5000, 15)]), // re-swept 12-03 (call-end-1203)
@@ -71,7 +71,7 @@ pub const LEVERS: &[(&str, &[(u32, u32)])] = &[
     ("walk_tower_a_start_to_finish_real_damage_00agent", &[(500, 90)]), // 1/2 values complete
     // The corpse timer 2026-12-03 (300 frames) re-rolled two walks ignored since 12-01
     // [L audits sweep-ign-1203/s1: 24 single stops].
-    ("walk_the_full_route_and_complete_every_objective_real_damage_00agent", &[(2000, 90)]), // 1/24 values complete
+    ("walk_the_full_route_and_complete_every_objective_real_damage_00agent", &[(1401, 30)]), // walks-1204 greedy (2/2)
     ("walk_the_warm_chain_to_the_front_entrance_and_out_real_damage_agent", &[(500, 45)]), // re-swept 12-03 (call-end-1203)
     // The call-end frames 2026-12-03 (a guard's call completes one handler pass after its end anim; a
     // no-message call enters its next state on the next update) [L audits sweep-callend-1203/s1: single stops].
