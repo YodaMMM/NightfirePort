@@ -483,6 +483,10 @@ pub struct Outgoing {
     pub length: f32,
     /// Root yaw moved into the object (anim rotation, `+0x78 & 0x20000`): removed from this script's root.
     pub unyaw: f32,
+    /// The clock moved on the last `tick`: a one-shot held at its end has no root step (`AnimSeqTick` 0x1c28d0:
+    /// the delta is the root now minus the root last tick, both at the held frame) [L audits/live-1202-12/
+    /// ps2-t2.txt: the finished crouch script fades at t90/t90 while the guard stands still].
+    pub moved: bool,
 }
 
 impl Outgoing {
@@ -492,7 +496,9 @@ impl Outgoing {
     pub fn tick(&mut self, len: f32) -> bool {
         if len >= 1.0 {
             let t = self.time + self.speed;
+            let before = self.time;
             self.time = if t <= len { t } else if self.looping { t - len } else { len };
+            self.moved = self.time != before;
         }
         self.clock -= 1.0;
         self.clock > 0.0
@@ -642,7 +648,7 @@ mod tests {
         // Faded out (weight 0): the current pose; no outgoing: the current pose.
         assert_eq!(blend_playing(b.clone(), &[(a, 0.0)])[0].0, b[0].0);
         // An outgoing one-shot holds its last frame while fading over 8 ticks.
-        let mut o = Outgoing { script: 0, time: 9.0, speed: 1.0, looping: false, clock: 8.0, length: 8.0, unyaw: 0.0 };
+        let mut o = Outgoing { script: 0, time: 9.0, speed: 1.0, looping: false, clock: 8.0, length: 8.0, unyaw: 0.0, moved: true };
         let mut n = 0;
         while o.tick(10.0) { n += 1; }
         assert_eq!((n, o.time), (7, 10.0));

@@ -451,7 +451,7 @@ fn fading(l: &Fixture, d: &Data, fade: u32, frame: u32) -> (Drones, usize) {
     play_frame(g, 0x0600_02b9, q);
     let looping = d.scripts[&fade].looping;
     // Outgoing time is the float script time; the next tick's window is (frame − 1, frame].
-    g.anim.outgoing = vec![nf_game::anim::Outgoing { script: fade, time: (frame - 1) as f32, speed: 1.0, looping, clock: 10.0, length: 10.0, unyaw: 0.0 }];
+    g.anim.outgoing = vec![nf_game::anim::Outgoing { script: fade, time: (frame - 1) as f32, speed: 1.0, looping, clock: 10.0, length: 10.0, unyaw: 0.0, moved: true }];
     g.anim.blend_out = true;
     (sim, gi)
 }

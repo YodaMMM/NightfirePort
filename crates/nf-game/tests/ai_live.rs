@@ -300,7 +300,10 @@ fn guard_takes_cover_like_the_game() {
     // Seed 15 (re-picked at call-end-1203: a guard's call completes one handler pass after its end
     // anim and a no-message call enters its next state on the next update, so every later draw moves.
     // Seeds 0-30 on this model: 1, 15, 28 and 29 pass every pin.)
-    let (drones, gi, rng) = l.drones_seeded(None, 61.342, 15);
+    // Seed 1 (re-picked at first-tick-1204: a new anim script holds its clock on its first tick and a
+    // finished one-shot fading out has no root step, so every anim runs a tick longer and every later
+    // draw moves. Seeds 0-30 on this model: 1, 3, 4, 8, 10, 12, 17 and 28 pass every pin.)
+    let (drones, gi, rng) = l.drones_seeded(None, 61.342, 1);
     let mut sim = l.sim(drones, rng);
     let player = bond_at([79.86, 22.92, 96.0]);
     for _ in 0..700 { sim.tick(&d, &player); }

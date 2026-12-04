@@ -3299,7 +3299,7 @@ impl Drone {
             // 0x1c17c0 then init it (`AnimScriptInit` 0x1c1600). This `Outgoing` push is that node: the +0x44/+0x48
             // list is `anim.outgoing` in push order, the seq slots resolve by hash at pose time, the canary and
             // the malloc-failure path (the game's `AnimSeqDelete` cleanup) have nothing to manage in Rust.
-            let mut o = crate::anim::Outgoing { script: s, time: 1.0 + self.anim.ftime, speed: self.anim.speed, looping, clock: blend as f32, length: blend as f32, unyaw: 0.0 };
+            let mut o = crate::anim::Outgoing { script: s, time: 1.0 + self.anim.ftime, speed: self.anim.speed, looping, clock: blend as f32, length: blend as f32, unyaw: 0.0, moved: true };
             if old_turn {
                 let yaw = self.local_pose(d).and_then(|p| p.first().map(|r| crate::anim::root_yaw(r.1))).unwrap_or(0.0);
                 o.speed = 0.0;
@@ -3848,7 +3848,7 @@ impl Drone {
                     let s = d.sequences.get(&q).filter(|s| s.channels.len() >= 3)?;
                     Some(crate::anim::root_translation_at(s, f))
                 };
-                let step = match (at(o.time), at(o.time - o.speed)) { (Some(a), Some(b)) if o.speed != 0.0 && a[0].is_finite() => [a[0] - b[0], a[2] - b[2]], _ => [0.0; 2] };
+                let step = match (at(o.time), at(o.time - o.speed)) { (Some(a), Some(b)) if o.speed != 0.0 && o.moved && a[0].is_finite() => [a[0] - b[0], a[2] - b[2]], _ => [0.0; 2] };
                 (step, o.weight())
             }).collect();
             let mut m = steps[0].0;
